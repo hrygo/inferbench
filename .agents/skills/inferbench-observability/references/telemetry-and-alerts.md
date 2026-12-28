@@ -4,7 +4,7 @@
 
 | HTTP 端点 | 参数 | 取值 / 约束 |
 |---|---|---|
-| `GET /v1/nodes/{node_id}/telemetry` | `window` | `15m` / `1h` / `6h` / `24h` / `7d` / `30d` |
+| `GET /v1/nodes/{node_id}/telemetry` | `window` | `15m` / `1h` / `6h` / `24h` / `7d` / `30d`（另支持精确区间 `since_ts_ns` / `until_ts_ns`） |
 | `GET /v1/nodes/{node_id}/telemetry` | `granularity` | `auto` / `raw` / `1m` / `15m` |
 | `GET /v1/nodes/{node_id}/telemetry` | `limit` | `10..1000`（默认 `240`） |
 | `GET /v1/runs/{run_id}/telemetry` | `pad_sec` | `0..3600`（基线/冷却扩展秒数） |
@@ -25,7 +25,9 @@
 | L3 为空（`engines[]`/`models[]`/`service_count=0`）但容器清单有推理 Pod | `/v1/nodes/{id}/topology` + `/v1/nodes/{id}/processes` | 宿主机安装的 Agent 不依赖 in-cluster API：通过 `crictl inspect`/`docker inspect` 的 PID 读取 `/proc/<pid>/net/tcp` 监听端口与 `/proc/<pid>/net/fib_trie` Pod IP，服务端口仅在容器 netns 时用容器 netns 内 HTTP 探测（`/v1/models`、`/health`、`/metrics`）。旧版 Agent 无此逻辑需升级重装；新版以 root 运行（默认 systemd 服务）并保证 `crictl` 在 `PATH` 中即可 |
 | `win_ttft_p95_ms` 周期性尖峰 | `/v1/runs/{run_id}/telemetry` + `/v1/observability/events` | 突发 Prefill 干扰 Decode 或 Radix/APC 缓存抖动，结合 `$inferbench-loadgen` 做 P/D 或驱逐复现 |
 
-> **告警口径**：HBM/RAM 门禁、熔断与告警在存在基线或静态预留上下文时按超出预留地板的动态压力判定（稳定预占本身不告警），缺少预留上下文时自动回退到原始占用百分比口径；`kv_cache_eviction_thrash` 等预期驱逐实验的 `retracted_delta` 默认仅作观测，不触发实时熔断或 FAIL（显式策略覆盖时以实验详情为准）；`card_imbalance`（`card_util_imbalance_pct >= 25`）仅在阶段证明角色对称、节点同构且处于有效负载期时触发，PD/disaggregated 混部、异构、局部设备作用域、空闲节点和仅心跳样本需查看 `cards` 矩阵人工判断。
+> **告警口径**：`kv_cache_eviction_thrash` 等预期驱逐实验的 `retracted_delta` 默认仅作观测，不触发实时熔断或 FAIL（显式策略覆盖时以实验详情为准）；`card_imbalance`（`card_util_imbalance_pct >= 25`）仅在阶段证明角色对称、节点同构且处于有效负载期时触发，PD/disaggregated 混部、异构、局部设备作用域、空闲节点和仅心跳样本需查看 `cards` 矩阵人工判断。
+>
+> **统一阈值语义（后端告警与 Web UI `IB_THRESHOLDS` 对齐）**：HBM 预警 `85%` / 告警 `92%`（实时熔断线 `95%`）；主机 RAM 预警 `85%` / 告警 `95%`；KV Cache 预警 `80%` / 排队告警 `92%` / 原始告警 `95%`；加速卡温度预警 `80°C` / 告警 `88°C`；时钟偏差预警 `50ms` / 告警 `100ms`；心跳陈旧预警 `45s` / 离线告警 `90s`；推理排队预警 `1` / 告警 `16`。存在基线或静态预留上下文时按动态压力归因判定，缺失预留上下文时回退到原始占用率并保留预警/告警色；宿主节点健康状态同步传导至推理服务与集群拓扑（含离线冻结视图）。
 >
 > **Hygon 全量采集链路**：Agent 后台采样器每 5s 调用 `hy-smi`（实际路径多为 `/usr/local/hyhal/bin/hy-smi`），采集 8 卡 HBM/利用率/温度/功耗与主机 CPU/内存/网络指标并经 Agent `/v1/telemetry` 上报；控制面每 15s 轮询写入 `telemetry.db` 的 `node_telemetry_raw` / `node_runtime_snapshot` / `node_telemetry_rollup`。只有 `collector_status=ok` 且 `hbm_peak_pct` / `card_util_*` 有值，才算探针真正采到卡指标。
 >

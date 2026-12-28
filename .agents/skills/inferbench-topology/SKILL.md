@@ -64,6 +64,7 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/to
   - 全局与单节点拓扑：`GET /v1/mirrors/batches/{batch_id}/topology/global`、`GET /v1/mirrors/batches/{batch_id}/nodes/{node_id}/topology`
   - 拓扑变更事件：`GET /v1/mirrors/batches/{batch_id}/topology/changes?limit=100`
 - **关联跳转**：服务级长期指标与关联实验查询转 `$inferbench-observability`；离线镜像导入、批次切换与只读分析统一位于 `#offline` 任务台，使用 `/v1/mirrors/*` HTTP API。
+- **阈值健康传导与视觉语义**：在线与离线只读服务/拓扑均同步传导宿主节点的阈值健康态（预警琥珀 / 告警绯红 / 离线灰，对齐 `IB_THRESHOLDS`）；离线冻结拓扑中 `Unified / Router` 角色条带与图例使用靛蓝色（`--indigo`），与预警/告警语义严格区隔。
 
 ## 6. 参考速查
 

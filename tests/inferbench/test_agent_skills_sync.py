@@ -691,8 +691,12 @@ class TestAgentSkillsSync(unittest.TestCase):
             "--target-control-url",
             "112 个",
             "112 工具",
+            "111 工具",
+            "113 工具",
+            "103 个",
+            "25 个内置原子",
+            "25 个规范",
             "仅 inferbench-analysis + inferbench-qa",
-            "仅 `inferbench-analysis` + `inferbench-qa`",
             "仅 `inferbench-analysis` + `inferbench-qa`",
             "只有 `inferbench-analysis` + `inferbench-qa`",
         )
@@ -705,19 +709,116 @@ class TestAgentSkillsSync(unittest.TestCase):
                     violations.append(f"{path.relative_to(REPO_ROOT)}: contains {token!r}")
         self.assertEqual(violations, [], f"Stale references found: {violations}")
 
+        readme_text = README_PATH.read_text(encoding="utf-8")
+        for stale in ("89 工具", "89%20Tools"):
+            self.assertNotIn(stale, readme_text, f"README.md still has {stale!r}")
+
+        contract_text = CONTRACT_PATH.read_text(encoding="utf-8")
+        for stale in ('"25 built-in', '"control_run_id"'):
+            self.assertNotIn(stale, contract_text, f"tool_contract.json still has {stale!r}")
+
         overview = OVERVIEW_PATH.read_text(encoding="utf-8")
-        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        contract = json.loads(contract_text)
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        tools_by_name = {t["name"]: t for t in all_tools}
+        self.assertNotIn("include_study_arms", tools_by_name["create_export"]["input_schema"]["properties"])
+        self.assertIn("include_study_arms", tools_by_name["list_experiments"]["query_params"])
         for name in sorted(SKILL_NAMES):
             self.assertIn(name, overview, f"overview missing skill: {name}")
         for tool in all_tools:
             self.assertIn(f"`{tool['name']}`", overview, f"overview missing tool: {tool['name']}")
 
+        by_skill: dict[str, int] = {}
+        for tool in all_tools:
+            by_skill[tool["skill"]] = by_skill.get(tool["skill"], 0) + 1
         svg_text = (REPO_ROOT / "docs" / "assets" / "agent-skills-map.svg").read_text(encoding="utf-8")
-        for req in ("116 项", "26 原子", "8 配方", "analysis(2)"):
+        for req in ("116 项", "26 原子", "8 配方", "analysis(2)", f"observability({by_skill['inferbench-observability']})"):
             self.assertIn(req, svg_text, f"agent-skills-map.svg missing {req!r}")
-        for stale in ("87 项", "111 项", "19 原子", "25 原子", "7 配方"):
+        for stale in ("87 项", "111 项", "19 原子", "25 原子", "7 配方", "18 项标准操作"):
             self.assertNotIn(stale, svg_text, f"agent-skills-map.svg still has {stale!r}")
+        for sk_name, count in sorted(by_skill.items()):
+            marker = f">{sk_name}"
+            idx = svg_text.find(marker)
+            self.assertNotEqual(idx, -1, f"agent-skills-map.svg missing skill card: {sk_name}")
+            next_comment = svg_text.find("<!--", idx)
+            card_slice = svg_text[idx : next_comment if next_comment != -1 else len(svg_text)]
+            self.assertIn(f"{count} 项标准操作", card_slice, f"agent-skills-map.svg count mismatch for {sk_name}: expected {count}")
+
+    def test_tool_contract_openapi_query_and_body_parity(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from inferbench.interfaces.control_api import ControlPlaneService
+        from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        tool_names = {t["name"] for t in all_tools}
+        admin_set = set(contract.get("admin_only_tools") or [])
+
+        # 1. Verify non-admin tools never claim to require an admin token
+        misleading_admin = [
+            t["name"]
+            for t in all_tools
+            if t["name"] not in admin_set
+            and re.search(r"requires (?:the |an )?admin token", str(t.get("description") or ""), re.I)
+        ]
+        self.assertEqual(misleading_admin, [], f"Non-admin tools claim admin token required: {misleading_admin}")
+
+        # 2. Verify agent_first_ui_parity references valid tools & includes recent additions
+        ui_parity = contract.get("agent_first_ui_parity") or {}
+        for view, cfg in ui_parity.items():
+            unknown = set(cfg.get("tools") or []) - tool_names
+            self.assertEqual(unknown, set(), f"agent_first_ui_parity[{view}] has unknown tools: {sorted(unknown)}")
+        self.assertIn("flush_node_cache", ui_parity["nodes"]["tools"])
+        self.assertIn("flush_service_cache", ui_parity["services"]["tools"])
+        for tname in ("list_mirror_studies", "get_mirror_study", "get_mirror_study_scorecard"):
+            self.assertIn(tname, ui_parity["offline"]["tools"])
+
+        # 3. Verify OpenAPI query params & Pydantic requestBody field parity across all 116 tools
+        exempt_body_fields = {"get_bootstrap_command": {"cluster_token"}}
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="t", auto_start_fleet_observer=False)
+            app = create_control_fastapi_app(svc)
+            openapi = app.openapi()
+        schemas = openapi.get("components", {}).get("schemas", {})
+
+        query_drifts: list[str] = []
+        body_drifts: list[str] = []
+        for t in all_tools:
+            method = t["method"].upper()
+            path = t["path"]
+            spec = (openapi.get("paths") or {}).get(path, {}).get(method.lower())
+            self.assertIsNotNone(spec, f"Missing OpenAPI entry for {t['name']} ({method} {path})")
+            oa_q = {p["name"] for p in (spec.get("parameters") or []) if p.get("in") == "query"}
+            tc_q = set((t.get("query_params") or {}).keys())
+            if oa_q != tc_q:
+                query_drifts.append(f"{t['name']}: missing={sorted(oa_q - tc_q)} extra={sorted(tc_q - oa_q)}")
+
+            if method in ("POST", "PUT", "PATCH"):
+                rb = (
+                    ((spec.get("requestBody") or {}).get("content") or {})
+                    .get("application/json", {})
+                    .get("schema", {})
+                )
+                if "$ref" in rb:
+                    rb = schemas.get(rb["$ref"].split("/")[-1], {})
+                elif "anyOf" in rb:
+                    for item in rb["anyOf"]:
+                        if "$ref" in item:
+                            rb = schemas.get(item["$ref"].split("/")[-1], {})
+                            break
+                oa_b = set((rb.get("properties") or {}).keys()) if isinstance(rb, dict) else set()
+                if oa_b:
+                    exempt = exempt_body_fields.get(t["name"], set())
+                    tc_b = set(((t.get("input_schema") or {}).get("properties") or {}).keys())
+                    missing = sorted((oa_b - exempt) - tc_b)
+                    extra = sorted(tc_b - oa_b)
+                    if missing or extra:
+                        body_drifts.append(f"{t['name']}: missing={missing} extra={extra}")
+
+        self.assertEqual(query_drifts, [], f"OpenAPI query param drift: {query_drifts}")
+        self.assertEqual(body_drifts, [], f"OpenAPI Pydantic body drift: {body_drifts}")
 
     def test_skill_docs_and_yaml_utf8_lf_and_openai_yaml_complete(self) -> None:
         agents_root = REPO_ROOT / ".agents"

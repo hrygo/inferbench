@@ -6,13 +6,13 @@
 |---|---|---|
 | 总览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `GET /v1/health`、`GET /v1/observability/overview`、`GET /v1/nodes`、`GET /v1/experiments`、`GET /v1/observability/events` |
 | 单次压测（`compose` · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `GET /v1/catalog/atoms`、`GET /v1/nodes/{id}/models`、`POST /v1/experiments/compose`、`POST /v1/experiments/plan`（另配 `inferbench init-spec`） |
-| A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个端点（写操作需管理员 Token，完整映射见 `tool_contract.json`） |
+| A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个端点（创建/聚合接受个人 Token，13 项生命周期变更限创建人或管理员，完整映射见 `tool_contract.json`） |
 | 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `GET /v1/experiments`、`POST .../confirm\|abort`、`GET /v1/runs/{id}[/telemetry]`、`GET /v1/jobs/{id}[/wait]`、`POST /v1/mirrors/export` |
 | 算力节点（`nodes` · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `GET /v1/nodes`、`POST .../ssh-test\|deploy-agent\|bootstrap-command`、`GET|POST /v1/nodes/agent-packages`、`DELETE /v1/nodes/{id}`、`GET /v1/nodes/upgrade-plan`、`POST /v1/nodes/upgrade-rollouts` |
-| 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `GET|POST /v1/services`、`GET|PATCH|DELETE /v1/services/{id}`、`POST /v1/services/sync` |
+| 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `GET|POST /v1/services`、`GET|PATCH|DELETE /v1/services/{id}`、`POST /v1/services/sync`、`POST .../rediscover`、`POST .../flush-cache` |
 | 集群拓扑（`topology` · 算力资源） | `inferbench-topology` | `GET /v1/topology/global`、`GET /v1/topology/changes`、`POST /v1/topology/refresh-all`、`GET /v1/nodes/{id}/topology`、`POST .../topology/refresh` |
 | 实时动态（`activity` · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `GET /v1/observability/events`、`GET /v1/topology/changes`、`GET /v1/jobs/{id}` |
-| 离线分析（`#offline` 集中式工作台） | `inferbench-observability` / `inferbench-topology` / `inferbench-analysis` / `inferbench-operator` | `POST /v1/mirrors/export`、`POST /v1/mirrors/import/stage` + `/commit`、`GET /v1/mirrors/batches/*`、`GET /v1/mirrors/compare` |
+| 离线分析（`#offline` 集中式工作台） | `inferbench-observability` / `inferbench-topology` / `inferbench-analysis` / `inferbench-operator` | `POST /v1/mirrors/export`、`POST /v1/mirrors/import/stage[?export_id=]` + `/commit`、`GET /v1/mirrors/batches/*`（含 `/studies*` 只读对照报告）、`GET /v1/mirrors/compare` |
 
 ## 2. 全链路无 UI 剧本（Day-0 → 压测 → 离线分析与归档）
 

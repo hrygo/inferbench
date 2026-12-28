@@ -43,7 +43,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的运行时 AGENTS.md 内容（源 `.agents/AGENTS.md`） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 111 工具契约 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 116 工具契约 |
 | `GET /v1/agent/bundle` | 运行时 `AGENTS.md`、全部 11 个 skills、`tool_contract.json` 与 `manifest.json` 的纯文本 zip 包 |
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
@@ -64,7 +64,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 ### 2.1 多臂 Study 控制面工具
 
-路线 `/v1/studies` 提供 21 个 HTTP 工具。其中 **8 个工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study`）接受普通个人 Token；其余 **13 个生命周期变更工具**采用 **Owner-or-Admin** 权限（仅 Study 创建人或管理员可操作）。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记同时支持 **JSON body**（`{"validate": true}`）与 query 参数。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
+路线 `/v1/studies` 提供 21 个 HTTP 工具。其中 **8 个工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study`）接受普通个人 Token；其余 **13 个生命周期变更工具**采用 **Owner-or-Admin** 权限（仅 Study 创建人或管理员可操作）。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记同时支持 **JSON body**（`{"validate": true}`）与 query 参数。`confirm` 启动 `StudyScheduler` 自动调度，`resume` 支持 `confirm_mode="live_reprobe"` 免手抄切臂、`gate_token` 回调与对象数组 `approved_wave_arms`；`get_study` 返回 `paused_reason` 与 `adoption_portal_configured`；`scorecard` 输出 3 级 CI（`n>=3` Bootstrap 95% CI、`n=2` 极差、`n=1` 点估计）与按原子分解。定向导出 `inferbench.mirror.v2` 后，可通过 `/v1/mirrors/batches/{batch_id}/studies*` 在隔离只读库查阅冻结对照报告。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
 
 ## 3. Web UI 视图（含 `#offline` 工作台）↔ Agent-First 并行对照
 
@@ -74,11 +74,11 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 | `compose`（单次压测 · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `list_atoms`、`probe_node_models`、`compose_experiment`、`plan_experiment` |
 | `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个工具（完整权限与字段见第 5.1 节与 `tool_contract.json`） |
 | `runs`（实验记录 · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `list_experiments`、`get_experiment`、`confirm_experiment`、`abort_experiment`、`get_run`、`get_run_environment`、`get_run_telemetry`、`get_job`、`wait_job`、`create_export`、`get_export`、`download_export` |
-| `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `list_nodes`、`register_node`、`probe_node_models`、`collect_preflight`、`get_bootstrap_command`、`list_agent_packages`、`upload_agent_package`、`test_node_ssh`、`deploy_node_agent`、`get_node_agent_deploy`、`cancel_node_agent_deploy`、`create_enrollment_code`、`list_enrollment_codes`、`revoke_enrollment_code`、`delete_node`、`plan_agent_upgrades`、`create_upgrade_rollout`、`list_upgrade_rollouts`、`get_upgrade_rollout`、`upgrade_rollout_action`、`get_node_observability`、`get_node_telemetry`、`probe_node_processes`、`start_node_sampler`、`stop_node_sampler` |
+| `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `list_nodes`、`register_node`、`probe_node_models`、`collect_preflight`、`get_bootstrap_command`、`list_agent_packages`、`upload_agent_package`、`test_node_ssh`、`deploy_node_agent`、`get_node_agent_deploy`、`cancel_node_agent_deploy`、`create_enrollment_code`、`list_enrollment_codes`、`revoke_enrollment_code`、`delete_node`、`plan_agent_upgrades`、`create_upgrade_rollout`、`list_upgrade_rollouts`、`get_upgrade_rollout`、`upgrade_rollout_action`、`get_node_observability`、`get_node_telemetry`、`probe_node_processes`、`start_node_sampler`、`stop_node_sampler`、`flush_node_cache` |
 | `services`（推理服务 · 算力资源） | `inferbench-topology` / `inferbench-operator` | `list_services`、`get_service`、`create_service`、`update_service`、`delete_service`、`sync_services`、`rediscover_service`、`flush_service_cache` |
 | `topology`（集群拓扑 · 算力资源） | `inferbench-topology` | `get_global_topology`、`list_topology_changes`、`refresh_all_topologies`、`get_node_topology`、`refresh_node_topology` |
 | `activity`（实时动态 · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `list_observability_events`、`list_topology_changes`、`get_job` |
-| `#offline`（集中式离线工作台） | `inferbench-observability` / `inferbench-topology` / `inferbench-analysis` / `inferbench-operator` | `list_mirrors`、`create_export`、`import_snapshot`、`commit_mirror_import`、`delete_mirror_stage`、`list_mirror_batches`、`activate_mirror_batch`、`delete_mirror_batch`、`compare_mirror_batches`、`get_mirror_*`、`list_mirror_*`、`query_mirror_instance_*` |
+| `#offline`（集中式离线工作台） | `inferbench-observability` / `inferbench-topology` / `inferbench-analysis` / `inferbench-operator` | `list_mirrors`、`create_export`、`import_snapshot`、`commit_mirror_import`、`delete_mirror_stage`、`list_mirror_batches`、`activate_mirror_batch`、`delete_mirror_batch`、`compare_mirror_batches`、`get_mirror_*`、`list_mirror_*`、`list_mirror_studies`、`get_mirror_study`、`get_mirror_study_scorecard`、`query_mirror_instance_*` |
 
 ## 4. 端到端协作流
 
@@ -103,7 +103,7 @@ inferbench-operator（Agent-First 主控编排）
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **106 个 `tools` + 10 个 `node_deploy_tools` = 116 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
-### 5.1 `tools`（103 个）
+### 5.1 `tools`（106 个）
 
 | 工具名 | HTTP | 权限 | 归属 Skill |
 |---|---|---|---|

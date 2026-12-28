@@ -66,15 +66,20 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/no
 ```
 
 - 仅当 SSH 用户为 `root` 且未传 `auto_install: false` 时自动执行远端安装；非 root 仅推送安装包并返回 `manual_install_command`。
+- 在途部署支持取消：`POST /v1/nodes/deploy-agent/{deploy_id}/cancel`（管理员 Token，终态收敛为 `cancelled`）。
 - `installed=true` 但 `agent_verified=false` 表示已安装但代理端口暂未响应（检查服务启动或防火墙）。
 - `control_url` 必须填写目标节点可访问的控制面地址。若在控制面主机上直接调用且 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800`，误填 `127.0.0.1` 会导致远端 Agent 只能连到自己而永远不会在控制面 `online`。
 - 混合架构集群由任一架构 Control installer 自动预置 `x86_64` 与 `aarch64` 完整包，无需先分别上传；`arch` 必须与目标节点 `uname -m` 一致（`arm64` 映射为 `aarch64`）。每个节点重复执行第 2–4 步，核对 `package_name == inferbench-agent-<target_arch>-*` 且 `agent_verified=true`，直到 `GET /v1/nodes` 中所有目标节点均为 `online`、其本机 `doctor --strict` PASS。
 
 ## 4. 离线自举纳管（无 SSH 直连场景）
 
-1. 使用管理员 Token 调用 `POST /v1/nodes/bootstrap-command`（JSON body 含 `control_url`、`kit_tar`、`node_id`、`host_ip`）。
-2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
-3. 返回的命令带 `--token-stdin`：在目标节点执行后会提示粘贴管理员 Token（不回显；即控制面 `control.env` 的 `INFERBENCH_CLUSTER_TOKEN`，非个人令牌），直接粘贴即可，**无需手工创建 token 文件**，token 只经 stdin 传入。自动化脚本仍可用 `--token-stdin` 管道或 `--token-file <PATH>`；不要用 `--token` 把明文放进命令行历史或日志。
+- **推荐：24h 一次性/限量节点注册码（免分发管理员集群 Token）**：
+  1. 使用管理员 Token 调用 `POST /v1/nodes/enrollment-codes`（`ttl_hours: 1..72`、`max_uses: 1..100`、`note`）签发 `enroll_code`（明文仅返回一次，可用 `GET` / `DELETE /v1/nodes/enrollment-codes/{code_id}` 审计或吊销）。
+  2. 调用 `POST /v1/nodes/bootstrap-command`（JSON body 含 `control_url`、`kit_tar`、`enroll_code`、`download_from_control: true`、`node_id`、`host_ip`），在目标节点执行返回命令；节点凭注册码完成 `/v1/nodes/enroll` 握手并领取每节点独立绑定 Token，无需接触管理员集群 Token。
+- **传统兜底（管理员集群 Token）**：
+  1. 使用管理员 Token 调用 `POST /v1/nodes/bootstrap-command`（JSON body 含 `control_url`、`kit_tar`、`node_id`、`host_ip`）。
+  2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
+  3. 返回的命令带 `--token-stdin`：在目标节点执行后会提示粘贴管理员 Token（不回显；即控制面 `control.env` 的 `INFERBENCH_CLUSTER_TOKEN`，非个人令牌），直接粘贴即可，**无需手工创建 token 文件**，token 只经 stdin 传入。自动化脚本仍可用 `--token-stdin` 管道或 `--token-file <PATH>`；不要用 `--token` 把明文放进命令行历史或日志。
 
 ## 5. 存量 Agent 批量 OTA（免 SSH 原生单通道）
 

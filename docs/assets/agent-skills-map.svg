@@ -156,7 +156,7 @@
     <text x="694" y="294" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">15s 滑窗与镜像导出导入</text>
     <text x="694" y="310" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">采样器控制与双快照对比</text>
     <rect x="638" y="324" width="112" height="19" rx="9.5" fill="#E0F2FE"/>
-    <text x="694" y="337" text-anchor="middle" font-size="10.2" font-weight="700" fill="#075985">18 项标准操作</text>
+    <text x="694" y="337" text-anchor="middle" font-size="10.2" font-weight="700" fill="#075985">21 项标准操作</text>
 
     <!-- 5. loadgen (x=795, cx=882) -->
     <g filter="url(#sk-shadow)">

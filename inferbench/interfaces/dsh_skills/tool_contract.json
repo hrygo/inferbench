@@ -200,7 +200,8 @@
         "get_node_telemetry",
         "probe_node_processes",
         "start_node_sampler",
-        "stop_node_sampler"
+        "stop_node_sampler",
+        "flush_node_cache"
       ]
     },
     "services": {
@@ -215,7 +216,8 @@
         "update_service",
         "delete_service",
         "sync_services",
-        "rediscover_service"
+        "rediscover_service",
+        "flush_service_cache"
       ]
     },
     "topology": {
@@ -274,6 +276,9 @@
         "list_mirror_topology_changes",
         "list_mirror_events",
         "list_mirror_linked_experiments",
+        "list_mirror_studies",
+        "get_mirror_study",
+        "get_mirror_study_scorecard",
         "query_mirror_instance_metrics",
         "query_mirror_instance_series"
       ]
@@ -414,6 +419,13 @@
           "capabilities": {
             "type": "object"
           },
+          "protocol_version": {
+            "type": "string",
+            "default": "1.0"
+          },
+          "agent_version": {
+            "type": "string"
+          },
           "allow_recreate": {
             "type": "boolean",
             "default": false
@@ -486,7 +498,7 @@
       "query_params": {
         "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak, pd_disaggregation)"
       },
-      "description": "List all 25 built-in MECE atomic experiments across 11 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "description": "List all 26 built-in MECE atomic experiments across 11 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
@@ -504,6 +516,14 @@
           "service_id": {
             "type": "string",
             "description": "Logical InferenceService ID (topology-aware routing primary anchor; node_id or service_id is required)."
+          },
+          "isolation_policy": {
+            "type": "string",
+            "enum": [
+              "exclusive_nodes",
+              "device_scoped"
+            ],
+            "description": "Optional lease isolation override (exclusive_nodes or device_scoped)."
           },
           "topology_auto": {
             "type": "boolean",
@@ -570,6 +590,9 @@
           "name": {
             "type": "string"
           },
+          "description": {
+            "type": "string"
+          },
           "intensity": {
             "type": "string",
             "enum": [
@@ -598,6 +621,10 @@
             "default": false,
             "description": "Fail fast on unknown execution_policy keys, override targets, stage_suffixes, or override fields."
           },
+          "acceptance_criteria": {
+            "type": "object",
+            "description": "Optional custom acceptance criteria thresholds merged into plan metadata."
+          },
           "create_draft": {
             "type": "boolean"
           }
@@ -610,7 +637,8 @@
       "path": "/v1/experiments",
       "skill": "inferbench-operator",
       "query_params": {
-        "include_study_arms": "optional boolean; true expands experiments linked to Study arms (default hides them)"
+        "include_study_arms": "optional boolean; true expands experiments linked to Study arms (default hides them)",
+        "origin": "optional origin filter: local | imported | all"
       },
       "description": "List experiments recorded in the control plane ledger, including creator display name and target nodes."
     },
@@ -647,6 +675,10 @@
               "properties": {
                 "stage_name": {
                   "type": "string"
+                },
+                "seq_no": {
+                  "type": "integer",
+                  "minimum": 1
                 },
                 "node_id": {
                   "type": "string"
@@ -704,6 +736,9 @@
                     "type": "string"
                   }
                 },
+                "target_base_url": {
+                  "type": "string"
+                },
                 "model": {
                   "type": "string"
                 },
@@ -712,6 +747,21 @@
                   "minimum": 1
                 },
                 "num_requests": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "prompt_tokens": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "max_tokens": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "extra_params": {
+                  "type": "object"
+                },
+                "estimated_duration_sec": {
                   "type": "integer",
                   "minimum": 1
                 },
@@ -748,6 +798,9 @@
         "If-Match",
         "Idempotency-Key",
         "X-Actor"
+      ],
+      "optional_headers": [
+        "X-Lease-TTL-Seconds"
       ]
     },
     {
@@ -805,6 +858,8 @@
       "skill": "inferbench-observability",
       "query_params": {
         "window": "15m|1h|6h|24h|7d|30d",
+        "since_ts_ns": "optional int64 nanosecond start timestamp",
+        "until_ts_ns": "optional int64 nanosecond end timestamp",
         "granularity": "auto|raw|1m|15m",
         "limit": "10..1000"
       },
@@ -925,11 +980,39 @@
       "method": "POST",
       "path": "/v1/mirrors/export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline analysis bundle copy (inferbench.mirror.v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
+      "description": "Export a sanitized unified offline mirror archive (inferbench.mirror.v2 tar.gz) covering experiments, A/B/N studies, cluster state, per-instance metrics, and preflight evidence. Supports dry_run preview and ?async=true background jobs.",
       "input_schema": {
         "type": "object",
         "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "recent_or_all",
+              "studies",
+              "experiments",
+              "cluster_metrics_only"
+            ],
+            "default": "recent_or_all"
+          },
+          "profile": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "lightweight"
+            ],
+            "default": "standard"
+          },
+          "bundle_label": {
+            "type": "string",
+            "description": "Optional human-readable archive label."
+          },
           "experiment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exclude_experiment_ids": {
             "type": "array",
             "items": {
               "type": "string"
@@ -940,7 +1023,7 @@
             "items": {
               "type": "string"
             },
-            "description": "A/B/N Study IDs whose linked arm experiments will be exported."
+            "description": "A/B/N Study IDs whose bundles, scorecards, and linked arm experiments will be exported."
           },
           "node_ids": {
             "type": "array",
@@ -960,6 +1043,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 3650,
+            "default": 7,
             "description": "Relative lookback window in days (e.g. 7 for the past week)."
           },
           "origin": {
@@ -968,7 +1052,8 @@
               "all",
               "local",
               "imported"
-            ]
+            ],
+            "default": "local"
           },
           "statuses": {
             "type": "array",
@@ -976,13 +1061,71 @@
               "type": "string"
             }
           },
-          "include_study_arms": {
-            "type": "boolean"
+          "include_cluster_state": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_metrics": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_experiments": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_preflight": {
+            "type": "boolean",
+            "default": true
+          },
+          "metrics_window": {
+            "type": "string",
+            "default": "24h"
+          },
+          "metrics_since_ns": {
+            "type": "integer"
+          },
+          "metrics_until_ns": {
+            "type": "integer"
+          },
+          "metrics_granularity": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "raw",
+              "1m",
+              "15m"
+            ],
+            "default": "auto"
+          },
+          "include_instance_wide_table": {
+            "type": "boolean",
+            "default": true
+          },
+          "auto_redact": {
+            "type": "boolean",
+            "default": true,
+            "description": "Automatically redact detected secrets; when false, secret hits fail closed with 422 SecretLeakBlockedError."
+          },
+          "sensitivity_mode": {
+            "type": "string",
+            "enum": [
+              "internal_raw",
+              "redacted"
+            ],
+            "default": "internal_raw"
+          },
+          "include_offline_nodes": {
+            "type": "boolean",
+            "default": false
+          },
+          "include_stale_services": {
+            "type": "boolean",
+            "default": false
           },
           "dry_run": {
             "type": "boolean",
             "default": false,
-            "description": "Return matched experiment/run counts and preview list without writing an archive."
+            "description": "Return matched four-domain counts and size preview without writing an archive."
           }
         }
       },
@@ -1013,10 +1156,13 @@
       "path": "/v1/mirrors/import/stage",
       "skill": "inferbench-operator",
       "query_params": {
-        "filename": "optional archive filename (.tar.gz / .tgz)",
-        "conflict_policy": "skip (default, idempotent) | error (atomic 409 on existing experiment_id/run_id)"
+        "filename": "optional archive filename (.tar.gz / .tgz) when streaming raw bytes",
+        "export_id": "optional completed local mirror export_id for one-click server-side staging without re-uploading bytes"
       },
-      "description": "Stream-upload and verify a sanitized offline analysis bundle (inferbench.mirror.v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
+      "optional_headers": [
+        "X-Filename"
+      ],
+      "description": "Upload-Once stage step: stream-upload raw inferbench.mirror.v2 tar.gz bytes (application/octet-stream, --data-binary) or reference an existing local export_id, verify integrity/manifest, and return a staged_token and four-domain preview for commit_mirror_import."
     },
     {
       "name": "list_mirrors",
@@ -1108,6 +1254,7 @@
         "role": "optional",
         "node_id": "optional",
         "q": "optional search keyword",
+        "sort": "optional combined sort specifier (e.g. metric:desc)",
         "sort_by": "default output_tok_s_avg",
         "sort_dir": "asc | desc",
         "page": "default 1",
@@ -1232,7 +1379,7 @@
       "method": "POST",
       "path": "/v1/services/sync",
       "skill": "inferbench-topology",
-      "description": "Reconcile persisted auto-discovered InferenceService entries from the latest global cluster topology. Requires the admin token."
+      "description": "Reconcile persisted auto-discovered InferenceService entries from the latest global cluster topology (available to any authenticated personal token)."
     },
     {
       "name": "rediscover_service",
@@ -1255,27 +1402,138 @@
       "method": "POST",
       "path": "/v1/services/{service_id}/flush-cache",
       "skill": "inferbench-operator",
-      "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with short exclusive lease protection (409 ErrorEnvelope on active runs) and cooldown_sec up to 30s."
-    },
-    {
-      "name": "flush_node_cache",
-      "method": "POST",
-      "path": "/v1/nodes/{node_id}/flush-cache",
-      "skill": "inferbench-operator",
-      "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, short exclusive lease protection (409 ErrorEnvelope on active runs), and cooldown_sec up to 30s."
-    },
-    {
-      "name": "create_study",
-      "method": "POST",
-      "path": "/v1/studies",
-      "skill": "inferbench-study",
-      "description": "Create a DRAFT multi-arm A/B/N Study (never starts load generation). Pass validate=true in the JSON body to run static validation on creation. Requires the admin token.",
+      "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with short exclusive lease protection (409 ErrorEnvelope on active runs) and cooldown_sec up to 30s.",
       "headers": [
         "X-Actor"
       ],
       "input_schema": {
         "type": "object",
         "properties": {
+          "target_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "target_port": {
+            "type": "integer"
+          },
+          "engine_hint": {
+            "type": "string"
+          },
+          "load_mode": {
+            "type": "string",
+            "enum": [
+              "remote",
+              "local_agent"
+            ],
+            "default": "remote"
+          },
+          "verify_metrics": {
+            "type": "boolean",
+            "default": true
+          },
+          "cooldown_sec": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 0
+          },
+          "timeout_sec": {
+            "type": "number",
+            "minimum": 1.0,
+            "maximum": 60.0,
+            "default": 30.0
+          },
+          "on_failure": {
+            "type": "string",
+            "enum": [
+              "warn_and_continue",
+              "abort"
+            ],
+            "default": "warn_and_continue"
+          }
+        }
+      }
+    },
+    {
+      "name": "flush_node_cache",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/flush-cache",
+      "skill": "inferbench-operator",
+      "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, short exclusive lease protection (409 ErrorEnvelope on active runs), and cooldown_sec up to 30s.",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "target_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "target_port": {
+            "type": "integer"
+          },
+          "engine_hint": {
+            "type": "string"
+          },
+          "load_mode": {
+            "type": "string",
+            "enum": [
+              "remote",
+              "local_agent"
+            ],
+            "default": "remote"
+          },
+          "verify_metrics": {
+            "type": "boolean",
+            "default": true
+          },
+          "cooldown_sec": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 0
+          },
+          "timeout_sec": {
+            "type": "number",
+            "minimum": 1.0,
+            "maximum": 60.0,
+            "default": 30.0
+          },
+          "on_failure": {
+            "type": "string",
+            "enum": [
+              "warn_and_continue",
+              "abort"
+            ],
+            "default": "warn_and_continue"
+          }
+        }
+      }
+    },
+    {
+      "name": "create_study",
+      "method": "POST",
+      "path": "/v1/studies",
+      "skill": "inferbench-study",
+      "description": "Create a DRAFT multi-arm A/B/N Study (never starts load generation; available to any authenticated personal token). Pass validate=true in the JSON body (recommended) or query string to run static validation on creation.",
+      "headers": [
+        "X-Actor"
+      ],
+      "query_params": {
+        "validate": "optional bool (default false); also accepted inside JSON body (recommended)"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "object",
+            "description": "Optional nested Study spec envelope (top-level spec fields are preferred)."
+          },
           "name": {
             "type": "string"
           },
@@ -1322,7 +1580,7 @@
           "validate": {
             "type": "boolean",
             "default": false,
-            "description": "JSON body flag (not query param) to run static validation on create."
+            "description": "Run static validation immediately on DRAFT creation."
           }
         }
       }
@@ -1332,7 +1590,7 @@
       "method": "POST",
       "path": "/v1/studies/aggregate",
       "skill": "inferbench-study",
-      "description": "Aggregate historical Runs into a Study scorecard",
+      "description": "Aggregate completed historical Runs into a Study and compute its K-arm scorecard (available to any authenticated personal token).",
       "headers": [
         "X-Actor"
       ],
@@ -1342,14 +1600,49 @@
           "name": {
             "type": "string"
           },
-          "control_run_id": {
+          "topology_mode": {
+            "type": "string",
+            "enum": [
+              "two_arm_ab",
+              "multi_arm_matrix",
+              "ofat_orthogonal",
+              "multi_track_tournament"
+            ]
+          },
+          "baseline_arm_id": {
             "type": "string"
+          },
+          "suite_spec": {
+            "type": "object"
           },
           "arms": {
             "type": "array",
             "items": {
-              "type": "object"
+              "type": "object",
+              "required": [
+                "run_id"
+              ],
+              "properties": {
+                "run_id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "control",
+                    "challenger",
+                    "quality_anchor",
+                    "finalist"
+                  ]
+                }
+              }
             }
+          },
+          "run_summaries": {
+            "type": "object"
           }
         }
       }
@@ -1359,6 +1652,11 @@
       "method": "GET",
       "path": "/v1/studies",
       "skill": "inferbench-study",
+      "query_params": {
+        "status": "optional StudyStatus filter (DRAFT|PREFLIGHT|RUNNING|WAITING_GATE|ANALYZING|COMPLETED|PROMOTED|ROLLED_BACK|FAILED|ABORTED|ARCHIVED)",
+        "topology_mode": "optional two_arm_ab|multi_arm_matrix|ofat_orthogonal|multi_track_tournament",
+        "owner_name": "optional creator display name filter"
+      },
       "description": "List multi-arm Studies with status/topology/owner filters"
     },
     {
@@ -1366,14 +1664,14 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}",
       "skill": "inferbench-study",
-      "description": "Fetch a Study tree and resource_version"
+      "description": "Fetch a Study tree, resource_version, actionable paused_reason, and adoption_portal_configured status"
     },
     {
       "name": "patch_study",
       "method": "PATCH",
       "path": "/v1/studies/{study_id}",
       "skill": "inferbench-study",
-      "description": "Optimistically patch a DRAFT/WAITING_GATE Study",
+      "description": "Optimistically patch a DRAFT/WAITING_GATE Study (owner or admin)",
       "headers": [
         "If-Match",
         "X-Actor"
@@ -1395,16 +1693,27 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/arms/{arm_ref}/preflight",
       "skill": "inferbench-study",
-      "description": "Run per-arm preflight or strict dry-run",
+      "description": "Run per-arm Gate-0 preflight or read-only dry-run against the arm's bound service_id (client-supplied endpoint conflicting with bound service_id is rejected with 422 InvalidPreflightEndpointError).",
       "headers": [
         "X-Actor"
       ],
+      "query_params": {
+        "dry_run": "optional bool (default false); true runs read-only preflight without mutating arm status"
+      },
       "input_schema": {
         "type": "object",
         "properties": {
-          "dry_run": {
-            "type": "boolean",
-            "default": false
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "atoms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
@@ -1414,36 +1723,84 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/confirm",
       "skill": "inferbench-study",
-      "description": "Confirm and start Study orchestration",
+      "description": "Confirm a DRAFT/PREFLIGHT Study and launch automated StudyScheduler progression across arms and waves (owner or admin).",
       "headers": [
         "If-Match",
         "Idempotency-Key",
         "X-Actor"
-      ]
+      ],
+      "optional_headers": [
+        "X-Lease-TTL-Seconds"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "switch_mode_override": {
+            "type": "string",
+            "enum": [
+              "manual_gate",
+              "managed_k8s",
+              "managed_ssh"
+            ]
+          },
+          "auto_resume_if_idle": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
     },
     {
       "name": "resume_study",
       "method": "POST",
       "path": "/v1/studies/{study_id}/resume",
       "skill": "inferbench-study",
-      "description": "Resume a WAITING_GATE Study with token or wave approval",
+      "description": "Resume a WAITING_GATE Study via live_reprobe fingerprint verification, signed gate_token callback, or wave approval and advance scheduling (owner or admin).",
       "headers": [
         "If-Match",
         "Idempotency-Key",
         "X-Actor"
       ],
+      "optional_headers": [
+        "X-Gate-Token",
+        "X-Lease-TTL-Seconds"
+      ],
       "input_schema": {
         "type": "object",
         "properties": {
+          "confirm_mode": {
+            "type": "string",
+            "enum": [
+              "gate_token",
+              "live_reprobe"
+            ],
+            "description": "Use 'live_reprobe' to verify the live service endpoint/parameters directly without copying a manual gate_token."
+          },
+          "expected_fingerprint_ack": {
+            "type": "string",
+            "description": "Optional fingerprint acknowledgment paired with confirm_mode='live_reprobe'."
+          },
           "token": {
             "type": "string",
-            "description": "Signed gate_token issued when entering WAITING_GATE."
+            "description": "Signed gate_token issued when entering WAITING_GATE (used when confirm_mode is gate_token/omitted)."
+          },
+          "target_arm_ref": {
+            "type": "string"
+          },
+          "switch_mode_override": {
+            "type": "string",
+            "enum": [
+              "manual_gate",
+              "managed_k8s",
+              "managed_ssh"
+            ]
           },
           "approved_wave_arms": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "object"
+            },
+            "description": "Arm spec objects approved for a proposed next wave."
           }
         }
       }
@@ -1518,14 +1875,21 @@
             "type": "string"
           },
           "waiver_code": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "COMPARABILITY_SUITE_MISMATCH",
+              "COMPARABILITY_ENV_MISMATCH",
+              "GENERIC_SCOPE_OVERRIDE",
+              "FINALS_WINDOW_EXPIRED"
+            ]
           },
           "reason": {
             "type": "string"
           },
           "auto_resume": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "Automatically resume and advance StudyScheduler after recording the waiver."
           }
         }
       }
@@ -1542,7 +1906,7 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}/scorecard",
       "skill": "inferbench-study",
-      "description": "Compute K-arm scorecard, CI and Pareto views",
+      "description": "Compute K-arm scorecard, 3-tier CI (n>=3 Bootstrap 95% CI, n=2 range, n=1 point estimate), per-atom breakdown, and Pareto views",
       "query_params": {
         "baseline_arm_ref": "optional arm ref override",
         "stage_filter": "optional stage filter",
@@ -1569,7 +1933,13 @@
             }
           },
           "final_verdict_type": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "SINGLE_WINNER",
+              "DUAL_POOL_COMPLEMENTARY",
+              "INCONCLUSIVE"
+            ]
           },
           "routing_split_policy": {
             "type": "object"
@@ -1748,6 +2118,10 @@
       "method": "GET",
       "path": "/v1/nodes/upgrade-rollouts",
       "skill": "inferbench-fleet",
+      "query_params": {
+        "limit": "1..200 (default 20)",
+        "offset": ">=0 (default 0)"
+      },
       "description": "List recent Agent OTA rollouts with pagination"
     },
     {
@@ -1762,7 +2136,10 @@
       "method": "POST",
       "path": "/v1/nodes/upgrade-rollouts/{rollout_id}/{action}",
       "skill": "inferbench-fleet",
-      "description": "Pause, resume, cancel, or retry failed nodes in an Agent OTA rollout (requires X-Actor)"
+      "headers": [
+        "X-Actor"
+      ],
+      "description": "Control an Agent OTA rollout via {action} in pause|resume|cancel|retry-failed (requires X-Actor and admin token)"
     },
     {
       "name": "get_upgrade_readiness",
@@ -1784,8 +2161,11 @@
       "path": "/v1/system/installer-packages/upload",
       "skill": "inferbench-init",
       "query_params": {
-        "filename": "required basename: inferbench-installer-<arch>-<version>.tar.gz (streamed raw body)"
+        "filename": "required basename: inferbench-installer-<arch>-<version>.tar.gz (streamed raw body; also accepted via X-Filename header)"
       },
+      "optional_headers": [
+        "X-Filename"
+      ],
       "description": "Stream-upload an All-in-One canonical installer tarball for Control Plane in-place upgrade. Requires an admin token."
     },
     {
@@ -1860,6 +2240,8 @@
       "description": "Query read-only node telemetry from a mirror batch.",
       "query_params": {
         "window": "all | 1h | 6h | 24h | 7d | 30d",
+        "since_ts_ns": "optional int64 nanosecond start timestamp",
+        "until_ts_ns": "optional int64 nanosecond end timestamp",
         "granularity": "auto | raw | 1m | 15m",
         "limit": "1..2000"
       }
@@ -1886,6 +2268,8 @@
       "description": "Query read-only service telemetry from a mirror batch.",
       "query_params": {
         "window": "all | 1h | 6h | 24h | 7d | 30d",
+        "since_ts_ns": "optional int64 nanosecond start timestamp",
+        "until_ts_ns": "optional int64 nanosecond end timestamp",
         "granularity": "auto | 1m | 15m",
         "limit": "1..2000"
       }
@@ -1981,9 +2365,12 @@
       "path": "/v1/nodes/agent-packages/upload",
       "skill": "inferbench-fleet",
       "query_params": {
-        "filename": "required basename: *.run or *.tar.gz (<= 512 MiB raw body)"
+        "filename": "required basename: inferbench-agent-<arch>-<version>-<date>.tar.gz (or legacy *.run; <= 512 MiB raw body; also accepted via X-Filename header)"
       },
-      "description": "Upload an agent installer saved into the first agent-package search dir for later SSH deployment."
+      "optional_headers": [
+        "X-Filename"
+      ],
+      "description": "Upload a canonical standalone agent package saved into the first agent-package search dir for later SSH deployment."
     },
     {
       "name": "test_node_ssh",
@@ -2101,7 +2488,7 @@
       "method": "GET",
       "path": "/v1/nodes/deploy-agent/{deploy_id}",
       "skill": "inferbench-fleet",
-      "description": "Poll a deployment job: status (running|pushed|installed|failed), phase, installed, agent_verified, mode, manual_install_command."
+      "description": "Poll a deployment job: status (running|pushed|installed|failed|cancelled), phase, installed, agent_verified, mode, manual_install_command."
     },
     {
       "name": "cancel_node_agent_deploy",
