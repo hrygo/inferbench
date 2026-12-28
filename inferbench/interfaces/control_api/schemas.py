@@ -155,8 +155,13 @@ if BaseModel is not None:
         description: str = ""
         overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
         intensity: str = "standard"
+        concurrency_scale: float | None = None
+        sample_scale: float | None = None
         execution_policy: dict[str, Any] = Field(default_factory=dict)
+        strict_policy: bool = False
         acceptance_criteria: dict[str, Any] = Field(default_factory=dict)
+        topology_auto: bool = True
+        routing_overrides: dict[str, Any] | None = None
         create_draft: bool = True
 
     class WaitJobRequest(BaseModel):

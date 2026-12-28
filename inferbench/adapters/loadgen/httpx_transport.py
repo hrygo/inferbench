@@ -477,16 +477,13 @@ async def execute_httpx(
                             if gkey is None:
                                 break
                             q = group_queues[gkey]
-                            if not q:
-                                continue
-                            seq, req = q.popleft()
-                            ok_cont = await _dispatch_one(seq, req)
-                            remaining[0] -= 1
-                            if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
-                                _signal_done()
-                                break
-                            if q:
-                                ready_q.put_nowait(gkey)
+                            while q and not stop_ev.is_set() and not local_stop.is_set():
+                                seq, req = q.popleft()
+                                ok_cont = await _dispatch_one(seq, req)
+                                remaining[0] -= 1
+                                if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
+                                    _signal_done()
+                                    return
 
                     if worker_n > 0:
                         await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))

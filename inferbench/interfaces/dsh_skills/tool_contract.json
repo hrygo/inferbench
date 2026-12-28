@@ -573,11 +573,13 @@
           "intensity": {
             "type": "string",
             "enum": [
+              "single_stream",
               "quick",
               "standard",
               "heavy"
             ],
-            "default": "standard"
+            "default": "standard",
+            "description": "Preset scaling mode. 'single_stream' locks all non-probe stages to concurrency=1, folds pure concurrency ladders (goodput_concurrency_sweep, spec_decode_code_edit) to one c=1 stage, and defaults coding_long_horizon tool_pause_ms to 0."
           },
           "concurrency_scale": {
             "type": "number",

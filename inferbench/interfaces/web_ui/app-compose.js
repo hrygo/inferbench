@@ -9,7 +9,7 @@ let atomSearchQuery = "";
 let composeIntensity = "standard";
 let editingOverrideAtomId = null;
 const CHECK_SVG = iconSvg("ic-check", "ui-icon--xs");
-const INTENSITY_SCALES = { quick: 0.5, standard: 1.0, heavy: 2.0 };
+const INTENSITY_SCALES = { single_stream: 0.5, quick: 0.5, standard: 1.0, heavy: 2.0 };
 const SOAK_DUR_LABELS = { 300: "5 分钟", 1800: "30 分钟", 7200: "2 小时", 21600: "6 小时", 43200: "12 小时", 86400: "24 小时" };
 state.atomOverrides = state.atomOverrides || {};
 

@@ -26,12 +26,31 @@ def _iter_stage_metrics(
 
 
 def extract_single_stream_tps(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    rows = _iter_stage_metrics(stage_summaries)
+    c1_rows = [
+        (sname, m, ex)
+        for sname, m, ex in rows
+        if int(m.get("concurrency") or 0) == 1
+    ]
+    target_rows = c1_rows if c1_rows else rows
     vals = [
         float(m["single_stream_tps"])
-        for _sname, m, _ex in _iter_stage_metrics(stage_summaries)
+        for _sname, m, _ex in target_rows
         if m.get("single_stream_tps") is not None
     ]
-    return {"single_stream_tps_max": round(max(vals), 2)} if vals else {}
+    out: dict[str, Any] = {}
+    if vals:
+        out["single_stream_tps_max"] = round(max(vals), 2)
+    prefill_vals = []
+    for _sname, _m, ex in c1_rows:
+        ss = ex.get("single_stream_summary")
+        if isinstance(ss, Mapping) and ss.get("prefill_tps_p50") is not None:
+            pv = float(ss["prefill_tps_p50"])
+            if pv > 0:
+                prefill_vals.append(pv)
+    if prefill_vals:
+        out["single_stream_prefill_tps_max"] = round(max(prefill_vals), 2)
+    return out
 
 
 def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

@@ -1699,11 +1699,12 @@
                 <div class="strategy-group">
                   <span class="field-label">压测强度</span>
                   <div class="segmented" role="radiogroup" aria-label="压测强度" id="intensity-group">
+                    <label class="seg-option"><input type="radio" name="intensity_choice" value="single_stream" /><span>单路 c=1</span></label>
                     <label class="seg-option"><input type="radio" name="intensity_choice" value="quick" /><span>快速 0.5×</span></label>
                     <label class="seg-option"><input type="radio" name="intensity_choice" value="standard" checked /><span>标准 1×</span></label>
                     <label class="seg-option"><input type="radio" name="intensity_choice" value="heavy" /><span>高强度 2×</span></label>
                   </div>
-                  <p class="field-hint">自动按倍率缩放并发数与请求量（单原子手动调参优先级更高）。</p>
+                  <p class="field-hint">「单路 c=1」将全部压测阶段锁定为单并发测定解码/首字基线；其余档位按倍率缩放并发与请求量（单原子手动调参优先级更高）。</p>
                 </div>
 
                 <div id="soak-duration-bar" class="soak-duration-bar" hidden>
@@ -3588,12 +3589,12 @@
   <script src="./app-refresh-dom.js?v=20261227r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
   <script src="./app-blueprint.js?v=20261228r2"></script>
-  <script src="./app-compose-helpers.js?v=20261228r1"></script>
-  <script src="./app-compose.js?v=20261228r2"></script>
+  <script src="./app-compose-helpers.js?v=20261228r2"></script>
+  <script src="./app-compose.js?v=20261228r3"></script>
   <script src="./app-observe.js?v=20261228r1"></script>
   <script src="./app-node-observe-alerts.js?v=20261224r1"></script>
   <script src="./app-node-observe.js?v=20261225r2"></script>
-  <script src="./app-runs-helpers.js?v=20261228r2"></script>
+  <script src="./app-runs-helpers.js?v=20261228r3"></script>
   <script src="./app-runs.js?v=20261228r2"></script>
   <script src="./app-offline.js?v=20261228r3"></script>
   <script src="./app-offline-metrics.js?v=20261228r2"></script>

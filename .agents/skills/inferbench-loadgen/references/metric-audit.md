@@ -13,7 +13,7 @@
 ## 2. 并发名实核对
 
 1. 列出 plan、metrics 与 stage 中的 `concurrency`，再看 trace 的 `ts_start_ns` / `ts_end_ns`：按时间扫描 `+1` / `-1` 计算 max in-flight。
-2. 对齐 `intensity` 倍率：当前原子目录的缩放规则为 `quick=0.5`、`standard=1`、`heavy=2`，会同时缩放 `concurrency` 与 `num_requests`；带并发后缀的 `stage_name` 跟随缩放及 `overrides.concurrency` 后的实际并发（例如 `heavy` 下 `*_c1` 为 `*_c2`）。仍以 plan/metrics 的 `concurrency` 与 trace 复算为准。
+2. 对齐 `intensity` 倍率：当前原子目录的缩放规则为 `single_stream`（固定非探活阶段 `concurrency=1`、`sample_scale=0.5`，并折叠纯并发阶梯原子为单一 `c=1` 阶段）、`quick=0.5`、`standard=1`、`heavy=2`（后三者按倍率缩放允许缩放的并发与 `num_requests`）。`spec_c1` 与通过 `concurrency_steps` 展开的显式档位均标记 `allow_concurrency_scaling=false`（例如 `heavy` 下 `*_c1` 仍保持 `*_c1` 不被放大）。仍以 plan/metrics 的 `concurrency` 与 trace 复算为准。
 3. 对每个有 trace 的 httpx stage 比较 `max_in_flight` 与 `metrics.concurrency`；若全部相等，说明客户端发满了计划并发，问题在命名/报告口径或服务端处理，而不是少发。若不等，核对 worker 分片、超时截断与 trace 覆盖范围。
 4. 报告同时写 `stage_name`、plan/metrics 实际并发与 trace max in-flight；需要回溯模板并发时按原子目录与强度倍率核对。拐点图以实际并发为横轴。
 

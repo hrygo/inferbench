@@ -475,6 +475,35 @@ def _apply_external_evidence_lineage(
 
     extra = dict(normalized.extra or {})
     if traces:
+        pos_tpots = [
+            t.tpot_ms
+            for t in traces
+            if not t.error_code and 200 <= t.http_status < 300 and t.tpot_ms is not None and t.tpot_ms > 0
+        ]
+        if pos_tpots:
+            eff_single_stream_tps: float | None = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2)
+        elif normalized.single_stream_tps is not None:
+            eff_single_stream_tps = normalized.single_stream_tps
+        elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
+            eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
+        elif int(spec.concurrency or 0) == 1 and normalized.agg_output_tps is not None:
+            eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
+        else:
+            eff_single_stream_tps = None
+
+        if int(spec.concurrency or 0) == 1 and normalized.ok_count > 0:
+            extra["single_stream_summary"] = {
+                "concurrency": 1,
+                "decode_tps": eff_single_stream_tps,
+                "e2e_output_tps": (
+                    round(float(normalized.agg_output_tps), 2)
+                    if normalized.agg_output_tps is not None
+                    else None
+                ),
+                "ttft_p50_ms": normalized.ttft_p50_ms,
+                "tpot_p50_ms": normalized.tpot_p50_ms,
+            }
+
         has_ttft = any(t.ttft_ms is not None for t in traces)
         ttft_gt_120s = (
             sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
@@ -501,6 +530,7 @@ def _apply_external_evidence_lineage(
         }
         return replace(
             normalized,
+            single_stream_tps=eff_single_stream_tps,
             retracted_delta=None,
             ttft_gt_120s_count=ttft_gt_120s,
             finish_length_count=None,
@@ -508,6 +538,28 @@ def _apply_external_evidence_lineage(
             tag_leak_count=None,
             extra=extra,
         )
+
+    if normalized.single_stream_tps is not None:
+        eff_single_stream_tps = normalized.single_stream_tps
+    elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
+        eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
+    elif int(spec.concurrency or 0) == 1 and normalized.agg_output_tps is not None:
+        eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
+    else:
+        eff_single_stream_tps = None
+
+    if int(spec.concurrency or 0) == 1 and normalized.ok_count > 0:
+        extra["single_stream_summary"] = {
+            "concurrency": 1,
+            "decode_tps": eff_single_stream_tps,
+            "e2e_output_tps": (
+                round(float(normalized.agg_output_tps), 2)
+                if normalized.agg_output_tps is not None
+                else None
+            ),
+            "ttft_p50_ms": normalized.ttft_p50_ms,
+            "tpot_p50_ms": normalized.tpot_p50_ms,
+        }
 
     reason = (
         f"{normalized.engine.value} returned aggregate summary only without per-request traces; "
@@ -526,6 +578,7 @@ def _apply_external_evidence_lineage(
     }
     return replace(
         normalized,
+        single_stream_tps=eff_single_stream_tps,
         retracted_delta=None,
         ttft_gt_120s_count=None,
         finish_length_count=None,

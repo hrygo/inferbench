@@ -154,10 +154,32 @@ def resolve_atom_engine(
 
 
 _INTENSITY_SCALES: dict[str, float] = {
+    "single_stream": 0.5,
     "quick": 0.5,
     "standard": 1.0,
     "heavy": 2.0,
 }
+
+CONCURRENCY_SWEEPABLE_ATOMS: frozenset[str] = frozenset(
+    {
+        "baseline_smoke",
+        "goodput_concurrency_sweep",
+        "context_length_ladder",
+        "prefix_cold_warm_pair",
+        "reasoning_cot_asymmetric",
+        "coding_multiturn_session",
+        "coding_branching_tree",
+        "spec_decode_code_edit",
+    }
+)
+
+_ORTHOGONAL_MULTI_TEMPLATE_ATOMS: frozenset[str] = frozenset(
+    {"prefix_cold_warm_pair", "context_length_ladder"}
+)
+
+_PURE_CONCURRENCY_LADDER_ATOMS: frozenset[str] = frozenset(
+    {"goodput_concurrency_sweep", "spec_decode_code_edit"}
+)
 
 _CONCURRENCY_STAGE_SUFFIX = re.compile(r"_c\d+$")
 
@@ -219,7 +241,21 @@ def _validate_override_fields(
         )
 
 
-def _expand_atom_stage_templates(atom: AtomSpec, atom_ov: dict[str, Any]) -> list[Any]:
+def _scaled_step_requests(tmpl: Any, c: int) -> int:
+    if c == 1 and tmpl.concurrency > 1:
+        turns = int((tmpl.extra_params or {}).get("turns_per_user", 0) or 0)
+        target = max(4, turns * 2) if turns > 0 else 4
+        return max(tmpl.min_requests, min(tmpl.num_requests, target))
+    return max(tmpl.num_requests, c * 2)
+
+
+def _expand_atom_stage_templates(
+    atom: AtomSpec,
+    atom_ov: dict[str, Any],
+    *,
+    single_stream_mode: bool = False,
+    has_stage_overrides: bool = False,
+) -> list[Any]:
     """Expand dynamic ladder/sweep grids when caller supplies grid overrides."""
     templates = list(atom.stage_templates)
     if not templates:
@@ -241,20 +277,61 @@ def _expand_atom_stage_templates(atom: AtomSpec, atom_ov: dict[str, Any]) -> lis
                         concurrency=conc,
                     )
                 )
-            return expanded
-    if atom.atom_id in ("goodput_concurrency_sweep", "spec_decode_code_edit") and isinstance(
+            templates = expanded
+    had_concurrency_steps = False
+    if atom.atom_id in CONCURRENCY_SWEEPABLE_ATOMS and isinstance(
         atom_ov.get("concurrency_steps"), (list, tuple)
     ):
-        raw_steps = [max(1, int(v)) for v in atom_ov.pop("concurrency_steps") if int(v) > 0]
+        raw_steps = list(
+            dict.fromkeys(max(1, int(v)) for v in atom_ov.pop("concurrency_steps") if int(v) > 0)
+        )
         if raw_steps:
-            prefix = base.stage_suffix.rsplit("_c", 1)[0] if _CONCURRENCY_STAGE_SUFFIX.search(base.stage_suffix) else base.stage_suffix
+            had_concurrency_steps = True
+            if atom.atom_id in _ORTHOGONAL_MULTI_TEMPLATE_ATOMS:
+                if len(raw_steps) == 1:
+                    c = raw_steps[0]
+                    return [
+                        _replace(
+                            t,
+                            concurrency=c,
+                            num_requests=(
+                                _scaled_step_requests(t, 1)
+                                if c == 1 and "num_requests" not in atom_ov
+                                else t.num_requests
+                            ),
+                            allow_concurrency_scaling=False,
+                        )
+                        for t in templates
+                    ]
+                out: list[Any] = []
+                for c in raw_steps:
+                    c_label = "单路 c=1" if c == 1 else f"并发 {c}"
+                    for t in templates:
+                        out.append(
+                            _replace(
+                                t,
+                                stage_suffix=f"{t.stage_suffix}_c{c}",
+                                stage_label=f"{t.stage_label or t.stage_suffix} · {c_label}",
+                                concurrency=c,
+                                num_requests=_scaled_step_requests(t, c),
+                                allow_concurrency_scaling=False,
+                            )
+                        )
+                return out
+            base = templates[0]
+            prefix = (
+                base.stage_suffix.rsplit("_c", 1)[0]
+                if _CONCURRENCY_STAGE_SUFFIX.search(base.stage_suffix)
+                else base.stage_suffix
+            )
             return [
                 _replace(
                     base,
                     stage_suffix=f"{prefix}_c{c}",
-                    stage_label=f"并发 {c}",
+                    stage_label="单路 (c=1)" if c == 1 else f"并发 {c}",
                     concurrency=c,
-                    num_requests=max(base.num_requests, c * 2),
+                    num_requests=_scaled_step_requests(base, c),
+                    allow_concurrency_scaling=False,
                 )
                 for c in raw_steps
             ]
@@ -270,6 +347,29 @@ def _expand_atom_stage_templates(atom: AtomSpec, atom_ov: dict[str, Any]) -> lis
                 )
                 for r in raw_ratios
             ]
+    if (
+        single_stream_mode
+        and not had_concurrency_steps
+        and "concurrency" not in atom_ov
+        and not has_stage_overrides
+        and atom.atom_id in _PURE_CONCURRENCY_LADDER_ATOMS
+    ):
+        base = templates[0]
+        prefix = (
+            base.stage_suffix.rsplit("_c", 1)[0]
+            if _CONCURRENCY_STAGE_SUFFIX.search(base.stage_suffix)
+            else base.stage_suffix
+        )
+        return [
+            _replace(
+                base,
+                stage_suffix=f"{prefix}_c1",
+                stage_label="单路 (c=1)",
+                concurrency=1,
+                num_requests=_scaled_step_requests(base, 1),
+                allow_concurrency_scaling=False,
+            )
+        ]
     return templates
 
 
@@ -310,6 +410,7 @@ def compose_experiment_spec(
     if intensity_key not in _INTENSITY_SCALES:
         raise ValueError(f"Unsupported intensity {intensity!r}; supported={sorted(_INTENSITY_SCALES)}")
     scale = _INTENSITY_SCALES[intensity_key]
+    is_single_stream_mode = intensity_key == "single_stream"
     eff_conc_scale = max(0.1, float(concurrency_scale)) if concurrency_scale is not None else scale
     eff_sample_scale = max(0.1, float(sample_scale)) if sample_scale is not None else scale
     compose_warnings: list[str] = []
@@ -372,7 +473,19 @@ def compose_experiment_spec(
             if requested_atom_engine != "auto":
                 LoadGenEngine(requested_atom_engine)
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
-        effective_templates = _expand_atom_stage_templates(atom, atom_ov)
+        raw_steps_peek = atom_ov.get("concurrency_steps")
+        has_explicit_steps = (
+            atom.atom_id in CONCURRENCY_SWEEPABLE_ATOMS
+            and isinstance(raw_steps_peek, (list, tuple))
+            and any(int(v) > 0 for v in raw_steps_peek)
+        )
+        has_stage_overrides = any(k.startswith(f"{atom.atom_id}.") for k in ov_map)
+        effective_templates = _expand_atom_stage_templates(
+            atom,
+            atom_ov,
+            single_stream_mode=(is_single_stream_mode and concurrency_scale is None),
+            has_stage_overrides=has_stage_overrides,
+        )
         valid_suffixes = {t.stage_suffix for t in effective_templates}
         for ov_key in ov_map:
             if ov_key.startswith(f"{atom.atom_id}."):
@@ -480,15 +593,39 @@ def compose_experiment_spec(
             is_probe = tmpl.profile in ("env_probe", "cache_cleanup")
             def_conc = (
                 tmpl.concurrency
-                if (is_probe or not tmpl.allow_concurrency_scaling)
-                else max(1, int(round(tmpl.concurrency * eff_conc_scale)))
+                if (is_probe or has_explicit_steps)
+                else (
+                    1
+                    if (is_single_stream_mode and concurrency_scale is None)
+                    else (
+                        tmpl.concurrency
+                        if not tmpl.allow_concurrency_scaling
+                        else max(1, int(round(tmpl.concurrency * eff_conc_scale)))
+                    )
+                )
             )
             def_reqs = (
                 tmpl.num_requests
-                if is_probe
-                else max(tmpl.min_requests, int(round(tmpl.num_requests * eff_sample_scale)))
+                if (is_probe or (has_explicit_steps and sample_scale is None))
+                else (
+                    max(
+                        tmpl.min_requests,
+                        min(4, tmpl.num_requests),
+                        int(round(tmpl.num_requests * eff_sample_scale)),
+                    )
+                    if (is_single_stream_mode and sample_scale is None)
+                    else max(tmpl.min_requests, int(round(tmpl.num_requests * eff_sample_scale)))
+                )
             )
             effective_concurrency = max(1, int(merged_ov.get("concurrency", def_conc)))
+            if not is_probe and effective_concurrency == 1:
+                extra["single_stream"] = True
+                if (
+                    tmpl.profile == "coding_long_horizon"
+                    and "tool_pause_ms" not in atom_extra_ov
+                    and "tool_pause_ms" not in stage_extra_ov
+                ):
+                    extra["tool_pause_ms"] = 0
             stage_suffix = tmpl.stage_suffix
             if _CONCURRENCY_STAGE_SUFFIX.search(stage_suffix):
                 stage_suffix = f"{stage_suffix.rsplit('_c', 1)[0]}_c{effective_concurrency}"

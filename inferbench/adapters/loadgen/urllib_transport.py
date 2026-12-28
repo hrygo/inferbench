@@ -92,9 +92,10 @@ def execute_urllib(
             delay = ctx.pacer.reserve_delay()
             if delay > 0:
                 time.sleep(delay)
-        pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
-        if pause_ms > 0 and req.turn_idx > 0:
-            time.sleep(min(pause_ms, 5000) / 1000.0)
+        if record_trace:
+            pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0) if isinstance(req.extra, dict) else 0
+            if pause_ms > 0 and req.turn_idx > 0:
+                time.sleep(min(pause_ms, 5000) / 1000.0)
         psha = prompt_sha256(req.payload)
         logical_seq = executor.allocate_seq()
         last_tr: RequestTraceRecord | None = None
@@ -420,30 +421,27 @@ def execute_urllib(
                     if gkey is None:
                         break
                     q = group_queues[gkey]
-                    if not q:
-                        continue
-                    _seq, req = q.popleft()
-                    if acc is not None:
-                        with acc.lock:
-                            acc.in_flight += 1
-                    try:
-                        tr = _send_one(req, record_trace=True)
-                    finally:
+                    while q and not stop_ev.is_set() and not local_stop.is_set():
+                        _seq, req = q.popleft()
                         if acc is not None:
                             with acc.lock:
-                                acc.in_flight = max(0, acc.in_flight - 1)
-                    if acc is not None:
-                        acc.record(tr)
-                    with state_lock:
-                        traces.append(tr)
-                        remaining[0] -= 1
-                        done_all = remaining[0] <= 0
-                    ok_cont = _record_cb(tr)
-                    if not ok_cont or stop_ev.is_set() or local_stop.is_set() or done_all:
-                        _signal_done()
-                        break
-                    if q:
-                        ready_q.put(gkey)
+                                acc.in_flight += 1
+                        try:
+                            tr = _send_one(req, record_trace=True)
+                        finally:
+                            if acc is not None:
+                                with acc.lock:
+                                    acc.in_flight = max(0, acc.in_flight - 1)
+                        if acc is not None:
+                            acc.record(tr)
+                        with state_lock:
+                            traces.append(tr)
+                            remaining[0] -= 1
+                            done_all = remaining[0] <= 0
+                        ok_cont = _record_cb(tr)
+                        if not ok_cont or stop_ev.is_set() or local_stop.is_set() or done_all:
+                            _signal_done()
+                            return
 
             if worker_n > 0:
                 with ThreadPoolExecutor(max_workers=worker_n) as pool:

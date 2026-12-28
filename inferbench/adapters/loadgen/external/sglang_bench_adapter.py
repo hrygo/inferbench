@@ -123,6 +123,15 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
         failed_value = pick_int(raw, "failed", "failed_requests", "error_count")
         err_cnt = max(0, failed_value) if failed_value is not None else max(0, total - ok_cnt)
         duration = pick_float(raw, "duration", "wall_sec")
+        tpot_p50 = pick_float(raw, "median_tpot_ms", "p50_tpot_ms")
+        agg_tps = pick_float(raw, "output_throughput", "agg_output_tps")
+        ref_tpot_ms = pick_float(raw, "mean_tpot_ms") or tpot_p50
+        if ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps: float | None = round(1000.0 / ref_tpot_ms, 2)
+        elif int(spec.concurrency or 0) == 1 and agg_tps is not None:
+            single_stream_tps = round(float(agg_tps), 2)
+        else:
+            single_stream_tps = None
         return NormalizedBenchResult(
             engine=LoadGenEngine.SGLANG_BENCH,
             profile=spec.profile,
@@ -136,12 +145,13 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             ttft_p50_ms=pick_float(raw, "median_ttft_ms", "p50_ttft_ms"),
             ttft_p95_ms=pick_float(raw, "p95_ttft_ms", "ttft_p95_ms"),
             ttft_p99_ms=pick_float(raw, "p99_ttft_ms", "ttft_p99_ms"),
-            tpot_p50_ms=pick_float(raw, "median_tpot_ms", "p50_tpot_ms"),
+            tpot_p50_ms=tpot_p50,
             tpot_p95_ms=pick_float(raw, "p95_tpot_ms", "tpot_p95_ms"),
             tpot_p99_ms=pick_float(raw, "p99_tpot_ms", "tpot_p99_ms"),
             itl_p95_ms=pick_float(raw, "p95_itl_ms", "itl_p95_ms"),
             e2e_p95_ms=pick_float(raw, "p95_e2e_latency_ms", "e2e_p95_ms"),
-            agg_output_tps=pick_float(raw, "output_throughput", "agg_output_tps"),
+            agg_output_tps=agg_tps,
+            single_stream_tps=single_stream_tps,
         )
 
     def parse_traces(

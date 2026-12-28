@@ -56,8 +56,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("evalscope", "httpx"),
         fallback_engine="httpx",
         reuse_components=("EvalScopeAdapter", "SmokeProfile"),
-        primary_metrics=("ok_count", "ttft_p50_ms", "tpot_p50_ms", "empty_content_count"),
-        tuning_knobs=("concurrency", "num_requests", "max_tokens"),
+        primary_metrics=("ok_count", "ttft_p50_ms", "tpot_p50_ms", "single_stream_tps", "empty_content_count"),
+        tuning_knobs=("concurrency", "concurrency_steps", "num_requests", "prompt_tokens", "max_tokens"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="baseline_smoke",
@@ -106,8 +106,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("PrefixColdWarmProfile", "PerfComparator"),
-        primary_metrics=("ttft_cold_p95_ms", "ttft_warm_p95_ms", "cold_vs_warm_speedup", "cache_hit_rate"),
-        tuning_knobs=("--enable-prefix-caching", "--radix-attention", "--mem-fraction-static"),
+        primary_metrics=("ttft_cold_p95_ms", "ttft_warm_p95_ms", "cold_vs_warm_speedup", "single_stream_tps", "cache_hit_rate"),
+        tuning_knobs=("concurrency_steps", "--enable-prefix-caching", "--radix-attention", "--mem-fraction-static"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="prefix_cold",
@@ -191,13 +191,15 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("CodingLongHorizonProfile", "HttpxAsyncLoadGen"),
-        primary_metrics=("ttft_p95_ms", "tpot_p95_ms", "cache_hit_rate", "retracted_delta"),
+        primary_metrics=("single_stream_tps", "ttft_p95_ms", "tpot_p95_ms", "cache_hit_rate", "retracted_delta"),
         tuning_knobs=(
+            "sessions",
             "session_prefix_mode",
             "shared_prefix_ratio",
             "shared_system_tokens",
             "turns_per_user",
             "tool_pause_ms",
+            "concurrency_steps",
             "--mem-fraction-static",
             "--max-running-requests",
         ),
@@ -211,7 +213,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=384,
                 estimated_duration_sec=180,
                 extra_params={"turns_per_user": 4, "tool_pause_ms": 250},
-                min_requests=8,
+                min_requests=4,
             ),
         ),
     ),
@@ -223,8 +225,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("CodingBranchingTreeProfile",),
-        primary_metrics=("ttft_cold_p95_ms", "ttft_warm_p95_ms", "cold_vs_warm_speedup", "agg_output_tps"),
-        tuning_knobs=("branch_factor", "branch_depth", "--radix-attention", "--enable-prefix-caching"),
+        primary_metrics=("single_stream_tps", "ttft_cold_p95_ms", "ttft_warm_p95_ms", "cold_vs_warm_speedup", "agg_output_tps"),
+        tuning_knobs=("branch_factor", "branch_depth", "concurrency_steps", "--radix-attention", "--enable-prefix-caching"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="coding_tree",
@@ -235,7 +237,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=256,
                 estimated_duration_sec=120,
                 extra_params={"branch_factor": 4, "branch_depth": 2},
-                min_requests=8,
+                min_requests=4,
             ),
         ),
     ),
@@ -248,7 +250,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         fallback_engine="httpx",
         reuse_components=("SpecDecodeCodeEditProfile", "HttpxAsyncLoadGen"),
         primary_metrics=("single_stream_tps", "tpot_p50_ms", "itl_p95_ms", "agg_output_tps"),
-        tuning_knobs=("--speculative-algorithm", "--speculative-num-steps", "--speculative-disable-by-batch-size"),
+        tuning_knobs=("concurrency_steps", "--speculative-algorithm", "--speculative-num-steps", "--speculative-disable-by-batch-size"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="spec_c1",
@@ -259,6 +261,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 prompt_tokens=4096,
                 max_tokens=512,
                 estimated_duration_sec=90,
+                min_requests=2,
+                allow_concurrency_scaling=False,
             ),
             AtomStageTemplate(
                 stage_suffix="spec_c8",
@@ -314,8 +318,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("sglang_bench", "vllm_bench", "evalscope", "httpx"),
         fallback_engine="httpx",
         reuse_components=("SGLangBenchAdapter", "VLLMBenchAdapter", "LongContextProfile"),
-        primary_metrics=("ttft_p95_ms", "tpot_p95_ms", "hbm_peak_pct", "retracted_delta"),
-        tuning_knobs=("--context-length", "--chunked-prefill-size", "--kv-cache-dtype"),
+        primary_metrics=("ttft_p95_ms", "tpot_p95_ms", "single_stream_tps", "hbm_peak_pct", "retracted_delta"),
+        tuning_knobs=("context_lengths", "concurrency_steps", "--context-length", "--chunked-prefill-size", "--kv-cache-dtype"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="ctx_4k",
@@ -371,8 +375,8 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("vllm_bench", "httpx"),
         fallback_engine="httpx",
         reuse_components=("VLLMBenchAdapter", "PerfComparator"),
-        primary_metrics=("goodput_rps", "slo_attainment_rate", "ttft_p95_ms", "tpot_p95_ms", "agg_output_tps"),
-        tuning_knobs=("slo_ttft_ms", "slo_tpot_ms", "--max-running-requests", "--max-num-seqs"),
+        primary_metrics=("goodput_rps", "slo_attainment_rate", "single_stream_tps", "ttft_p95_ms", "tpot_p95_ms", "agg_output_tps"),
+        tuning_knobs=("concurrency_steps", "slo_ttft_ms", "slo_tpot_ms", "--max-running-requests", "--max-num-seqs"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="goodput_c4",

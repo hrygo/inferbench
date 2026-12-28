@@ -580,6 +580,34 @@ def aggregate_bench_result(
 
     pos_tpots = [x for x in tpots if x > 0]
     single_stream_tps = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2) if pos_tpots else None
+    ttft_p50_ms = round(percentile(ttfts, 50.0), 2) if ttfts else None
+    tpot_p50_ms = round(percentile(tpots, 50.0), 2) if tpots else None
+    if int(spec.concurrency or 0) == 1 and ok_cnt > 0:
+        e2e_output_tps = round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0
+        active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
+        active_output_tps = (
+            round(total_out_tokens / max(0.001, active_e2e_sec), 2)
+            if (total_out_tokens and active_e2e_sec > 0)
+            else None
+        )
+        prefill_tps_p50: float | None = None
+        if stream_stats is None:
+            prefill_rates = [
+                t.prompt_tokens / (t.ttft_ms / 1000.0)
+                for t in ok_traces
+                if t.ttft_ms is not None and t.ttft_ms > 0 and t.prompt_tokens > 0
+            ]
+            if prefill_rates:
+                prefill_tps_p50 = round(percentile(prefill_rates, 50.0), 2)
+        extra_out["single_stream_summary"] = {
+            "concurrency": 1,
+            "decode_tps": single_stream_tps,
+            "e2e_output_tps": e2e_output_tps,
+            "active_output_tps": active_output_tps,
+            "prefill_tps_p50": prefill_tps_p50,
+            "ttft_p50_ms": ttft_p50_ms,
+            "tpot_p50_ms": tpot_p50_ms,
+        }
 
     if ("slo_ttft_ms" in spec.extra_params or "slo_tpot_ms" in spec.extra_params) and stream_stats is None:
         slo_ttft = float(spec.extra_params.get("slo_ttft_ms", 2000.0))
@@ -680,13 +708,13 @@ def aggregate_bench_result(
         ok_count=ok_cnt,
         error_count=err_cnt,
         wall_sec=round(effective_wall_sec, 3),
-        ttft_p50_ms=round(percentile(ttfts, 50.0), 2) if ttfts else None,
+        ttft_p50_ms=ttft_p50_ms,
         ttft_p95_ms=round(percentile(ttfts, 95.0), 2) if ttfts else None,
         ttft_p99_ms=round(percentile(ttfts, 99.0), 2) if ttfts else None,
         ttft_max_ms=round(max(ttfts), 2) if ttfts else None,
         ttft_cold_p95_ms=ttft_cold_p95,
         ttft_warm_p95_ms=ttft_warm_p95,
-        tpot_p50_ms=round(percentile(tpots, 50.0), 2) if tpots else None,
+        tpot_p50_ms=tpot_p50_ms,
         tpot_p95_ms=round(percentile(tpots, 95.0), 2) if tpots else None,
         tpot_p99_ms=round(percentile(tpots, 99.0), 2) if tpots else None,
         itl_p95_ms=round(percentile(itls, 95.0), 2) if itls else None,

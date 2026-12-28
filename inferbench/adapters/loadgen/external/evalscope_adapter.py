@@ -164,6 +164,13 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         cache_hit = pick_float(raw, "KV Cache Hit Rate (%)", "prefix_cache_hit_rate", "cache_hit_rate")
         if cache_hit is not None and cache_hit > 1.0:
             cache_hit /= 100.0
+        ref_tpot_ms = pick_float(raw, "Average time per output token (ms)", "Mean TPOT (ms)") or tpot_p50
+        if ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps: float | None = round(1000.0 / ref_tpot_ms, 2)
+        elif int(spec.concurrency or 0) == 1 and tps is not None:
+            single_stream_tps = round(float(tps), 2)
+        else:
+            single_stream_tps = None
 
         return NormalizedBenchResult(
             engine=LoadGenEngine.EVALSCOPE,
@@ -184,6 +191,7 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
             itl_p95_ms=itl_p95,
             e2e_p95_ms=e2e_p95,
             agg_output_tps=round(tps, 2) if tps is not None else None,
+            single_stream_tps=single_stream_tps,
             cache_hit_rate=round(cache_hit, 4) if cache_hit is not None else None,
             extra={"raw_summary_keys": sorted(raw.keys())},
         )
