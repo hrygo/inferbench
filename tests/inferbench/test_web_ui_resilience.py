@@ -2776,6 +2776,58 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    def test_study_status_pill_flex_shrink_centering_and_truncation_css_contracts(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+
+        def _rule_body(selector_pattern: str) -> str:
+            m = re.search(rf"^{selector_pattern}\s*\{{([^}}]+)\}}", css, re.MULTILINE)
+            self.assertIsNotNone(m, f"missing CSS rule for {selector_pattern}")
+            assert m is not None
+            return m.group(1)
+
+        pill = _rule_body(r"\.status-pill")
+        self.assertIn("flex-shrink: 0", pill)
+        self.assertIn("justify-content: center", pill)
+        self.assertIn("align-items: center", pill)
+
+        pill_text = _rule_body(r"\.status-pill \.status-text")
+        for decl in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, pill_text)
+
+        item = _rule_body(r"\.study-list-item")
+        self.assertIn("min-width: 0", item)
+
+        item_top = _rule_body(r"\.study-list-item-top")
+        self.assertIn("width: 100%", item_top)
+        self.assertIn("min-width: 0", item_top)
+
+        item_name = _rule_body(r"\.study-list-item-name")
+        for decl in ("flex: 1 1 auto", "min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, item_name)
+
+        compact_pill = _rule_body(r"\.study-list-item-top \.status-pill")
+        self.assertIn("min-height: 24px", compact_pill)
+        self.assertIn("padding: 0 var(--space-2)", compact_pill)
+
+        arm_top = _rule_body(r"\.study-arm-top")
+        self.assertIn("width: 100%", arm_top)
+        self.assertIn("min-width: 0", arm_top)
+
+        arm_label = _rule_body(r"\.study-arm-label")
+        self.assertIn("min-width: 0", arm_label)
+        self.assertIn("flex: 1 1 auto", arm_label)
+        self.assertIn("flex-wrap: wrap", arm_label)
+
+        arm_name = _rule_body(r"\.study-arm-label > span:first-child")
+        for decl in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, arm_name)
+
+        gate_head = _rule_body(r"\.study-gate-head")
+        self.assertIn("min-width: 0", gate_head)
+
+        gate_copy = _rule_body(r"\.study-gate-head > div")
+        self.assertIn("min-width: 0", gate_copy)
+
 
 if __name__ == "__main__":
     unittest.main()
