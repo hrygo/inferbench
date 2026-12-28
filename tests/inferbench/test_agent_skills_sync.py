@@ -544,6 +544,8 @@ class TestAgentSkillsSync(unittest.TestCase):
         expected_owner_routes = study_owner_routes | {
             ("POST", "/v1/experiments/{experiment_id}/confirm"),
             ("POST", "/v1/experiments/{experiment_id}/abort"),
+            ("POST", "/v1/mirrors/batches/{batch_id}/activate"),
+            ("DELETE", "/v1/mirrors/batches/{batch_id}"),
         }
         contract_owner_routes = {tool_routes[n] for n in owner_names}
         self.assertEqual(
@@ -593,6 +595,141 @@ class TestAgentSkillsSync(unittest.TestCase):
         analysis_skill = _skill_text("inferbench-analysis")
         self.assertIn("--data-binary", analysis_skill)
         self.assertIn("/v1/mirrors/import/stage", analysis_skill)
+
+    def test_tool_contract_admin_and_owner_permissions_match_live_api(self) -> None:
+        import tempfile
+
+        from fastapi.testclient import TestClient
+
+        from inferbench.interfaces.control_api import ControlPlaneService
+        from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(
+                state_dir=Path(td),
+                cluster_token="admin-tok",
+                user_tokens={"user-tok": "Alice"},
+                auto_start_fleet_observer=False,
+            )
+            client = TestClient(create_control_fastapi_app(svc), raise_server_exceptions=False)
+            live_admin: set[str] = set()
+            for tool in all_tools:
+                path = tool["path"]
+                for placeholder in (
+                    "{node_id}",
+                    "{experiment_id}",
+                    "{run_id}",
+                    "{job_id}",
+                    "{export_id}",
+                    "{staged_token}",
+                    "{batch_id}",
+                    "{instance_id}",
+                    "{service_id}",
+                    "{study_id}",
+                    "{arm_ref}",
+                    "{track_ref}",
+                    "{rollout_id}",
+                    "{action}",
+                    "{user_id}",
+                    "{deploy_id}",
+                    "{code_id}",
+                ):
+                    path = path.replace(placeholder, "x1")
+                method = tool["method"].upper()
+                resp = client.request(
+                    method,
+                    path,
+                    headers={"X-Cluster-Token": "user-tok", "If-Match": "1", "Idempotency-Key": "k1"},
+                    json={} if method in ("POST", "PATCH", "PUT") else None,
+                )
+                if resp.status_code == 403 and "Administrator" in resp.text:
+                    live_admin.add(tool["name"])
+        self.assertEqual(set(contract["admin_only_tools"]), live_admin)
+        self.assertEqual(
+            set(contract["owner_or_admin_tools"]),
+            {
+                "confirm_experiment",
+                "abort_experiment",
+                "activate_mirror_batch",
+                "delete_mirror_batch",
+                "patch_study",
+                "preflight_study_arm",
+                "confirm_study",
+                "resume_study",
+                "retry_study_arm",
+                "skip_study_arm",
+                "abort_study",
+                "record_study_waiver",
+                "select_study_winner",
+                "assemble_study_finals",
+                "start_study_s4",
+                "promote_study",
+                "rollback_study",
+            },
+        )
+
+    def test_study_skill_examples_only_use_valid_atom_ids_and_body_validate(self) -> None:
+        examples_path = SKILLS_ROOT / "inferbench-study" / "references" / "study-spec-schema-and-examples.md"
+        examples_text = examples_path.read_text(encoding="utf-8")
+        atom_lists = re.findall(r"(?m)^\s*atoms:\s*\[([^\]]+)\]", examples_text)
+        self.assertGreaterEqual(len(atom_lists), 4)
+        for raw_list in atom_lists:
+            for item in re.findall(r'"([^"]+)"|\'([^\']+)\'', raw_list):
+                atom_id = item[0] or item[1]
+                self.assertIn(atom_id, ATOM_CATALOG, f"Invalid atom_id in Study example: {atom_id}")
+        for md_path in sorted((SKILLS_ROOT / "inferbench-study").rglob("*.md")):
+            self.assertNotIn("/v1/studies?validate=true", md_path.read_text(encoding="utf-8"), str(md_path))
+
+    def test_skills_and_overview_have_no_stale_counts_or_deleted_cli_refs(self) -> None:
+        forbidden = (
+            "cmd_api_upgrade.py",
+            "run-e2e",
+            "deploy-agent --arch",
+            "deploy-agent --wait",
+            "--target-control-url",
+            "112 个",
+            "112 工具",
+            "仅 inferbench-analysis + inferbench-qa",
+            "仅 `inferbench-analysis` + `inferbench-qa`",
+            "仅 `inferbench-analysis` + `inferbench-qa`",
+            "只有 `inferbench-analysis` + `inferbench-qa`",
+        )
+        targets = [RUNTIME_AGENTS_MD_PATH, OVERVIEW_PATH] + sorted(SKILLS_ROOT.rglob("*.md"))
+        violations: list[str] = []
+        for path in targets:
+            text = path.read_text(encoding="utf-8")
+            for token in forbidden:
+                if token in text:
+                    violations.append(f"{path.relative_to(REPO_ROOT)}: contains {token!r}")
+        self.assertEqual(violations, [], f"Stale references found: {violations}")
+
+        overview = OVERVIEW_PATH.read_text(encoding="utf-8")
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        for name in sorted(SKILL_NAMES):
+            self.assertIn(name, overview, f"overview missing skill: {name}")
+        for tool in all_tools:
+            self.assertIn(f"`{tool['name']}`", overview, f"overview missing tool: {tool['name']}")
+
+        svg_text = (REPO_ROOT / "docs" / "assets" / "agent-skills-map.svg").read_text(encoding="utf-8")
+        for req in ("111 项", "25 原子", "8 配方", "analysis(2)"):
+            self.assertIn(req, svg_text, f"agent-skills-map.svg missing {req!r}")
+        for stale in ("87 项", "19 原子", "7 配方"):
+            self.assertNotIn(stale, svg_text, f"agent-skills-map.svg still has {stale!r}")
+
+    def test_skill_docs_and_yaml_utf8_lf_and_openai_yaml_complete(self) -> None:
+        agents_root = REPO_ROOT / ".agents"
+        for path in sorted(list(agents_root.glob("AGENTS.md")) + list(SKILLS_ROOT.rglob("*.md")) + list(SKILLS_ROOT.rglob("*.yaml"))):
+            raw = path.read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"UTF-8 BOM in {path}")
+            self.assertNotIn(b"\r\n", raw, f"CRLF in {path}")
+            raw.decode("utf-8")
+        for name in sorted(SKILL_NAMES):
+            yaml_text = (SKILLS_ROOT / name / "agents" / "openai.yaml").read_text(encoding="utf-8")
+            for key in ("display_name:", "short_description:", "default_prompt:"):
+                self.assertIn(key, yaml_text, f"{name}/agents/openai.yaml missing {key}")
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 # 实验导出快照：并发与性能口径审计
 
-适用：收到 `inferbench_export_*.tar`、脱敏 `handback_v2_*.tar.gz` 或已展开的 `run.json` / `requests.jsonl.gz` / `telemetry.jsonl.gz`，需要复核并发拐点、吞吐、延迟或判断瓶颈在客户端还是服务端时。本技能负责指标口径与读数归因；`STAGE_EXECUTION_ERROR` / `ErrorEnvelope` 失败分层转 `inferbench-qa`，证据仓入库和判分转 `inferbench-analysis`。
+适用：收到 `inferbench.mirror.v2` 离线镜像（或兼容旧 `inferbench_export_*.tar` / `handback_v2_*.tar.gz`）或已展开的 `run.json` / `requests.jsonl.gz` / `telemetry.jsonl.gz`，需要复核并发拐点、吞吐、延迟或判断瓶颈在客户端还是服务端时。本技能负责指标口径与读数归因；`STAGE_EXECUTION_ERROR` / `ErrorEnvelope` 失败分层转 `inferbench-qa`，证据仓入库和判分转 `inferbench-analysis`。
 
 ## 1. 先确认快照范围与可回答的问题
 

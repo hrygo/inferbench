@@ -1,3 +1,4 @@
 interface:
-  display_name: "InferBench 初始化交付"
-  short_description: "全环境 Day-0 安装与控制面原地升级/自动回滚：双架构统一 installer、完整独立 Agent、wheel/sdist、源码、macOS 分析包、env、服务与 doctor 验收"
+  display_name: "InferBench 初始化与升级交付"
+  short_description: "全环境 Day-0 安装、控制面原地升级/自动回滚、环境配置与 doctor 验收"
+  default_prompt: "判定目标环境与发行包类型，执行 InferBench 初始化、升级或就绪验收。"

@@ -1,11 +1,11 @@
 ---
 name: inferbench-fleet
-description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 连通预检、一键部署、自举命令生成、版本漂移扫描与免 SSH 原生批量 OTA（金丝雀/受控并发/失败熔断）、心跳与时钟漂移治理、S0 预检、活体模型探活、独占租约与节点删除（Hygon BW1100 / Ascend 910B3）。支持 100% 脱离 Web UI 通过 Control Plane HTTP API 完成全部节点操作；不负责实验矩阵设计、实时遥测曲线（转 $inferbench-observability）或离线分析。
+description: InferBench 节点舰队与租约治理：通过 Control Plane HTTP API 执行节点纳管、Agent 种子包管理、SSH 预检与部署、自举命令、批量 OTA、心跳/时钟治理、S0 预检与删除；不负责实验设计、遥测曲线（转 `$inferbench-observability`）或离线分析。
 ---
 
 # InferBench 节点舰队与租约治理（HTTP API 单真源）
 
-负责控制面与常驻 `inferbench-agent` 之间的包管理、SSH 部署、注册、心跳、能力上报、协议协商与互斥租约生命周期。全部动作既可在 Web UI 执行，也可**完全通过 Control Plane HTTP API 执行**（`inferbench api` 包装层已移除，统一以 `tool_contract.json` 为契约）。
+负责控制面与常驻 `inferbench-agent` 之间的包管理、SSH 部署、注册、心跳、能力上报、协议协商与互斥租约生命周期。全部动作既可在 Web UI 执行，也可**完全通过 Control Plane HTTP API 执行**（统一以 `tool_contract.json` 为契约）。
 
 > **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL`。查看节点、租约、S0 预检与模型探活使用**自己的个人 Token** `INFERBENCH_TOKEN`；节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报、自举命令、批量 OTA 和删除节点属于管理操作，必须使用**管理员个人 Token（`INFERBENCH_TOKEN` 且 `/v1/me` 返回 `is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 调用返回 `403`）。请求头带 `X-Cluster-Token: $TOKEN`（或 `Authorization: Bearer $TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。
 
@@ -39,7 +39,7 @@ canonical `deploy-agent` 普通路径**不需要上传**：Control 的任一架�
 
 ## 3. SSH 一键纳管 SOP（无 UI，零明文密码）
 
-> **逐节点安装边界**：控制面 `--mode all` 只启动控制面所在主机的本机 Agent；**每个远程算力节点都必须单独部署一次 Agent**。但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包；每个节点按实际 CPU 架构通过 `deploy-agent --arch x86_64|aarch64` 逐个纳管，控制面通过节点架构自动选择种子库完整包。无需手工上传，也不能假定控制面安装会自动覆盖远程节点。
+> **逐节点安装边界**：控制面 `--mode all` 只启动控制面所在主机的本机 Agent；**每个远程算力节点都必须单独部署一次 Agent**。但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包；每个节点按实际 CPU 架构通过 `POST /v1/nodes/deploy-agent`（payload 传 `"arch": "x86_64"|"aarch64"`）逐个纳管，控制面通过节点架构自动选择种子库完整包。无需手工上传，也不能假定控制面安装会自动覆盖远程节点。
 
 **凭据安全硬约束**：省略 `ssh_password` 时，Control Plane 使用自身默认 SSH 密钥/agent 登录（`PreferredAuthentications=publickey`、`BatchMode=yes`）；提供密码时优先尝试密钥认证，再回退 `password,keyboard-interactive`。直接调用 `POST /v1/nodes/ssh-test` 与 `POST /v1/nodes/deploy-agent` 时，可选的 `ssh_password` 字段必须放入临时 `0600` JSON 文件并通过 `--data-binary @file` 经 HTTPS 或受信内网发送，严禁写入命令行参数、日志、回显或技能输出；用完立即删除临时文件。SSH 失败时应查看 `message`（认证/拒绝/超时/解析分类）与 `error`（已脱敏的技术细节）。
 
@@ -76,9 +76,9 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/no
 2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
 3. 返回的命令带 `--token-stdin`：在目标节点执行后会提示粘贴管理员 Token（不回显；即控制面 `control.env` 的 `INFERBENCH_CLUSTER_TOKEN`，非个人令牌），直接粘贴即可，**无需手工创建 token 文件**，token 只经 stdin 传入。自动化脚本仍可用 `--token-stdin` 管道或 `--token-file <PATH>`；不要用 `--token` 把明文放进命令行历史或日志。
 
-## 5. 存量 Agent 批量 OTA（免 SSH 原生单通道，v1.6.0+）
+## 5. 存量 Agent 批量 OTA（免 SSH 原生单通道）
 
-面向已安装并在线纳管的 `v1.6.0+` Node Agent，Control Plane 提供版本漂移扫描与批量滚动 OTA，无需逐台 SSH 也没有任何 SSH 密码输入。`upgrade-plan` 及全部升级批次接口使用管理员 Token；`POST /v1/nodes/upgrade-rollouts` 还必须带 `X-Actor` 与 `Idempotency-Key`（同键同载荷幂等返回既有批次，不同载荷返回 `409 IDEMPOTENCY_CONFLICT`）。
+面向已安装并在线纳管的 Node Agent，Control Plane 提供版本漂移扫描与批量滚动 OTA，无需逐台 SSH 也没有任何 SSH 密码输入。`upgrade-plan` 及全部升级批次接口使用管理员 Token；`POST /v1/nodes/upgrade-rollouts` 还必须带 `X-Actor` 与 `Idempotency-Key`（同键同载荷幂等返回既有批次，不同载荷返回 `409 IDEMPOTENCY_CONFLICT`）。
 
 ```bash
 # 1) 只读扫描：packages 摘要与 nodes 分类（eligible / up_to_date / ahead / co_located / offline / blocked + busy）

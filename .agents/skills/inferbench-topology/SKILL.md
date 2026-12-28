@@ -1,11 +1,11 @@
 ---
 name: inferbench-topology
-description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件互连/NUMA、K8s 容器、多端口 PID 聚合、SGLang/vLLM/MindIE 并行策略 TP/PP/DP/EP、PD 角色、KV 传输后端与 bootstrap 端口）、审计拓扑不可变 revision 变更事件，并支持在物理隔离离线镜像中只读查询服务明细、全局/节点拓扑与变更历史。在实验规划前确认真实部署形态、排查角色/端点漂移或离线镜像拓扑审计时使用；不负责 SSH 部署节点（转 $inferbench-fleet）或实时/离线遥测曲线与导出导入（转 $inferbench-observability）。
+description: InferBench 推理拓扑与逻辑服务治理：查询/刷新硬件互连、容器、并行策略（TP/PP/DP/EP）与 PD 角色全局拓扑、审计 revision 变更及离线镜像只读拓扑；不负责节点部署（转 `$inferbench-fleet`）或遥测曲线与镜像导入导出（转 `$inferbench-observability`）。
 ---
 
 # InferBench 自动推理拓扑发现与变更治理
 
-对应 Web UI 的 `topology` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（`inferbench api` 包装层已移除，统一以 `tool_contract.json` 为契约），作为实验规划前核验“服务器真实部署形态”的事实依据。
+对应 Web UI 的 `topology` 与 `services` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（统一以 `tool_contract.json` 为契约），作为实验规划前核验“服务器真实部署形态”的事实依据。
 
 > **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。拓扑查询与从全局拓扑同步服务（`POST /v1/services/sync`）使用个人 Token 即可；**刷新拓扑、拓扑上报、手工登记/修改/删除逻辑服务与 `rediscover`** 会修改共享拓扑或主动探活外部入口，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 
@@ -28,7 +28,7 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 > 手动 URL 服务（无节点成员）的 `rediscover` 会直接探测入口 URL 的管理端点；服务不持久化推理凭据，若管理端点返回 `401/403`，可在仅本次请求的 JSON body 中传入可选 `api_key`（只用于本次内存探测，不落盘、不记录、不回显），否则保留原路由元数据并返回鉴权边界告警。
 
-（注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述 5 个只读/刷新命令。）
+（注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述拓扑与服务接口。）
 
 ## 2. 拓扑发现与一致性机制
 

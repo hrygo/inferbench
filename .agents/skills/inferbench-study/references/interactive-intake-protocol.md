@@ -29,13 +29,13 @@
    - **拓扑模式**：2 臂直接确认 `two_arm_ab`；多参数组合确认 `multi_arm_matrix` 还是严格单变量 `ofat_orthogonal`。
 
 ### 第 2 轮（套件、复测与门禁，最多 3 问）
-1. **压测套件**：根据场景推荐原子实验组合（例如 Coding 场景推荐 `coding_long_horizon` + `prefix_cache_zipf` + `spec_decode_code_edit`），确认 `atoms` 与 `replicates`（快速筛选用 `1`，正式统计结论建议 `3`）。
+1. **压测套件**：根据场景推荐原子实验组合（例如 Coding 场景推荐 `coding_multiturn_session` + `kv_cache_eviction_thrash` + `spec_decode_code_edit`），确认 `atoms` 与 `replicates`（快速筛选用 `1`，正式统计结论建议 `3`）。
 2. **切臂与对齐方式**：确认默认 `same_host_serial` + `manual_gate`（运维切参后用 `gate_token` 恢复），或改用托管切换。
 3. **质量/SLO 收紧**：是否需要 `quality_anchor` 臂或收紧 P1 TPOT/缓存命中率阈值（默认保持系统标准底线）。
 
 ### 第 3 轮（确认摘要 → 创建）
 - 展示完整摘要表 + 静态规则预查结果（0 error）。
-- 用户回复确认后，直接调用 `POST /v1/studies?validate=true`（或本地 `inferbench study create -f <study.yaml> --validate`）落库为 `DRAFT`。
+- 用户回复确认后，直接调用 `POST /v1/studies`（JSON body 含 `"validate": true`；或本地 `inferbench study create -f <study.yaml> --validate`）落库为 `DRAFT`（远程 HTTP 写操作需管理员 Token）。
 
 ---
 
@@ -59,7 +59,7 @@
    - `multi_arm_matrix` 是否 ≥ 3 臂？
    - `multi_track_tournament` 是否至少 2 条 `exploration` 赛道 + 恰好 1 条 `finals` 赛道？
 3. **OFAT 父子关系与混杂检查**：`ofat_orthogonal` 下非 `control` 臂是否都有 `parent_label`/`parent_ref`？是否存在非联动多参数同时变更（`OFAT_CONFOUNDING_WARN`）？若文档故意组合变更，询问用户是切为 `multi_arm_matrix` 还是接受 warning。
-4. **原子实验名对齐**：文档中的测试项名称（如「S2b 长上下文」「S3 短请求干扰」）是否已映射到 InferBench 19 个规范 `atom_id`？若有模糊项，列出推荐映射请用户确认。
+4. **原子实验名对齐**：文档中的测试项名称（如「S2b 长上下文」「S3 短请求干扰」）是否已映射到 InferBench 25 个规范 `atom_id`？若有模糊项，列出推荐映射请用户确认。
 5. **SGLang 静态引擎规则**：
    - `enable_dp_attention=true` 时是否满足 `cli_params.chunked_prefill_size == effective_server_info.chunked_prefill_size * dp_size`？
    - `ceil(max_running_requests / dp_size) * (speculative_block_size + 1)` 是否超过 `cuda_graph_max_bs` 或 DP 下的 `128`？
@@ -75,7 +75,7 @@
 
 ## 4. 创建前确认摘要卡模板
 
-在调用 `POST /v1/studies?validate=true` 前，向用户呈现如下确认卡：
+在调用 `POST /v1/studies`（body 含 `"validate": true`）前，向用户呈现如下确认卡：
 
 ```markdown
 ### Study 创建确认卡（仅落库 DRAFT，不发起压测）
@@ -90,5 +90,5 @@
   | T1 / W1 | B0 | challenger | A0 | svc-xxx | speculative_algorithm=EAGLE |
 - **静态预查**：0 error / `<N>` warning（如有 warning 逐条说明）
 
-回复「确认创建」后，我将执行 `POST /v1/studies?validate=true` 生成 DRAFT Study（不会触发压测）。
+回复「确认创建」后，我将执行 `POST /v1/studies`（body 含 `"validate": true`）生成 DRAFT Study（不会触发压测）。
 ```

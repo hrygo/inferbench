@@ -1,4 +1,4 @@
 interface:
-  display_name: "InferBench Onboarding"
-  short_description: "Configure client env, verify identity, and get skills"
-  default_prompt: "Help me set up my InferBench personal token and verify connectivity."
+  display_name: "InferBench 新用户接入"
+  short_description: "零 CLI 配置个人 Token、解压 Skills 包并完成 GET /v1/me 身份核验"
+  default_prompt: "协助我配置 INFERBENCH_CONTROL_URL 与个人 Token，并完成身份与节点连通核验。"

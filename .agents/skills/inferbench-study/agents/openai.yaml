@@ -1,3 +1,4 @@
 interface:
   display_name: "InferBench 多臂 A/B/N Study 编排"
-  short_description: "将实验想法或完整 Markdown 方案经多轮追问与静态预检转化为规范 Study Spec 并创建多臂 A/B/N 实验，衔接预检、门禁、记分卡与发布回滚"
+  short_description: "交互式设计 Study Spec、静态预检、门禁执行、记分卡与两阶段采纳回滚"
+  default_prompt: "先读取实时服务与原子目录，将我的对比实验想法或 Markdown 方案收敛为 Study Spec。"

@@ -1,11 +1,11 @@
 ---
 name: inferbench-observability
-description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件、远程启停节点采样器，并执行统一离线镜像导出（inferbench.mirror.v2）、Upload-Once 暂存导入（/v1/mirrors/import/stage + /commit）、物理隔离离线镜像遥测/分实例指标查询与双快照对比。在压测护航、异常排障、离线镜像导出导入或跨快照对比时使用；不负责生产拓扑图拼接（转 $inferbench-topology）或 handback_v2 本地证据仓入库判分（转 $inferbench-analysis）。
+description: InferBench 全栈可观测性与统一离线镜像：查询实时总览、单卡矩阵、降采样遥测、滑窗进度与告警，启停采样器，并执行 `inferbench.mirror.v2` 导出、Upload-Once 导入与双快照对比；生产拓扑转 `$inferbench-topology`，证据入仓判分转 `$inferbench-analysis`。
 ---
 
 # InferBench 全栈可观测性与压测护航
 
-对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（`inferbench api` 包装层已移除，统一以 `tool_contract.json` 为契约），无需打开浏览器。
+对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图及 `#offline` 镜像分析能力，**全部经 Control Plane HTTP API 完成**（统一以 `tool_contract.json` 为契约），无需打开浏览器。
 
 > **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 

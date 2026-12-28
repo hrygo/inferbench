@@ -16,12 +16,12 @@ common_invariants:
   model: "DeepSeek-V4-Flash"
   temperature: 0.0
 suite_spec:
-  atoms: ["coding_long_horizon", "prefix_cache_zipf"]
+  atoms: ["coding_multiturn_session", "kv_cache_eviction_thrash"]
   ignore_eos_perf: true
   max_tokens_by_atom:
-    coding_long_horizon: 1024
+    coding_multiturn_session: 1024
   rounds_by_atom:
-    coding_long_horizon: 3
+    coding_multiturn_session: 3
   replicates: 1                         # >= 1；建议正式对比 >= 3 以输出 Bootstrap CI
   warmup_requests: 8                    # >= 0
   prompt_seed: 20261222
@@ -69,7 +69,7 @@ topology_mode: two_arm_ab
 default_switch_mode: manual_gate
 hardware_alignment: same_host_serial
 suite_spec:
-  atoms: ["coding_long_horizon", "prefix_cache_zipf"]
+  atoms: ["coding_multiturn_session", "kv_cache_eviction_thrash"]
   replicates: 3
   warmup_requests: 8
 tracks:
@@ -103,7 +103,7 @@ topology_mode: ofat_orthogonal
 default_switch_mode: manual_gate
 hardware_alignment: same_host_serial
 suite_spec:
-  atoms: ["long_context", "prefix_cold_warm"]
+  atoms: ["context_length_ladder", "prefix_cold_warm_pair"]
   replicates: 2
 tracks:
   - name: "ofat"
@@ -143,7 +143,7 @@ topology_mode: multi_track_tournament
 default_switch_mode: manual_gate
 hardware_alignment: parallel_explore_serial_finals
 suite_spec:
-  atoms: ["coding_long_horizon", "prefix_cache_zipf", "prefill_decode_interference"]
+  atoms: ["coding_multiturn_session", "kv_cache_eviction_thrash", "prefill_decode_interference"]
   replicates: 3
 tracks:
   - name: "track-tp8"
@@ -200,6 +200,8 @@ tracks:
 ---
 
 ## 3. 21 个 Study 工具双轨速查表（HTTP API / 本地 CLI）
+
+> **权限说明**：`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study` 接受普通个人 Token；其余 13 个生命周期变更操作（`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）仅限 Study 创建人（Owner）或管理员（`is_admin=true` / `INFERBENCH_CLUSTER_TOKEN`）。
 
 | 阶段 | `tool_contract.json` 工具名 | HTTP 路由 | `inferbench study` | 关键头 / 说明 |
 |---|---|---|---|---|
