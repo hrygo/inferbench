@@ -265,12 +265,32 @@ function renderLiveMissionControl(live, stages, planStages) {
     progLabel = doneCount + " / " + stageList.length + " 阶段";
   }
 
+  const planList = Array.isArray(planStages) ? planStages : [];
+  const resolveChipDisplay = (s) => {
+    if (typeof runStageTitleParts === "function") {
+      const planStage = typeof findPlanStage === "function" ? findPlanStage(s, planList) : null;
+      const disp = runStageTitleParts(s, planStage);
+      return {
+        label: disp.title + (disp.stageLabel ? " · " + disp.stageLabel : ""),
+        tooltip: disp.tooltip || disp.rawName || disp.title,
+        renamed: disp.renamed,
+        title: disp.title,
+        stageLabel: disp.stageLabel,
+        rawName: disp.rawName,
+      };
+    }
+    const raw = String(s && s.stage_name || "");
+    const label = raw.replace(/^\d+_/, "") || String(s && s.seq_no || "");
+    return { label, tooltip: raw || label, renamed: false, title: label, stageLabel: "", rawName: raw };
+  };
+
   const renderStepChip = (s) => {
     const st = String(s.status || "PENDING").toUpperCase();
     const cls = st === "COMPLETED" ? "is-done" : (st === "RUNNING" ? "is-active" : (st === "FAILED" ? "is-failed" : ""));
-    return '<span class="stage-step-chip ' + cls + '" title="' + esc(s.stage_name || "") + '">' +
+    const disp = resolveChipDisplay(s);
+    return '<span class="stage-step-chip ' + cls + '" title="' + esc(disp.tooltip) + '">' +
       '<span class="step-seq">' + esc(s.seq_no || "") + '</span>' +
-      '<span class="step-name">' + esc(String(s.stage_name || "").replace(/^\d+_/, "")) + '</span>' +
+      '<span class="step-name">' + esc(disp.label) + '</span>' +
     '</span>';
   };
   const stepperHtml = stageList.length
@@ -279,7 +299,7 @@ function renderLiveMissionControl(live, stages, planStages) {
             maxVisible: 8,
             wrapClass: "stage-stepper card-chip-list",
             renderItem: renderStepChip,
-            itemLabel: (s) => String(s.stage_name || s.seq_no || ""),
+            itemLabel: (s) => resolveChipDisplay(s).label,
           })
         : '<div class="stage-stepper">' + stageList.map(renderStepChip).join("") + '</div>')
     : "";
@@ -294,10 +314,22 @@ function renderLiveMissionControl(live, stages, planStages) {
     : (prog.tpot_p95_ms !== undefined && prog.tpot_p95_ms !== null ? formatNumber(prog.tpot_p95_ms, 1) + " ms" : "—");
   const inFlight = prog.in_flight !== undefined && prog.in_flight !== null ? String(prog.in_flight) : "—";
 
+  const activeRaw = String(l.active_stage_name || "");
+  let activeLabel = activeRaw || "运行中";
+  let activeTooltip = activeRaw || "运行中";
+  if (activeRaw) {
+    const activeStage = stageList.find((s) => String(s.stage_name || "") === activeRaw) || { stage_name: activeRaw };
+    const disp = resolveChipDisplay(activeStage);
+    if (disp.renamed) {
+      activeLabel = disp.label;
+      activeTooltip = disp.tooltip;
+    }
+  }
+
   return '<section class="live-mission-card" aria-label="实时执行态势">' +
     '<div class="mission-top">' +
       '<div class="mission-stage-info">' +
-        '<span class="badge badge--running" title="' + esc(l.active_stage_name || "运行中") + '">' + esc(l.active_stage_name || "运行中") + '</span>' +
+        '<span class="badge badge--running" title="' + esc(activeTooltip) + '">' + esc(activeLabel) + '</span>' +
         '<strong class="mission-prog-text">' + esc(progLabel) + '</strong>' +
       '</div>' +
       '<div class="mission-kpis">' +
