@@ -4202,6 +4202,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .study-more-menu[open] > summary { border-color: var(--accent); color: var(--ink-primary); }
 .study-more-popover {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 196px;
+  max-width: calc(100vw - 32px);
   display: flex; flex-direction: column; gap: 2px; padding: 6px;
   border: 1px solid var(--border-default); border-radius: var(--radius-md);
   background: var(--surface-card); box-shadow: var(--shadow-lg);
@@ -4408,6 +4409,8 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 @media (max-width: 640px) {
   .study-form-grid { grid-template-columns: 1fr; }
   .study-arm-edit-row { grid-template-columns: 1fr 1fr; }
+  .study-more-menu { position: static; }
+  .study-more-popover { left: 0; right: 0; min-width: 0; }
 }
 
 /* ============================================================================
@@ -4462,11 +4465,17 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .hero-banner-art .hero-panel-math .math-twinkle { opacity: 0.24; }
 :root[data-theme="dark"] .hero-banner-art .hero-panel-math { opacity: 0.86; }
 
-.study-header-card, .study-empty-hero { position: relative; overflow: hidden; }
+/* Keep the header dropdown unclipped and above the stepper / following cards. */
+.study-header-card, .study-empty-hero { position: relative; }
+.study-header-card { z-index: 5; overflow: visible; }
+.study-empty-hero { overflow: hidden; }
 .study-header-card > :not(.study-card-art),
 .study-empty-hero > :not(.study-empty-art) { position: relative; z-index: 1; }
+.study-header-card > .study-header-top { z-index: 2; }
 .study-card-art {
   position: absolute; top: 0; right: 0; width: 320px; height: 112px;
+  max-width: 100%; max-height: 100%;
+  border-top-right-radius: inherit; overflow: hidden;
   color: var(--accent); pointer-events: none; user-select: none; z-index: 0;
   opacity: 0.92;
   -webkit-mask-image: linear-gradient(225deg, #000 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0) 100%);
