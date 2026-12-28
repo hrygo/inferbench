@@ -1,6 +1,6 @@
 ---
 name: inferbench-init
-description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、初始化、升级、回滚与就绪验收：Linux x86_64/aarch64 的统一 installer（内嵌另一架构完整 Agent）、两个独立完整 Agent `.tar.gz`、wheel/sdist、源码开发环境、非 root/自定义目录、systemd/process/none 托管、容器/K8s 与异构节点 SSH 纳管入口，以及 Apple Silicon macOS 离线分析包初始化与边界判定；不负责实验规划、SSH 批量扩容执行（转 $inferbench-fleet）、离线证据分析（转 $inferbench-analysis）或发行构建门禁（转 $inferbench-qa）。
+description: InferBench 全环境 Day-0 安装、控制面原地升级、回滚与就绪验收：覆盖双架构统一 installer（内嵌另一架构完整 Agent）、完整独立 Agent、wheel/sdist、源码、非 root/容器/K8s 与 macOS 分析包；不负责实验规划、批量扩容（转 `$inferbench-fleet`）或证据分析（转 `$inferbench-analysis`）。
 ---
 
 # InferBench 安装、初始化与升级交付（全环境 × 全安装包）
@@ -82,7 +82,7 @@ Web UI 或 `POST /v1/nodes/bootstrap-command` 生成的自举命令带 `--token-
 
 非 root 注意：统一安装器检测到非 root 时会自动开启 `--allow-non-root` 并要求可写 `--install-root`；直接调用 `install-control.sh` / `bootstrap-agent.sh` 时必须显式传 `--allow-non-root`。在容器/K8s 无 systemd 环境中使用 `--service-manager process`，镜像构建期静态铺包用 `--service-manager none`。
 
-> **节点级安装边界**：`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点仍须接入一次，但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包：`deploy-agent --arch <目标架构>` 会从本地种子库选匹配的完整 Agent，无需手工上传、解包或重压；也可在目标机手工用独立 Agent 包 `--mode agent`。执行细节转 `$inferbench-fleet`。
+> **节点级安装边界**：`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点仍须接入一次，但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包：`POST /v1/nodes/deploy-agent`（payload 传目标 `arch` 与可达 `control_url`）会从本地种子库选匹配的完整 Agent，无需手工上传、解包或重压；也可在目标机手工用独立 Agent 包 `--mode agent`。执行细节转 `$inferbench-fleet`。
 
 ### 路径 B：独立完整 Agent `.tar.gz`（目标节点/替换种子包）
 
@@ -135,7 +135,7 @@ mkdir -p "$HOME/inferbench-analysis"
 tar -xzf inferbench-analysis-macos-arm64-<version>-<date>.tar.gz -C "$HOME/inferbench-analysis"
 cd "$HOME/inferbench-analysis"
 ./bin/inferbench --version
-./bin/inferbench analyze --archive handback_v2_<id>.tar.gz --output-dir out/report
+./bin/inferbench analyze --archive mirror_<id>.tar.gz --output-dir out/report
 ./bin/inferbench warehouse migrate --db ./var/inferbench_warehouse.db
 ```
 
@@ -189,7 +189,7 @@ inferbench-service control restart
 - 每次安装解压至 `releases/<timestamp>_<pid>` 并原子切换 `current` 软链；升级后执行 60s 健康检查，失败自动回滚至上一 release、环境文件（含 `dsh-client.env`）、unit/manager 元数据并重启旧服务。SQLite 状态位于 `--state-dir`、Agent 工作目录位于 `--work-dir`，升级不覆盖。
 - 升级操作：使用同一 `--install-root` 重跑新版本安装命令即可；旧 release 默认保留 `--keep-releases 3`。
 
-### 3.1 存量原地升级（v1.6.0+）
+### 3.1 存量原地升级
 
 配置优先级为 CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值（未指定 `--mode` 自动推导，保留自定义 `INFERBENCH_*` 键与原 `http`/`https` scheme；存量纯 `agent` 升级可省略 `--control-url` 与 token）。
 

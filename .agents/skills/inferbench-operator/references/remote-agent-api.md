@@ -89,7 +89,7 @@ curl -sS -H "$AUTH" "$BASE/v1/mirrors/compare?left=<batch_left>&right=<batch_rig
 ## 4. 冲突与错误语义
 
 - `401`：Token 缺失或无效；检查 `INFERBENCH_TOKEN` 是否与控制面 `users.json` 一致。
-- `403`：Token 有效但无权限。普通用户个人 Token 只能确认/中止自己创建的实验；节点注册、接入码管理（`/v1/nodes/enrollment-codes`）、上传安装包、SSH 预检、部署与取消、生成自举命令、删除节点、拓扑刷新/上报、遥测采样器启停、用户管理、Agent 批量 OTA 及控制面原地升级（`/v1/system/platform-upgrade`）均需要**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**。
+- `403`：Token 有效但无权限。普通用户个人 Token 只能确认/中止自己创建的实验、激活/删除自己导入的离线镜像批次；节点注册、接入码管理（`/v1/nodes/enrollment-codes`）、上传安装包、SSH 预检、部署与取消、生成自举命令、删除节点、拓扑刷新/上报、服务变更、遥测采样器启停、用户管理、Study 写操作（创建/执行/切臂/晋级/回滚等）、Agent 批量 OTA 及控制面原地升级（`/v1/system/platform-upgrade`）均需要**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**。
 - `404` 且提示 skills directory unavailable：控制面未找到 `.agents/skills`，在控制面设置 `INFERBENCH_SKILLS_DIR` 或使用离线安装包部署。
 - `409` + `LeaseConflictError`：目标节点被他人实验占用；响应/错误中包含占用者显示名、实验 ID 与到期时间，等待或改选节点，禁止强抢。
 - 确认执行是原子的：任一目标节点被占，实验保持 `DRAFT`，可稍后重试。
@@ -98,4 +98,4 @@ curl -sS -H "$AUTH" "$BASE/v1/mirrors/compare?left=<batch_left>&right=<batch_rig
 
 - 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码（SSE 只用短期票据）。
 - `/v1/nodes/ssh-test` 与 `/v1/nodes/deploy-agent` 的 `ssh_password` 位于请求体；明文 HTTP 仅限受信本机/内网使用。
-- 所有控制面操作统一通过 Remote HTTP API + 包内 `tool_contract.json` 发起（`inferbench api` CLI 包装层已移除）。共享 `dsh-client.env` 不再包含管理员 Token；管理员操作仅使用管理员个人 Token（`is_admin=true`）或进程环境 `INFERBENCH_CLUSTER_TOKEN`。
+- 所有控制面操作统一通过 Remote HTTP API + 包内 `tool_contract.json` 发起。共享 `dsh-client.env` 不包含管理员 Token；管理员操作仅使用管理员个人 Token（`is_admin=true`）或进程环境 `INFERBENCH_CLUSTER_TOKEN`。

@@ -1,6 +1,4 @@
-# User Management & Token Hygiene
-
-- `users.json` supports role-aware v2 records (`id`, `name`, `role`, `status`, `token_hash`, `note`, `created_at`, `last_used_at`) as well as legacy `{"token": "name"}` and `[{"token", "name"}]` formats.
-- `UserStore` hot-reloads changes by file mtime with no Control Plane restart required.
-- Disabled users are immediately rejected with HTTP `401`.
-- Audit events record actor, target `user_id`, and action without ever logging plaintext tokens.
+- `users.json` 同时支持带角色的 v2 记录（`id`、`name`、`role`、`status`、`token_hash`、`note`、`created_at`、`last_used_at`），以及旧版 `{"token": "name"}` 与 `[{"token", "name"}]` 格式。
+- `UserStore` 按文件 mtime 自动热加载变更，无需重启 Control Plane。
+- 被禁用用户的 Token 会立即被拒绝并返回 HTTP `401`。
+- 审计事件记录操作者、目标 `user_id` 与动作类型，严禁将明文 Token 写入日志或响应历史。

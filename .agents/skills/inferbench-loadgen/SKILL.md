@@ -1,6 +1,6 @@
 ---
 name: inferbench-loadgen
-description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、25 个原子实验、8 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；也用于已有实验导出快照的事后并发/吞吐/延迟口径复核、warmup/intensity/goodput 等指标失真诊断。不负责节点扩容、证据仓入库或离线判分。
+description: InferBench 双模四引擎发压路由与指标口径审计：选择 `remote`/`local_agent` × 四引擎与 24 Profile / 25 原子 / 8 配方，排查离线输入边界，并复核导出快照并发/吞吐/延迟口径；不负责节点扩容或入仓判分。
 ---
 
 # InferBench 双模 × 四引擎发压路由指南
@@ -25,7 +25,7 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto`（默认）严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- `engine="auto"`（默认）严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
 - 多原子组合场景推荐仅使用 `engine="auto"`（按原子最佳）或 `engine="httpx"`（统一内置 `httpx`）；如需对支持多引擎的单个原子切换引擎，可通过 `overrides[atom_id].engine` 指定兼容引擎。
 - 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；`env_probe_and_liveness` / `env_probe` 仅接受 `auto` 或 `httpx`，全局 `engine` 与 `overrides[atom_id].engine` 对显式外部引擎均在 compose 阶段对称拒绝。对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
 

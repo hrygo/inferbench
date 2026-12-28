@@ -200,14 +200,16 @@ def test_b1_platform_upgrade_lifecycle_mutex_finalize_and_reconcile(tmp_path: Pa
     launched: list[dict[str, Any]] = []
     svc.platform_upgrade._launcher_fn = lambda job, _pkg: launched.append(dict(job))  # type: ignore[method-assign]
 
+    major = int(__version__.split(".", 1)[0])
+    target_ver = f"{major + 1}.0.0"
     arch = _host_arch()
     other_arch = "aarch64" if arch == "x86_64" else "x86_64"
-    up_name = f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    up_name = f"inferbench-installer-{arch}-{target_ver}.tar.gz"
     down_name = f"inferbench-installer-{arch}-1.6.0.tar.gz"
-    wrong_name = f"inferbench-installer-{other_arch}-1.7.0.tar.gz"
-    up_bytes = _build_installer_tarball(version="1.7.0", arch=arch)
+    wrong_name = f"inferbench-installer-{other_arch}-{target_ver}.tar.gz"
+    up_bytes = _build_installer_tarball(version=target_ver, arch=arch)
     down_bytes = _build_installer_tarball(version="1.6.0", arch=arch)
-    wrong_arch_bytes = _build_installer_tarball(version="1.7.0", arch=other_arch)
+    wrong_arch_bytes = _build_installer_tarball(version=target_ver, arch=other_arch)
 
     with TestClient(create_control_fastapi_app(svc)) as client:
         hdrs = {"X-Cluster-Token": "cluster-secret-token"}
@@ -270,7 +272,7 @@ def test_b1_platform_upgrade_lifecycle_mutex_finalize_and_reconcile(tmp_path: Pa
         r_ota = client.post(
             "/v1/nodes/upgrade-rollouts",
             headers={**hdrs, "Idempotency-Key": "mutex-test-1"},
-            json={"node_ids": ["n1"], "target_version": "1.7.0"},
+            json={"node_ids": ["n1"], "target_version": target_ver},
         )
         assert r_ota.status_code == 409
         assert r_ota.json()["code"] == "PLATFORM_UPGRADE_IN_PROGRESS"
@@ -990,11 +992,13 @@ def test_egm_js_actor_header_and_shell_upgrade_id_forwarding(tmp_path: Path) -> 
 def test_r2_b1_busy_policy_alignment_and_legacy_alias(tmp_path: Path) -> None:
     from inferbench.application.agent_upgrade_support import normalize_upgrade_request
 
+    major = int(__version__.split(".", 1)[0])
+    target_ver = f"{major + 1}.0.0"
     svc = _make_service(tmp_path)
     arch = _host_arch()
-    pkg_name = f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_name = f"inferbench-installer-{arch}-{target_ver}.tar.gz"
     (svc.platform_upgrade.installer_dir / pkg_name).write_bytes(
-        _build_installer_tarball(version="1.7.0", arch=arch)
+        _build_installer_tarball(version=target_ver, arch=arch)
     )
     svc.platform_upgrade._launcher_fn = lambda job, _pkg: None  # type: ignore[method-assign]
     ota_payloads: list[dict[str, Any]] = []

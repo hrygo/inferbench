@@ -1,3 +1,4 @@
 interface:
-  display_name: "InferBench 发压路由"
-  short_description: "双模 × 四引擎选型、24 Profile / 25 原子 / 8 配方、离线边界与导出快照并发/吞吐口径复核"
+  display_name: "InferBench 发压路由与口径审计"
+  short_description: "双模 × 四引擎选型、24 Profile / 25 原子 / 8 配方与快照指标口径复核"
+  default_prompt: "核对目标节点外部引擎就绪度，规划压测阶段矩阵或复核导出快照口径。"
