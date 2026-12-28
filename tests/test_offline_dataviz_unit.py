@@ -337,6 +337,8 @@ const makeBtn = (key, instId) => ({
     assert last_node_idx != -1 and first_edge_idx > last_node_idx
     assert "<title>node-alpha-very-long-identifier-exceeding-limit</title>" in svg1
     assert "…</text>" in svg1
+    assert 'class="off-topo-stage"' in svg1
+    assert re.search(r'<svg width="\d+" height="\d+" viewBox="0 0 \d+ \d+" class="off-topo-svg"', svg1)
     assert res["overlapAnchor"]["x"] == 120 and res["overlapAnchor"]["y"] == 100
 
 
@@ -345,6 +347,10 @@ def test_offline_dataviz_css_hygiene() -> None:
     css = (WEB_UI / "styles.css").read_text(encoding="utf-8")
     assert re.search(r"\.off-micro-track--thresh\s*\{[^}]*overflow:\s*visible", css)
     assert re.search(r"\.off-topo-edge\s*\{[^}]*pointer-events:\s*none", css)
+    assert re.search(r"\.off-topo-stage\s*\{[^}]*overflow-x:\s*auto", css)
+    m_svg = re.search(r"\.off-topo-svg\s*\{([^}]*)\}", css)
+    assert m_svg and "max-width: 100%" in m_svg.group(1)
+    assert not re.search(r"(?<![-\w])width:\s*100%", m_svg.group(1))
     assert len(re.findall(r"(?m)^\.off-status-pill\s*\{", css)) == 1
     assert ".off-hw-metric" not in css
     assert len(re.findall(r"(?m)^\.off-numeric-table\s+th:", css)) == 1

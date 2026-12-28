@@ -7829,14 +7829,18 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
   font-size: var(--text-2xs);
   color: var(--ink-tertiary);
 }
-.off-topo-svg {
-  width: 100%;
-  height: auto;
-  max-height: 460px;
+.off-topo-stage {
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   border: 1px solid var(--border-default);
+  padding: var(--space-2);
+  overflow-x: auto;
+}
+.off-topo-svg {
   display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 360px;
 }
 .off-topo-edge { pointer-events: none; }
 .off-topo-node-group { cursor: pointer; }
