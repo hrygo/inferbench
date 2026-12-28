@@ -38,7 +38,10 @@ const IDEMPOTENT_ACTIONS = new Set([
   "promote-seal", "promote-publish", "promote-all", "rollback",
 ]);
 
-function studyCanMutate() { return typeof isAdmin === "function" ? isAdmin() : true; }
+function studyCanMutate(study) {
+  if (typeof canControlExperiment === "function") return canControlExperiment(study);
+  return (typeof isAdmin === "function" && isAdmin()) || Boolean(study && study.owner_name && typeof state !== "undefined" && String(study.owner_name).trim() === String(state.currentUser || "").trim());
+}
 
 function studyEsc(value) {
   if (typeof esc === "function") return esc(value);
@@ -227,15 +230,13 @@ function renderStudyStepper(status) {
 function renderStudyCtaBar(study) {
   const bar = $("study-cta-bar");
   if (!bar) return;
-  const admin = studyCanMutate();
+  const canMutate = studyCanMutate(study);
   const st = String(study.status || "DRAFT").toUpperCase();
   const b = (cls, attr, val, txt) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '">' + txt + '</button>';
   const expBtnHtml = st === "DRAFT" ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出对照镜像</button>' : b("secondary", "data-study-export", "1", "导出对照镜像");
   const btns = [];
-  if (!admin) {
-    btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml);
-    btns.push('<span class="detail-readonly-note">只读视角</span>');
-    bar.innerHTML = btns.join("");
+  if (!canMutate) {
+    bar.innerHTML = [b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
     return;
   }
   if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), b("secondary", "data-study-modal", "preflight", "执行预检"), b("primary", "data-study-direct", "confirm", "确认启动"));
@@ -270,13 +271,13 @@ function renderStudyGate(study) {
   const kind = study.pending_gate_kind || "manual_gate";
   const target = study.pending_target_id ? (" · target=" + study.pending_target_id) : "";
   const isWave = String(kind).toLowerCase().includes("wave");
-  const admin = studyCanMutate();
+  const canMutate = studyCanMutate(study);
   gate.hidden = false;
   gate.innerHTML =
     '<div class="study-gate-head"><div><strong>待审批门禁 · ' + studyEsc(kind + target) + '</strong>' +
       '<p>请确认目标服务或环境已完成切换，填写门禁令牌（如有）后放行继续。</p></div>' +
       '<span class="status-pill" data-tone="warn">WAITING_GATE</span></div>' +
-    (admin ? (
+    (canMutate ? (
       '<div class="study-gate-inputs">' +
         studyField("门禁令牌 (token，可选)", '<input id="gate-inline-token" type="password" autocomplete="off" placeholder="回调或 SSE 提供的 gate_token" />') +
         studyField("目标臂 (可选)", '<input id="gate-inline-arm" type="text" autocomplete="off" value="' + studyEsc(study.pending_target_id || "") + '" placeholder="A0 / B0" />') +
@@ -285,12 +286,12 @@ function renderStudyGate(study) {
         '<button class="btn btn--primary btn--small" type="button" id="btn-gate-approve">确认放行并继续</button>' +
         '<button class="btn btn--secondary btn--small" type="button" data-study-modal="waiver">记录豁免</button>' +
         '<button class="btn btn--ghost btn--small" type="button" data-study-modal="abort">中止实验</button></div>'
-    ) : '<p class="study-muted">当前为只读账号，请联系管理员审批放行。</p>');
+    ) : '<p class="study-muted">仅实验创建者或管理员可审批放行。</p>');
 }
 
 function renderStudyTracks(study) {
   const host = $("study-tracks-container"); if (!host) return;
-  const admin = studyCanMutate(), tracks = Array.isArray(study.tracks) ? study.tracks : [];
+  const canMutate = studyCanMutate(study), tracks = Array.isArray(study.tracks) ? study.tracks : [];
   if (!tracks.length) { host.innerHTML = '<p class="study-muted">当前 Study 尚未定义轨道与实验臂。</p>'; return; }
   host.innerHTML = tracks.map((tr) => {
     const tName = tr.name || tr.track_id || "default", winner = tr.winner_arm_id || tr.winner_arm_label || "", waves = tr.waves || [];
@@ -304,7 +305,7 @@ function renderStudyTracks(study) {
           '<span class="study-role-tag' + (role === "control" ? " study-role-tag--control" : "") + '">' + (role === "control" ? "基准组" : role) + '</span>' + (isWin ? '<span class="study-role-tag study-role-tag--winner">胜出</span>' : '') +
           '</div><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div><div class="study-arm-meta" translate="no">' + studyEsc(expRef) + '</div>' +
           '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">追踪</button>' +
-          (admin ? (actBtn("preflight", "预检") + actBtn("retry", "重试") + actBtn("skip", "跳过") + actBtn("select-winner", "选为胜者", ' data-track="' + studyEsc(tName) + '"')) : '') + '</div></div>';
+          (canMutate ? (actBtn("preflight", "预检") + actBtn("retry", "重试") + actBtn("skip", "跳过") + actBtn("select-winner", "选为胜者", ' data-track="' + studyEsc(tName) + '"')) : '') + '</div></div>';
       }).join("");
       const wLbl = 'Wave ' + studyEsc(w.wave_no || 1) + (w.status ? (" · " + studyEsc(w.status)) : "");
       if (waves.length > 1 && wIdx < waves.length - 1) {
@@ -314,7 +315,7 @@ function renderStudyTracks(study) {
     }).join("");
     return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(tName) + '</span>' +
       (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control" title="Finals">决赛轮</span>' : '') + (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
-      (admin ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">锁定轨道胜者</button>' : '') + '</div>' + wavesHtml + '</div>';
+      (canMutate ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">锁定轨道胜者</button>' : '') + '</div>' + wavesHtml + '</div>';
   }).join("");
 }
 
@@ -446,7 +447,7 @@ function applyStudyPreset(key) {
 
 function renderStudyDetail() {
   const empty = $("study-empty-state"), active = $("study-active-view"), study = studyUi.currentStudy;
-  if ($("study-empty-create")) $("study-empty-create").hidden = !studyCanMutate();
+  if ($("study-empty-create")) $("study-empty-create").hidden = false;
   if (!study) { if (empty) empty.hidden = false; if (active) active.hidden = true; return; }
   if (empty) empty.hidden = true;
   if (active) active.hidden = false;
@@ -456,7 +457,7 @@ function renderStudyDetail() {
   if ($("study-mode-chip")) $("study-mode-chip").textContent = MODE_LABELS[study.topology_mode] || study.topology_mode || "A/B/N";
   if ($("study-title")) $("study-title").textContent = study.name || study.study_id;
   if ($("study-meta-line")) {
-    const parts = [study.resource_version != null ? ("v" + study.resource_version) : "",
+    const parts = [study.owner_name ? ("创建者 " + study.owner_name) : "", study.resource_version != null ? ("v" + study.resource_version) : "",
       study.created_at ? ("创建于 " + String(study.created_at).replace("T", " ").slice(0, 19)) : "",
       study.updated_at ? ("更新于 " + String(study.updated_at).replace("T", " ").slice(0, 19)) : ""].filter(Boolean);
     $("study-meta-line").textContent = parts.join(" · ") || "受控对照实验工作台";

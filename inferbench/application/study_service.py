@@ -81,7 +81,7 @@ def parse_study_spec(
         description=str(src.get("description") or ""),
         topology_mode=StudyTopologyMode(str(src.get("topology_mode") or "two_arm_ab")),
         status=StudyStatus(str(src.get("status") or "DRAFT")),
-        owner_name=str(src.get("owner_name") or owner_name),
+        owner_name=str(owner_name or src.get("owner_name") or ""),
         default_switch_mode=ArmSwitchMode(str(src.get("default_switch_mode") or "manual_gate")),
         hardware_alignment=HardwareAlignmentMode(str(src.get("hardware_alignment") or "same_host_serial")),
         common_invariants=dict(src.get("common_invariants") or {}),
@@ -448,7 +448,11 @@ class StudyService:
             spec["topology_mode"] = spec.get("topology_mode") or (
                 "two_arm_ab" if len(parsed_arms) == 2 else "multi_arm_matrix"
             )
-        spec.setdefault("status", "ANALYZING")
+        if isinstance(spec.get("spec"), Mapping):
+            inner = dict(spec["spec"])
+            inner["status"] = "ANALYZING"
+            spec["spec"] = inner
+        spec["status"] = "ANALYZING"
         study, tracks, waves, arms = parse_study_spec(spec, owner_name=owner_name)
         self.repo.create_study(study, tracks, waves, arms)
         if any(a.backfill_run_id for a in arms):

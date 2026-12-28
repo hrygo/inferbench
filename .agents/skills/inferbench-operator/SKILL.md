@@ -93,7 +93,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 ## 3. 体系级强制红线
 
-1. **先确认后执行**：未获人工显式确认前严禁调用 `POST /v1/experiments/{exp_id}/confirm`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。确认与中止仅限实验创建人或管理员；个人 Token 操作他人实验返回 `403`，节点管理及 Study 写操作需管理员 Token。
+1. **先确认后执行**：未获人工显式确认前严禁调用 `POST /v1/experiments/{exp_id}/confirm`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。确认与中止仅限实验创建人或管理员，Study 生命周期变更仅限 Study 创建人或管理员；个人 Token 操作他人实验或 Study 返回 `403`，节点管理与手工服务增删改需管理员 Token。
 2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 为准。
 3. **防黑洞等待**：`wait_job` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`。
 4. **凭据零明文**：每位使用者配置自己的 `INFERBENCH_TOKEN`；`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证。严禁在命令参数、日志、汇报中出现 Token、SSH 密码或私钥。

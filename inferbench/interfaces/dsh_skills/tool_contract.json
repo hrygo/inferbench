@@ -22,7 +22,7 @@
       "X-Cluster-Token",
       "Authorization: Bearer"
     ],
-    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own personal token; no local inferbench CLI or dsh-client.env is required. Shared-state mutations (fleet operations, service mutations, topology refresh/ingest, sampler start/stop, user management, platform/agent upgrades, and Study write operations) require an admin token; experiment confirm/abort require the experiment owner or admin; mirror batch activate/delete require the mirror importer or admin."
+    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own personal token; no local inferbench CLI or dsh-client.env is required. Shared-state mutations (fleet operations, manual service CRUD/rediscover, topology refresh/ingest, sampler start/stop, user management, and platform/agent upgrades) require an admin token; sync_services, study creation/aggregation, and experiment planning/composing work with any user token; experiment confirm/abort, study lifecycle mutations, and mirror batch activate/delete require the owner/importer or an admin."
   },
   "admin_only_tools": [
     "register_node",
@@ -38,7 +38,6 @@
     "create_service",
     "update_service",
     "delete_service",
-    "sync_services",
     "rediscover_service",
     "list_users",
     "create_user",
@@ -59,9 +58,13 @@
     "cancel_node_agent_deploy",
     "create_enrollment_code",
     "list_enrollment_codes",
-    "revoke_enrollment_code",
-    "create_study",
-    "aggregate_study",
+    "revoke_enrollment_code"
+  ],
+  "owner_or_admin_tools": [
+    "confirm_experiment",
+    "abort_experiment",
+    "activate_mirror_batch",
+    "delete_mirror_batch",
     "patch_study",
     "preflight_study_arm",
     "confirm_study",
@@ -75,12 +78,6 @@
     "start_study_s4",
     "promote_study",
     "rollback_study"
-  ],
-  "owner_or_admin_tools": [
-    "confirm_experiment",
-    "abort_experiment",
-    "activate_mirror_batch",
-    "delete_mirror_batch"
   ],
   "confirmation_gate": {
     "description": "DSH Agent MUST present the planned experiment summary and obtain explicit human confirmation before calling confirm_experiment. Once confirmed, execution proceeds autonomously until completion or safety-gate trip.",

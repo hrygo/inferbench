@@ -1544,6 +1544,89 @@ process.stdout.write("OK");
         self.assertIn("telemetrySeq", observe_js)
         self.assertNotIn("missionEl.innerHTML = renderLiveMissionControl", observe_js)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_non_admin_can_create_study_sync_services_and_control_owned_study(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const elements = {};
+function mkEl(id) {
+  return {
+    id, hidden: true, innerHTML: "", textContent: "", value: "", dataset: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute() {}, removeAttribute() {}, addEventListener() {},
+    querySelectorAll() { return []; },
+  };
+}
+const ids = [
+  "btn-header-primary", "btn-open-create-study", "btn-export-all",
+  "btn-open-add-node", "btn-sync-services", "btn-open-add-service",
+  "btn-refresh-topology", "btn-events-pause", "btn-events-clear",
+  "sse-status-pill", "btn-compose-add-node", "study-empty-state",
+  "study-active-view", "study-empty-create", "study-cta-bar",
+  "study-gate", "study-tracks-container",
+];
+ids.forEach((id) => { elements[id] = mkEl(id); });
+const context = {
+  console,
+  window: { location: { hash: "" }, addEventListener() {} },
+  document: {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    title: "",
+  },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  $: (id) => elements[id] || null,
+  ui: {
+    btnHeaderPrimary: elements["btn-header-primary"],
+    btnOpenCreateStudy: elements["btn-open-create-study"],
+    btnExportAll: elements["btn-export-all"],
+    btnOpenAddNode: elements["btn-open-add-node"],
+    btnSyncServices: elements["btn-sync-services"],
+    btnOpenAddService: elements["btn-open-add-service"],
+    btnRefreshTopology: elements["btn-refresh-topology"],
+    btnEventsPause: elements["btn-events-pause"],
+    btnEventsClear: elements["btn-events-clear"],
+    sseStatusPill: elements["sse-status-pill"],
+  },
+};
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p });
+}
+vm.runInContext(`
+  initWorkspaceUi();
+  setCurrentPrincipal({ name: "alice", role: "user", is_admin: false });
+  syncHeaderControls("studies");
+  if ($("btn-open-create-study").hidden !== false) throw new Error("non-admin header create-study button hidden");
+  syncHeaderControls("services");
+  if ($("btn-sync-services").hidden !== false) throw new Error("non-admin sync-services button hidden");
+  if ($("btn-open-add-service").hidden !== true) throw new Error("non-admin add-service button should remain hidden");
+  studyUi.currentStudy = null;
+  renderStudyDetail();
+  if ($("study-empty-create").hidden !== false) throw new Error("non-admin empty-state create-study button hidden");
+  if (!studyCanMutate({ owner_name: "alice" })) throw new Error("owner should be able to mutate own study");
+  if (studyCanMutate({ owner_name: "bob" })) throw new Error("non-owner should not mutate other user's study");
+  renderStudyCtaBar({ study_id: "STU-1", owner_name: "alice", status: "COMPLETED" });
+  if (!$("study-cta-bar").innerHTML.includes("promote-all")) throw new Error("owner missing promote CTA");
+  renderStudyCtaBar({ study_id: "STU-2", owner_name: "bob", status: "COMPLETED" });
+  if ($("study-cta-bar").innerHTML.includes("promote-all")) throw new Error("non-owner should see read-only CTA");
+  setCurrentPrincipal({ name: "admin", role: "admin", is_admin: true });
+  if (!studyCanMutate({ owner_name: "bob" })) throw new Error("admin should mutate any study");
+`, context);
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-core.js",
+            _WEB_UI / "app-workspace.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()
