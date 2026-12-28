@@ -50,15 +50,19 @@ case "$KUBE_ARCH" in
   *) echo "ERROR: unable to determine supported Kubernetes node architecture: '${KUBE_ARCH}'" >&2; exit 1 ;;
 esac
 INSTALLER_BASENAME="$(basename "$INSTALLER_FILE")"
+INSTALLER_VERSION=""
+INSTALLER_DATE=""
 if [[ "$INSTALLER_BASENAME" != *"${EXPECTED_ARCH}"* ]]; then
   echo "ERROR: Kubernetes nodes are ${KUBE_ARCH}, but installer name is ${INSTALLER_BASENAME} (expected ${EXPECTED_ARCH})" >&2
   exit 1
 fi
 if [[ "$INSTALLER_KIND" == "canonical" ]]; then
-  if [[ ! "$INSTALLER_BASENAME" =~ ^inferbench-installer-${EXPECTED_ARCH}-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}\.tar\.gz$ ]]; then
+  if [[ ! "$INSTALLER_BASENAME" =~ ^inferbench-installer-${EXPECTED_ARCH}-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]{8})\.tar\.gz$ ]]; then
     echo "ERROR: canonical installer must match inferbench-installer-${EXPECTED_ARCH}-<version>-<date>.tar.gz: ${INSTALLER_BASENAME}" >&2
     exit 1
   fi
+  INSTALLER_VERSION="${BASH_REMATCH[1]}"
+  INSTALLER_DATE="${BASH_REMATCH[2]}"
   if [[ -f "$(dirname "$INSTALLER_FILE")/SHA256SUMS" ]]; then
     EXPECTED_INSTALLER_SHA256="$(python3 - "$(dirname "$INSTALLER_FILE")/SHA256SUMS" "$INSTALLER_BASENAME" <<'PY'
 import pathlib
@@ -478,10 +482,10 @@ print(name, item["size_bytes"], item["sha256"])
 PY
 )"
   read -r EMBEDDED_AGENT_NAME EMBEDDED_AGENT_SIZE EMBEDDED_AGENT_SHA256 <<< "$EMBEDDED_AGENT_SPEC"
-  python3 - "${WORK_DIR}/agent-packages.json" "$NAMESPACE" "$EXPECTED_ARCH" "$INSTALLER_BASENAME" "$INSTALLER_SHA256" "$EMBEDDED_AGENT_NAME" "$EMBEDDED_AGENT_SIZE" "$EMBEDDED_AGENT_SHA256" <<'PY'
+  python3 - "${WORK_DIR}/agent-packages.json" "$NAMESPACE" "$EXPECTED_ARCH" "$INSTALLER_VERSION" "$INSTALLER_DATE" "$EMBEDDED_AGENT_NAME" "$EMBEDDED_AGENT_SIZE" "$EMBEDDED_AGENT_SHA256" <<'PY'
 import json, subprocess, sys
 
-payload_path, namespace, expected_arch, self_name, self_sha, opposite_name, opposite_size, opposite_sha = sys.argv[1:9]
+payload_path, namespace, expected_arch, target_version, date_tag, opposite_name, opposite_size, opposite_sha = sys.argv[1:9]
 report = json.load(open(payload_path, encoding="utf-8"))
 packages = report.get("packages", []) if isinstance(report, dict) else report
 by_arch = {}
@@ -494,16 +498,21 @@ def only(items, predicate, label):
     return matched[0]
 
 expected_opposite = "x86_64" if expected_arch == "aarch64" else "aarch64"
+expected_host_name = f"inferbench-agent-{expected_arch}-{target_version}-{date_tag}.tar.gz"
+assert not any(str(item.get("filename", "")).startswith("inferbench-installer-") for item in packages), packages
 self_record = only(
     by_arch.get(expected_arch, []),
-    lambda item: item.get("filename") == self_name,
-    f"{expected_arch} self installer",
+    lambda item: item.get("filename") == expected_host_name,
+    f"{expected_arch} host agent",
 )
 opposite_record = only(
     by_arch.get(expected_opposite, []),
     lambda item: item.get("filename") == opposite_name,
     f"{expected_opposite} embedded agent",
 )
+for record in (self_record, opposite_record):
+    assert str(record.get("role") or "") == "agent", record
+    assert str(record.get("inferbench_version") or "") == target_version, record
 assert int(opposite_record.get("size_bytes") or 0) == int(opposite_size)
 
 def pod_sha256(path: str) -> str:
@@ -513,12 +522,12 @@ def pod_sha256(path: str) -> str:
     )
     return output.split()[0]
 
-assert pod_sha256(str(self_record["path"])) == self_sha
+assert pod_sha256(str(self_record["path"])) == str(self_record.get("sha256") or "")
 assert pod_sha256(str(opposite_record["path"])) == opposite_sha
 print(
     "seeded agent bank:",
     expected_arch,
-    self_name,
+    expected_host_name,
     "sha256 OK;",
     expected_opposite,
     opposite_name,

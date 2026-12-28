@@ -26,7 +26,7 @@ description: InferBench 节点舰队与租约治理：通过 Control Plane HTTP 
 
 ## 2. Canonical 完整 Agent 种子与上传契约
 
-canonical `deploy-agent` 普通路径**不需要上传**：Control 的任一架构统一 installer 安装后，自动把本机架构完整归档（`self`）及内嵌另一架构的完整独立 Agent（`embedded`，原始字节与独立 Release 资产一致）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`（默认 `<install-root>/kits`）。验证安装后直接请求 `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 均应列出完整包；任一缺失是种子/安装失败，不应假定可异构部署。
+canonical `deploy-agent` 普通路径**不需要上传**：Control 的任一架构统一 installer 安装后，自动把内嵌另一架构的完整独立 Agent（`embedded`，原始字节与独立 Release 资产一致）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`（默认 `<install-root>/kits`），并由 installer 完整 payload 现场导出本机架构完整 Agent 归档（`kit=inferbench-agent`、`role=agent`，版本号/日期与内嵌包一致）一并预置；两架构种子需同版本齐全。验证安装后直接请求 `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 均应列出完整包；任一缺失是种子/安装失败，不应假定可异构部署。
 
 | 包 | 适用场景 | 备注 |
 |---|---|---|
