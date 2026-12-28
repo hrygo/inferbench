@@ -23,7 +23,7 @@
       "X-Cluster-Token",
       "Authorization: Bearer"
     ],
-    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, service mutations, topology refresh/ingest, sampler start/stop, user management) require an admin token; confirm/abort require the experiment owner or admin."
+    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, manual service CRUD/rediscover, topology refresh/ingest, sampler start/stop, user management) require an admin token; sync_services, study creation/aggregation, and experiment planning/composing work with any user token; experiment confirm/abort and study lifecycle mutations require the owner or an admin."
   },
   "admin_only_tools": [
     "register_node",
@@ -39,7 +39,6 @@
     "create_service",
     "update_service",
     "delete_service",
-    "sync_services",
     "rediscover_service",
     "list_users",
     "create_user",
@@ -64,7 +63,20 @@
   ],
   "owner_or_admin_tools": [
     "confirm_experiment",
-    "abort_experiment"
+    "abort_experiment",
+    "patch_study",
+    "preflight_study_arm",
+    "confirm_study",
+    "resume_study",
+    "retry_study_arm",
+    "skip_study_arm",
+    "abort_study",
+    "record_study_waiver",
+    "select_study_winner",
+    "assemble_study_finals",
+    "start_study_s4",
+    "promote_study",
+    "rollback_study"
   ],
   "cli_ootb_helpers": [
     "inferbench doctor --strict",

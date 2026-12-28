@@ -470,6 +470,71 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(token, audit_text)
         self.assertIn("并发/吞吐/延迟性能归因", _skill_text("inferbench-analysis"))
 
+    def test_tool_contract_admin_and_owner_permissions_match_routes(self) -> None:
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        tool_routes = {t["name"]: (t["method"].upper(), t["path"]) for t in all_tools}
+
+        admin_names = list(contract.get("admin_only_tools") or [])
+        owner_names = list(contract.get("owner_or_admin_tools") or [])
+        self.assertTrue(set(admin_names).issubset(tool_routes))
+        self.assertTrue(set(owner_names).issubset(tool_routes))
+        self.assertEqual(set(admin_names) & set(owner_names), set())
+
+        route_pat = re.compile(r"@(?:router|app)\.(get|post|put|delete|patch)\(([^)]*)\)", re.S)
+        actual_admin_routes: set[tuple[str, str]] = set()
+        for fname in (
+            "app.py",
+            "routes_nodes.py",
+            "routes_experiments.py",
+            "routes_exports.py",
+            "routes_observability.py",
+            "routes_topology.py",
+            "routes_services.py",
+            "routes_agent.py",
+            "routes_users.py",
+            "routes_studies.py",
+            "routes_system.py",
+        ):
+            txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
+            for method, args in route_pat.findall(txt):
+                path_m = re.search(r'"([^"]+)"', args)
+                if not path_m:
+                    continue
+                if "admin_deps" in args or "node_or_admin_deps" in args:
+                    actual_admin_routes.add((method.upper(), path_m.group(1)))
+        actual_admin_routes -= INTERNAL_OR_STREAM_ROUTES
+        contract_admin_routes = {tool_routes[n] for n in admin_names}
+        self.assertEqual(
+            contract_admin_routes,
+            actual_admin_routes,
+            f"Admin routes missing in contract: {sorted(actual_admin_routes - contract_admin_routes)}; "
+            f"Extra admin_only_tools in contract: {sorted(contract_admin_routes - actual_admin_routes)}",
+        )
+
+        # Every Study route guarded by _require_study_control must be declared in owner_or_admin_tools.
+        studies_src = (CONTROL_API_DIR / "routes_studies.py").read_text(encoding="utf-8")
+        study_owner_routes: set[tuple[str, str]] = set()
+        blocks = re.split(r"(?=\n    @router\.)", studies_src)
+        for blk in blocks:
+            m = route_pat.search(blk)
+            if not m:
+                continue
+            path_m = re.search(r'"([^"]+)"', m.group(2))
+            if path_m and "_require_study_control(" in blk:
+                study_owner_routes.add((m.group(1).upper(), path_m.group(1)))
+        expected_owner_routes = study_owner_routes | {
+            ("POST", "/v1/experiments/{experiment_id}/confirm"),
+            ("POST", "/v1/experiments/{experiment_id}/abort"),
+        }
+        contract_owner_routes = {tool_routes[n] for n in owner_names}
+        self.assertEqual(
+            contract_owner_routes,
+            expected_owner_routes,
+            f"Owner-or-admin routes mismatch: missing={sorted(expected_owner_routes - contract_owner_routes)}, "
+            f"extra={sorted(contract_owner_routes - expected_owner_routes)}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

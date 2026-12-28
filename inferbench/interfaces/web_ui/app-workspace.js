@@ -93,10 +93,10 @@ function resolveInitialView() {
 function syncHeaderControls(target) {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
-  if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies" || !admin;
+  if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies";
   if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
-  if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
+  if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services";
   if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
   if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology" || !admin;
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";

@@ -342,3 +342,130 @@ def test_rest_promote_failure_is_structured_non_2xx_and_success_requires_ok(tmp_
         json={"phase": "all"},
     )
     assert replay.status_code == 200 and replay.json()["ok"] is True and replay.json()["idempotent"] is True
+
+
+def test_study_and_service_sync_multiuser_permissions(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from inferbench.interfaces.control_api.app import create_control_fastapi_app
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+
+    svc = ControlPlaneService(
+        state_dir=tmp_path,
+        cluster_token="admin-tok",
+        user_tokens={"alice-tok": "alice", "bob-tok": "bob"},
+    )
+    client = TestClient(create_control_fastapi_app(svc))
+    h_admin = {"X-Cluster-Token": "admin-tok", "X-Actor": "human"}
+    h_alice = {"X-Cluster-Token": "alice-tok", "X-Actor": "human"}
+    h_bob = {"X-Cluster-Token": "bob-tok", "X-Actor": "human"}
+
+    # Regular users can trigger topology->service sync, while manual service CRUD/rediscover stay admin-only.
+    r_sync = client.post("/v1/services/sync", headers=h_alice)
+    assert r_sync.status_code == 200
+    assert client.post("/v1/services", headers=h_alice, json={"service_id": "svc_denied"}).status_code == 403
+    assert client.patch("/v1/services/svc_denied", headers=h_alice, json={"name": "x"}).status_code == 403
+    assert client.delete("/v1/services/svc_denied", headers=h_alice).status_code == 403
+    assert client.post("/v1/services/svc_denied/rediscover", headers=h_alice).status_code == 403
+
+    # Regular user can aggregate historical runs into a Study and receive the official scorecard.
+    r_agg = client.post(
+        "/v1/studies/aggregate",
+        headers=h_alice,
+        json={
+            "study_id": "STU-ALICE-AGG",
+            "name": "alice-agg",
+            "owner_name": "bob",
+            "status": "PROMOTED",
+            "arms": [
+                {"run_id": "r1", "label": "A0", "role": "control"},
+                {"run_id": "r2", "label": "B0", "role": "challenger"},
+            ],
+            "run_summaries": {"A0": _full_summary(), "B0": _full_summary(agg_output_tps=620.0)},
+        },
+    )
+    assert r_agg.status_code == 201
+    agg_body = r_agg.json()
+    assert agg_body["study"]["owner_name"] == "alice"
+    assert agg_body["scorecard"]["rows"]
+
+    # Owner (alice) can create and mutate her own Study, including promote and rollback.
+    # Spoofed owner_name in request body (top-level or nested under spec) is ignored in favor of caller identity.
+    r_create = client.post(
+        "/v1/studies?validate=true",
+        headers=h_alice,
+        json={**_spec_data("STU-ALICE"), "owner_name": "bob"},
+    )
+    assert r_create.status_code == 201
+    assert r_create.json()["study"]["owner_name"] == "alice"
+    r_spoof_status = client.post(
+        "/v1/studies",
+        headers=h_alice,
+        json={**_spec_data("STU-SPOOF-STATUS"), "status": "COMPLETED"},
+    )
+    assert r_spoof_status.status_code == 400
+    r_spoof_patch_owner = client.patch(
+        "/v1/studies/STU-ALICE",
+        headers={**h_alice, "If-Match": "1"},
+        json={"owner_name": "bob"},
+    )
+    assert r_spoof_patch_owner.status_code == 403
+    assert r_spoof_patch_owner.json()["detail"]["code"] == "FORBIDDEN"
+    r_patch = client.patch(
+        "/v1/studies/STU-ALICE",
+        headers={**h_alice, "If-Match": "1"},
+        json={"description": "updated by owner"},
+    )
+    assert r_patch.status_code == 200 and r_patch.json()["resource_version"] == 2
+
+    # Another regular user (bob) has read-only access to alice's Study and gets 403 on all mutations.
+    assert client.get("/v1/studies/STU-ALICE", headers=h_bob).status_code == 200
+    assert client.post("/v1/studies/STU-ALICE/validate", headers=h_bob).status_code == 200
+    assert client.get("/v1/studies/STU-ALICE/scorecard", headers=h_bob).status_code == 200
+    assert client.get("/v1/studies/STU-ALICE/arms/A0/trace", headers=h_bob).status_code == 200
+
+    bob_headers = {**h_bob, "If-Match": "2", "Idempotency-Key": "bob-denied"}
+    forbidden_calls = [
+        ("PATCH", "/v1/studies/STU-ALICE", {"description": "hijack"}),
+        ("POST", "/v1/studies/STU-ALICE/arms/A0/preflight", {"dry_run": True}),
+        ("POST", "/v1/studies/STU-ALICE/confirm", {}),
+        ("POST", "/v1/studies/STU-ALICE/resume", {"token": "t"}),
+        ("POST", "/v1/studies/STU-ALICE/arms/A0/retry", None),
+        ("POST", "/v1/studies/STU-ALICE/arms/A0/skip", {"reason": "x"}),
+        ("POST", "/v1/studies/STU-ALICE/abort", {"reason": "x"}),
+        ("POST", "/v1/studies/STU-ALICE/waivers", {"waiver_code": "COMPARABILITY_SUITE_MISMATCH", "reason": "x"}),
+        ("POST", "/v1/studies/STU-ALICE/tracks/T/select-winner", {"winner_arm_refs": ["B0"]}),
+        ("POST", "/v1/studies/STU-ALICE/finals", None),
+        ("POST", "/v1/studies/STU-ALICE/s4", {"arm_ref": "B0"}),
+        ("POST", "/v1/studies/STU-ALICE/promote", {"phase": "seal"}),
+        ("POST", "/v1/studies/STU-ALICE/rollback", {"reason": "x"}),
+    ]
+    for method, path, payload in forbidden_calls:
+        resp = client.request(method, path, headers=bob_headers, json=payload)
+        assert resp.status_code == 403, f"Expected 403 for bob on {method} {path}, got {resp.status_code}: {resp.text}"
+        assert resp.json()["detail"]["code"] == "FORBIDDEN"
+
+    # Owner (alice) can promote and rollback her completed aggregated Study.
+    svc.study_publication.publisher = lambda *args, **kwargs: {"ok": True, "status": "published"}
+    svc.study_publication.rollback_publisher = lambda *args, **kwargs: {"ok": True, "status": "rolled_back"}
+    agg_ver = str(agg_body["resource_version"])
+    r_promote = client.post(
+        "/v1/studies/STU-ALICE-AGG/promote",
+        headers={**h_alice, "If-Match": agg_ver, "Idempotency-Key": "alice-pub"},
+        json={"phase": "all", "rollback_baseline_arm_ref": "A0"},
+    )
+    assert r_promote.status_code == 200 and r_promote.json()["ok"] is True
+    r_rollback = client.post(
+        "/v1/studies/STU-ALICE-AGG/rollback",
+        headers={**h_alice, "If-Match": str(r_promote.json()["resource_version"]), "Idempotency-Key": "alice-rb"},
+        json={"reason": "revert"},
+    )
+    assert r_rollback.status_code == 200
+
+    # Admin can still mutate any user's Study.
+    r_admin_abort = client.post(
+        "/v1/studies/STU-ALICE/abort",
+        headers={**h_admin, "If-Match": "2"},
+        json={"reason": "admin cleanup"},
+    )
+    assert r_admin_abort.status_code == 200

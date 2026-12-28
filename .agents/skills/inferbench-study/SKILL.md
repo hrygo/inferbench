@@ -7,7 +7,7 @@ description: InferBench 多臂 A/B/N 对照实验（Study）交互式设计与�
 
 本技能将用户的**实验想法**或**完整实验方案 Markdown** 转化为通过静态校验的规范 Study Spec，并在集群控制面完成 Study 创建（`DRAFT`），随后衔接预检、门禁执行、多臂记分卡、Finals 与两阶段采纳/回滚闭环。
 
-> **远程执行（HTTP-First，无需本机 CLI）**：只需控制面地址 `INFERBENCH_CONTROL_URL` 与使用者个人 Token `INFERBENCH_TOKEN`。请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现全部技能与 `/v1/agent/tool-contract`。本机已装 CLI 时，可使用 `inferbench api study-*`（远程 HTTP）或 `inferbench study ...`（本地控制面）。
+> **远程执行（HTTP-First，无需本机 CLI）**：只需控制面地址 `INFERBENCH_CONTROL_URL` 与使用者个人 Token `INFERBENCH_TOKEN`。请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现全部技能与 `/v1/agent/tool-contract`。任何已认证用户均可创建或事后聚合 Study（`POST /v1/studies`、`POST /v1/studies/aggregate`），并对**自己创建的 Study** 执行全生命周期操作（含 `patch`、`preflight`、`confirm`、`resume`、`retry`/`skip`、`abort`、`waivers`、`select-winner`、`finals`、`s4`、`promote`、`rollback`）；管理员可操作全部 Study，普通用户操作他人 Study 返回 `403`。本机已装 CLI 时，可使用 `inferbench api study-*`（远程 HTTP）或 `inferbench study ...`（本地控制面）。
 
 ## 1. 入口判定：三种输入模式
 

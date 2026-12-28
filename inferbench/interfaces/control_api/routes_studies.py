@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import threading
 import uuid
@@ -204,27 +205,49 @@ def _run_job(
     return _job_response(submitted)
 
 
+def _require_study_control(service: Any, study_id: str, request: Request, *, action: str) -> None:
+    principal = getattr(request.state, "principal", None)
+    if principal is None or getattr(principal, "is_admin", False):
+        return
+    bundle = service.study_repo.get_study(study_id)
+    owner = str(bundle.study.owner_name or "").strip()
+    caller = str(getattr(principal, "name", "") or "").strip()
+    if owner and caller and hmac.compare_digest(owner.encode("utf-8"), caller.encode("utf-8")):
+        return
+    raise PermissionError(
+        f"Only the study owner ({owner or 'unknown'}) or an administrator may {action} this study"
+    )
+
+
 def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_dependencies: list[Any] | None = None) -> Any:
     from fastapi import APIRouter, Body, Header, Query
 
+    _ = admin_dependencies
     router = APIRouter(dependencies=auth_dependencies)
-    admin_deps = list(admin_dependencies or [])
 
-    @router.post("/v1/studies", status_code=201, dependencies=admin_deps)
+    @router.post("/v1/studies", status_code=201)
     def create_study(
-        request: Request, body: dict[str, Any] = Body(...), x_actor: str | None = Header(default=None, alias="X-Actor")  # noqa: B008
+        request: Request,
+        body: dict[str, Any] = Body(...),  # noqa: B008
+        validate: bool = Query(default=False),
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
             principal = getattr(request.state, "principal", None)
             owner = str(getattr(principal, "name", "") or "")
-            validate = bool(body.pop("validate", False)) if isinstance(body, dict) else False
-            created = service.study_service.create(body, owner_name=owner, validate=validate)
+            data = dict(_json_body(body))
+            raw_spec = data.get("spec") if isinstance(data.get("spec"), dict) else data
+            raw_status = str((raw_spec or {}).get("status") or "").strip().upper()
+            if raw_status and raw_status != StudyStatus.DRAFT.value:
+                raise ValueError("new studies created via API must start in DRAFT status")
+            should_validate = bool(validate or data.pop("validate", False))
+            created = service.study_service.create(data, owner_name=owner, validate=should_validate)
             service._publish_event({"event_type": "study.created", "study_id": created.get("study_id", ""), "actor": _parse_actor(x_actor)})
             return created
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/aggregate", status_code=201, dependencies=admin_deps)
+    @router.post("/v1/studies/aggregate", status_code=201)
     def aggregate_study(
         request: Request, body: dict[str, Any] = Body(...), x_actor: str | None = Header(default=None, alias="X-Actor")  # noqa: B008
     ) -> dict[str, Any]:
@@ -257,7 +280,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.patch("/v1/studies/{study_id}", dependencies=admin_deps)
+    @router.patch("/v1/studies/{study_id}")
     def patch_study(
         request: Request,
         study_id: str,
@@ -266,7 +289,12 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
-            patched = service.study_service.patch(study_id, _json_body(body), expected_version=_if_match(if_match))
+            _require_study_control(service, study_id, request, action="update")
+            updates = _json_body(body)
+            principal = getattr(request.state, "principal", None)
+            if "owner_name" in updates and principal is not None and not getattr(principal, "is_admin", False):
+                raise PermissionError("Only an administrator may reassign study ownership")
+            patched = service.study_service.patch(study_id, updates, expected_version=_if_match(if_match))
             service._publish_event({"event_type": "study.patched", "study_id": study_id, "actor": _parse_actor(x_actor)})
             return patched
         except Exception as exc:
@@ -279,7 +307,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/preflight", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/preflight")
     def preflight_arm(
         request: Request,
         study_id: str,
@@ -289,6 +317,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="preflight")
             data = _json_body(body)
             out = service.study_orchestrator.preflight_arm(
                 study_id,
@@ -302,7 +331,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/confirm", status_code=202, dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/confirm", status_code=202)
     def confirm_study(
         request: Request,
         study_id: str,
@@ -313,6 +342,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_lease_ttl_seconds: str | None = Header(default=None, alias="X-Lease-TTL-Seconds"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="confirm")
             expected = _if_match(if_match)
             data = _json_body(body)
             actor = _parse_actor(x_actor)
@@ -381,7 +411,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/resume", status_code=202, dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/resume", status_code=202)
     def resume_study(
         request: Request,
         study_id: str,
@@ -392,6 +422,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_lease_ttl_seconds: str | None = Header(default=None, alias="X-Lease-TTL-Seconds"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="resume")
             expected = _if_match(if_match)
             data = _json_body(body)
             actor = _parse_actor(x_actor)
@@ -451,8 +482,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/retry", status_code=202, dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/retry", status_code=202)
     def retry_arm(
+        request: Request,
         study_id: str,
         arm_ref: str,
         if_match: str = Header(..., alias="If-Match"),
@@ -460,6 +492,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="retry")
             expected = _if_match(if_match)
             actor = _parse_actor(x_actor)
             return _run_job(
@@ -474,8 +507,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/skip", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/arms/{arm_ref}/skip")
     def skip_arm(
+        request: Request,
         study_id: str,
         arm_ref: str,
         if_match: str = Header(..., alias="If-Match"),
@@ -483,6 +517,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="skip")
             return service.study_orchestrator.skip_arm(
                 study_id,
                 arm_ref,
@@ -493,14 +528,16 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/abort", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/abort")
     def abort_study(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         body: dict[str, Any] | None = Body(default=None),  # noqa: B008
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="abort")
             return service.study_orchestrator.abort_study(
                 study_id,
                 expected_version=_if_match(if_match),
@@ -510,14 +547,16 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/waivers", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/waivers")
     def record_waiver(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         body: dict[str, Any] = Body(...),  # noqa: B008
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="record waivers on")
             data = _json_body(body)
             return service.study_orchestrator.record_waiver(
                 study_id,
@@ -556,8 +595,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/tracks/{track_ref}/select-winner", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/tracks/{track_ref}/select-winner")
     def select_winner(
+        request: Request,
         study_id: str,
         track_ref: str,
         if_match: str = Header(..., alias="If-Match"),
@@ -565,6 +605,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="select winners for")
             data = _json_body(body)
             selected = service.study_service.select_winner(
                 study_id,
@@ -580,14 +621,16 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/finals", status_code=202, dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/finals", status_code=202)
     def finals(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="assemble finals for")
             expected = _if_match(if_match)
             actor = _parse_actor(x_actor)
             return _run_job(
@@ -602,8 +645,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/s4", status_code=202, dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/s4", status_code=202)
     def start_s4(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -611,6 +655,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="start S4 verification for")
             data = _json_body(body)
             arm_ref = str(data.get("arm_ref") or "")
             if not arm_ref:
@@ -629,8 +674,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/promote", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/promote")
     def promote_study(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -638,6 +684,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="promote")
             data = _json_body(body)
             expected = _if_match(if_match)
 
@@ -689,8 +736,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
-    @router.post("/v1/studies/{study_id}/rollback", dependencies=admin_deps)
+    @router.post("/v1/studies/{study_id}/rollback")
     def rollback_study(
+        request: Request,
         study_id: str,
         if_match: str = Header(..., alias="If-Match"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -698,6 +746,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            _require_study_control(service, study_id, request, action="rollback")
             data = _json_body(body)
             return service.study_publication.rollback(
                 study_id,
