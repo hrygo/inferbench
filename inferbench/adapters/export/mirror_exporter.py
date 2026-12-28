@@ -36,14 +36,13 @@ from inferbench.ports.export import (
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunk
 _LARGE_FILE_THRESHOLD = 4 * 1024 * 1024  # 4 MiB threshold for streaming fileobj
 _TEXT_EXTS = {".json", ".txt", ".log", ".md", ".yaml", ".yml", ".csv", ".jsonl"}
+_PRECOMPRESSED_EXTS = {
+    ".gz", ".tgz", ".zip", ".tar", ".png", ".jpg", ".jpeg", ".webp", ".xz", ".bz2", ".zst"
+}
 _NS_PER_SEC = 1_000_000_000
-
-# Empirical compressed bytes per row for fast dry_run estimation (within ±15%)
-_EST_BYTES_RAW_ROW = 260
-_EST_BYTES_ROLLUP_ROW = 180
-_EST_BYTES_PROGRESS_ROW = 160
-_EST_BYTES_EVENT_ROW = 140
-_EST_BYTES_CLUSTER_BASE = 24 * 1024
+_PREVIEW_SAMPLE_LIMIT = 64
+_PROGRESS_ROW_INTERVAL = 200
+_PROGRESS_TIME_INTERVAL_SEC = 0.15
 
 
 def _utc_now_iso() -> str:
@@ -84,9 +83,19 @@ def _sanitize_json_bytes(obj: Any, *, auto_redact: bool, source_label: str) -> b
     return cleaned.encode("utf-8")
 
 
-def _sha256_file_chunked(path: Path) -> tuple[str, int]:
+def _sha256_file_chunked(
+    path: Path,
+    *,
+    on_chunk: Callable[[int, int], None] | None = None,
+) -> tuple[str, int]:
     h = hashlib.sha256()
     total = 0
+    file_size = 0
+    if on_chunk is not None:
+        try:
+            file_size = path.stat().st_size
+        except OSError:
+            file_size = 0
     with path.open("rb") as fh:
         while True:
             chunk = fh.read(_CHUNK_BYTES)
@@ -94,7 +103,45 @@ def _sha256_file_chunked(path: Path) -> tuple[str, int]:
                 break
             h.update(chunk)
             total += len(chunk)
+            if on_chunk is not None and file_size > 0:
+                on_chunk(total, file_size)
     return h.hexdigest(), total
+
+
+class _ProgressFileReader:
+    """Thin file wrapper that reports read progress during tarfile.addfile streaming."""
+
+    def __init__(
+        self,
+        fh: Any,
+        total_bytes: int,
+        on_progress: Callable[[int, int], None] | None,
+    ) -> None:
+        self._fh = fh
+        self._total = max(1, int(total_bytes))
+        self._read = 0
+        self._on_progress = on_progress
+        self._last_ts = 0.0
+
+    def read(self, size: int = -1) -> bytes:
+        data = self._fh.read(size)
+        if data:
+            self._read += len(data)
+            if self._on_progress is not None:
+                now = time.monotonic()
+                if self._read >= self._total or (now - self._last_ts) >= _PROGRESS_TIME_INTERVAL_SEC:
+                    self._last_ts = now
+                    self._on_progress(self._read, self._total)
+        return data
+
+
+def _estimate_artifact_compressed_bytes(path: Path, size: int) -> int:
+    ext = path.suffix.lower()
+    if ext in _PRECOMPRESSED_EXTS:
+        return size
+    if ext in _TEXT_EXTS:
+        return max(64, int(size * 0.25))
+    return max(64, int(size * 0.85))
 
 
 class MirrorExporter:
@@ -294,16 +341,54 @@ class MirrorExporter:
 
         return selected_exps, runs, sorted(set(matched_study_ids))
 
+    def _sample_table_compressed_bytes(
+        self,
+        tconn: sqlite3.Connection,
+        *,
+        table: str,
+        where_clause: str,
+        params: tuple[Any, ...],
+        total_count: int,
+        anonymizer: DeterministicAnonymizer | None = None,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        if total_count <= 0:
+            return 0, []
+        cur = tconn.execute(
+            f"SELECT * FROM {table} WHERE {where_clause} LIMIT ?",
+            (*params, _PREVIEW_SAMPLE_LIMIT),
+        )
+        rows = [sanitize_telemetry_row(dict(r), anonymizer=anonymizer) for r in cur.fetchall()]
+        if not rows:
+            return 0, []
+        payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n").encode("utf-8")
+        gz_len = len(gzip.compress(payload, compresslevel=3))
+        # Subtract ~24B gzip header/trailer before scaling so small & large tables stay accurate.
+        body_len = max(1, gz_len - 24)
+        est = int(body_len * (total_count / len(rows))) + 24
+        return est, rows
+
     def preview_export(self, scope: MirrorExportScope) -> MirrorPreviewResult:
-        """Fast dry_run preview using indexed COUNT(*) and os.stat().st_size only (target 50-200ms)."""
+        """Accurate sampling-based dry_run preview (counts + gzip-sampled empirical bytes)."""
         domains = scope.effective_domains()
         since_ns, until_ns = self._resolve_metrics_bounds(scope)
         selected_exps, runs, study_ids = self._select_experiments_and_runs(scope)
 
-        node_count = 0
-        service_count = 0
-        instance_count = 0
-        if self._control_db_path.is_file():
+        cluster_state: dict[str, Any] = {}
+        anonymizer: DeterministicAnonymizer | None = None
+        if "cluster_state" in domains or "metrics" in domains:
+            raw_state = collect_cluster_state_payload(self._control_db_path, self._telemetry_db_path)
+            cluster_state = self._filter_cluster_state(raw_state, scope)
+            if scope.sensitivity_mode == "redacted":
+                anonymizer = DeterministicAnonymizer(
+                    node_ids=[str(n.get("node_id") or "") for n in (cluster_state.get("nodes") or [])],
+                    ips=[str(n.get("host_ip") or "") for n in (cluster_state.get("nodes") or [])],
+                )
+                cluster_state = anonymizer.apply(cluster_state)
+
+        node_count = len(cluster_state.get("nodes") or ())
+        service_count = len(cluster_state.get("services") or ())
+        instance_count = len(cluster_state.get("service_members") or ())
+        if not cluster_state and self._control_db_path.is_file():
             conn = sqlite3.connect(str(self._control_db_path), timeout=30.0)
             try:
                 tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -316,83 +401,216 @@ class MirrorExporter:
             finally:
                 conn.close()
 
+        est_bytes = 0
+        file_count = 2  # header.json + manifest.json
+
+        # 1. Measure actual compressed cluster_state JSON size
+        if "cluster_state" in domains:
+            for fname, key in (
+                ("nodes.json", "nodes"),
+                ("node_runtime_snapshots.json", "node_runtime_snapshots"),
+                ("services.json", "services"),
+                ("node_topologies.json", "node_topologies"),
+                ("global_topology.json", "global_topology"),
+                ("topology_changes.json", "topology_changes"),
+            ):
+                raw_json = json.dumps(
+                    cluster_state.get(key, [] if fname != "global_topology.json" else {}),
+                    ensure_ascii=False,
+                    indent=2,
+                ).encode("utf-8")
+                est_bytes += len(gzip.compress(raw_json, compresslevel=3))
+                file_count += 1
+
+        # 2. Sample telemetry tables + wide-table fan-out
         raw_count = 0
         rollup_count = 0
         progress_count = 0
         event_count = 0
-        if scope.include_metrics and self._telemetry_db_path and self._telemetry_db_path.is_file():
-            tconn = sqlite3.connect(str(self._telemetry_db_path), timeout=30.0)
-            try:
-                tables = {str(r[0]) for r in tconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                if "node_telemetry_raw" in tables:
-                    raw_count = int(
-                        tconn.execute(
-                            "SELECT COUNT(*) FROM node_telemetry_raw WHERE ts_ns >= ? AND ts_ns <= ?",
-                            (since_ns, until_ns),
-                        ).fetchone()[0]
-                    )
-                if "node_telemetry_rollup" in tables:
-                    rollup_count = int(
-                        tconn.execute(
-                            "SELECT COUNT(*) FROM node_telemetry_rollup WHERE bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
-                            (since_ns, until_ns),
-                        ).fetchone()[0]
-                    )
-                if "run_progress_samples" in tables:
-                    progress_count = int(
-                        tconn.execute(
-                            "SELECT COUNT(*) FROM run_progress_samples WHERE ts_ns >= ? AND ts_ns <= ?",
-                            (since_ns, until_ns),
-                        ).fetchone()[0]
-                    )
-                if "observability_events" in tables:
-                    event_count = int(
-                        tconn.execute(
-                            "SELECT COUNT(*) FROM observability_events WHERE ts_ns >= ? AND ts_ns <= ?",
-                            (since_ns, until_ns),
-                        ).fetchone()[0]
-                    )
-            finally:
-                tconn.close()
+        wide_rows = 0
+        if "metrics" in domains:
+            est_bytes += len(
+                gzip.compress(
+                    json.dumps(WIDE_SCHEMA_DOC, ensure_ascii=False, indent=2).encode("utf-8"),
+                    compresslevel=3,
+                )
+            )
+            file_count += 1
+            if self._telemetry_db_path and self._telemetry_db_path.is_file():
+                tconn = sqlite3.connect(str(self._telemetry_db_path), timeout=30.0)
+                tconn.row_factory = sqlite3.Row
+                try:
+                    tables = {
+                        str(r["name"])
+                        for r in tconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    if "node_telemetry_raw" in tables:
+                        raw_count = int(
+                            tconn.execute(
+                                "SELECT COUNT(*) FROM node_telemetry_raw WHERE ts_ns >= ? AND ts_ns <= ?",
+                                (since_ns, until_ns),
+                            ).fetchone()[0]
+                        )
+                    if "node_telemetry_rollup" in tables:
+                        rollup_count = int(
+                            tconn.execute(
+                                "SELECT COUNT(*) FROM node_telemetry_rollup WHERE bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                                (since_ns, until_ns),
+                            ).fetchone()[0]
+                        )
+                    if "run_progress_samples" in tables:
+                        progress_count = int(
+                            tconn.execute(
+                                "SELECT COUNT(*) FROM run_progress_samples WHERE ts_ns >= ? AND ts_ns <= ?",
+                                (since_ns, until_ns),
+                            ).fetchone()[0]
+                        )
+                    if "observability_events" in tables:
+                        event_count = int(
+                            tconn.execute(
+                                "SELECT COUNT(*) FROM observability_events WHERE ts_ns >= ? AND ts_ns <= ?",
+                                (since_ns, until_ns),
+                            ).fetchone()[0]
+                        )
 
-        # Estimate artifact sizes via os.stat() only (zero file reads)
-        artifact_bytes = 0
-        for run in runs:
-            rdir = Path(run.artifact_dir) if run.artifact_dir else None
-            if rdir and rdir.is_dir():
-                for f in rdir.rglob("*"):
-                    if f.is_file():
+                    # Compute exact wide-table fan-out per node
+                    member_counts_by_node: dict[str, int] = {}
+                    for m in (cluster_state.get("service_members") or ()):
+                        if isinstance(m, Mapping) and m.get("node_id"):
+                            nid = str(m["node_id"])
+                            member_counts_by_node[nid] = member_counts_by_node.get(nid, 0) + 1
+                    if raw_count > 0 and "node_telemetry_raw" in tables:
+                        for grp in tconn.execute(
+                            "SELECT node_id, COUNT(*) AS cnt FROM node_telemetry_raw WHERE ts_ns >= ? AND ts_ns <= ? GROUP BY node_id",
+                            (since_ns, until_ns),
+                        ).fetchall():
+                            nid = str(grp["node_id"] or "")
+                            wide_rows += int(grp["cnt"]) * max(1, member_counts_by_node.get(nid, 1))
+
+                    # Empirical gzip-sampled size per telemetry table
+                    prog_sample_by_run: dict[str, list[dict[str, Any]]] = {}
+                    if progress_count > 0 and "run_progress_samples" in tables:
+                        prog_est, prog_rows = self._sample_table_compressed_bytes(
+                            tconn,
+                            table="run_progress_samples",
+                            where_clause="ts_ns >= ? AND ts_ns <= ?",
+                            params=(since_ns, until_ns),
+                            total_count=progress_count,
+                            anonymizer=anonymizer,
+                        )
+                        for pr in prog_rows:
+                            prog_sample_by_run.setdefault(str(pr.get("run_id") or ""), []).append(pr)
+                        if scope.profile != "lightweight":
+                            est_bytes += prog_est
+                            file_count += 1
+
+                    if raw_count > 0 and "node_telemetry_raw" in tables:
+                        raw_est, raw_rows = self._sample_table_compressed_bytes(
+                            tconn,
+                            table="node_telemetry_raw",
+                            where_clause="ts_ns >= ? AND ts_ns <= ?",
+                            params=(since_ns, until_ns),
+                            total_count=raw_count,
+                            anonymizer=anonymizer,
+                        )
+                        # summary CSV (compressed inside outer tar.gz)
+                        est_bytes += max(256, int(max(1, instance_count) * 160 * 0.35))
+                        file_count += 1
+                        if scope.profile != "lightweight":
+                            est_bytes += raw_est
+                            file_count += 1
+                            if scope.include_instance_wide_table and raw_rows:
+                                with tempfile.TemporaryDirectory(prefix="inferbench_preview_wide_") as tmp_dir:
+                                    sample_wide_gz = Path(tmp_dir) / "sample_wide.jsonl.gz"
+                                    sample_summary = Path(tmp_dir) / "sample_summary.csv"
+                                    _, sample_wide_rows = materialize_instance_metrics_stream(
+                                        iter(raw_rows),
+                                        service_members=cluster_state.get("service_members") or (),
+                                        run_progress_by_run=prog_sample_by_run,
+                                        wide_gz_path=sample_wide_gz,
+                                        summary_csv_path=sample_summary,
+                                        max_rate_gap_sec=scope.max_rate_gap_sec,
+                                    )
+                                    if sample_wide_gz.is_file() and sample_wide_rows > 0:
+                                        gz_sz = sample_wide_gz.stat().st_size
+                                        body_sz = max(1, gz_sz - 24)
+                                        est_bytes += int(body_sz * (max(wide_rows, sample_wide_rows) / sample_wide_rows)) + 24
+                                        file_count += 1
+
+                    if rollup_count > 0 and "node_telemetry_rollup" in tables:
+                        rollup_est, _ = self._sample_table_compressed_bytes(
+                            tconn,
+                            table="node_telemetry_rollup",
+                            where_clause="bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                            params=(since_ns, until_ns),
+                            total_count=rollup_count,
+                            anonymizer=anonymizer,
+                        )
+                        est_bytes += rollup_est
+                        file_count += 1
+
+                    if event_count > 0 and "observability_events" in tables and scope.profile != "lightweight":
+                        ev_est, _ = self._sample_table_compressed_bytes(
+                            tconn,
+                            table="observability_events",
+                            where_clause="ts_ns >= ? AND ts_ns <= ?",
+                            params=(since_ns, until_ns),
+                            total_count=event_count,
+                            anonymizer=anonymizer,
+                        )
+                        est_bytes += ev_est
+                        file_count += 1
+                finally:
+                    tconn.close()
+
+        # 3. Experiments, runs, and extension-aware artifact sizes (respecting sensitivity_mode)
+        if "experiments" in domains and selected_exps:
+            est_bytes += len(selected_exps) * 1024 + len(runs) * 2048
+            file_count += len(selected_exps) + len(runs) * 2
+            for run in runs:
+                rdir = Path(run.artifact_dir) if run.artifact_dir else None
+                if rdir and rdir.is_dir():
+                    for f in rdir.rglob("*"):
+                        if not f.is_file():
+                            continue
+                        if scope.sensitivity_mode == "redacted" and f.suffix.lower() in (".gz", ".tgz", ".zip", ".tar"):
+                            continue
                         try:
-                            artifact_bytes += f.stat().st_size
+                            sz = f.stat().st_size
                         except OSError:
-                            pass
+                            continue
+                        est_bytes += _estimate_artifact_compressed_bytes(f, sz)
+                        file_count += 1
 
+        # 4. Studies metadata
+        if "studies" in domains and study_ids:
+            est_bytes += len(study_ids) * 2048
+            file_count += len(study_ids)
+
+        # 5. Preflight archives (skipped in redacted mode, already gzipped)
         preflight_count = 0
         preflight_bytes = 0
-        if "preflight" in domains:
+        if "preflight" in domains and scope.sensitivity_mode != "redacted":
             pf_dir = self._artifact_root / "_preflight"
             if pf_dir.is_dir():
                 for f in pf_dir.glob("*_raw.tar.gz"):
                     if f.is_file():
                         preflight_count += 1
+                        file_count += 1
                         try:
                             preflight_bytes += f.stat().st_size
                         except OSError:
                             pass
+        est_bytes += preflight_bytes
 
-        est_bytes = _EST_BYTES_CLUSTER_BASE if "cluster_state" in domains else 0
-        if "metrics" in domains:
-            if scope.profile == "lightweight":
-                est_bytes += rollup_count * _EST_BYTES_ROLLUP_ROW + instance_count * 512
-            else:
-                est_bytes += (
-                    raw_count * _EST_BYTES_RAW_ROW
-                    + rollup_count * _EST_BYTES_ROLLUP_ROW
-                    + progress_count * _EST_BYTES_PROGRESS_ROW
-                    + event_count * _EST_BYTES_EVENT_ROW
-                )
-        est_bytes += int(artifact_bytes * 0.55) + preflight_bytes
-        est_sec = max(0.2, est_bytes / (45.0 * 1024 * 1024))
+        # 6. Tar header & manifest framing overhead
+        est_bytes += file_count * 160 + 2048
+        est_sec = max(0.2, est_bytes / (25.0 * 1024 * 1024))
+        instance_metric_rows = (
+            wide_rows
+            if (scope.include_instance_wide_table and scope.profile != "lightweight" and wide_rows > 0)
+            else instance_count
+        )
 
         return MirrorPreviewResult(
             schema_version=MIRROR_SCHEMA_VERSION,
@@ -402,6 +620,7 @@ class MirrorExporter:
                 "nodes": node_count,
                 "services": service_count,
                 "instances": instance_count,
+                "instance_metric_rows": instance_metric_rows,
                 "telemetry_raw_rows": raw_count,
                 "telemetry_rollup_rows": rollup_count,
                 "run_progress_rows": progress_count,
@@ -440,11 +659,25 @@ class MirrorExporter:
         domains = scope.effective_domains()
         since_ns, until_ns = self._resolve_metrics_bounds(scope)
 
-        def _notify(pct: int, label: str) -> None:
-            if progress_cb:
-                progress_cb(pct, label)
+        last_pct = 0
 
-        _notify(5, "筛选导出范围与元数据")
+        def _notify(pct: int, label: str) -> None:
+            nonlocal last_pct
+            clamped = max(last_pct, min(100, int(pct)))
+            last_pct = clamped
+            if progress_cb:
+                progress_cb(clamped, label)
+
+        def _range_notifier(start_pct: float, end_pct: float) -> Callable[[float, str], None]:
+            span = max(0.0, float(end_pct) - float(start_pct))
+
+            def _sub(frac: float, label: str) -> None:
+                f = max(0.0, min(1.0, float(frac)))
+                _notify(int(round(start_pct + span * f)), label)
+
+            return _sub
+
+        _notify(3, "筛选导出范围与元数据")
         selected_exps, runs, study_ids = self._select_experiments_and_runs(scope)
         cluster_state = (
             collect_cluster_state_payload(self._control_db_path, self._telemetry_db_path)
@@ -461,6 +694,33 @@ class MirrorExporter:
                 )
                 cluster_state = anonymizer.apply(cluster_state)
 
+        preflight_files: list[Path] = []
+        if "preflight" in domains and scope.sensitivity_mode != "redacted":
+            pf_dir = self._artifact_root / "_preflight"
+            if pf_dir.is_dir():
+                preflight_files = [f for f in sorted(pf_dir.glob("*_raw.tar.gz")) if f.is_file()]
+
+        # Allocate continuous progress bands across active domains over [10%, 95%]
+        domain_weights: list[tuple[str, float]] = []
+        if "cluster_state" in domains:
+            domain_weights.append(("cluster_state", 8.0))
+        if "metrics" in domains:
+            domain_weights.append(("metrics", 55.0))
+        if "experiments" in domains and selected_exps:
+            domain_weights.append(("experiments", 22.0))
+        if "studies" in domains and study_ids:
+            domain_weights.append(("studies", 6.0))
+        if "preflight" in domains and preflight_files:
+            domain_weights.append(("preflight", 9.0))
+        total_weight = sum(w for _, w in domain_weights) or 1.0
+        domain_ranges: dict[str, tuple[float, float]] = {}
+        cursor = 10.0
+        for dname, w in domain_weights:
+            nxt = cursor + (85.0 * (w / total_weight))
+            domain_ranges[dname] = (cursor, nxt)
+            cursor = nxt
+
+        _notify(8, "初始化镜像归档与头部清单")
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         ts_slug = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -482,21 +742,43 @@ class MirrorExporter:
                 total_uncompressed += len(data)
             return digest
 
-        def _add_file_streaming(tar: tarfile.TarFile, arcname: str, src_path: Path) -> str:
+        def _add_file_streaming(
+            tar: tarfile.TarFile,
+            arcname: str,
+            src_path: Path,
+            on_file_progress: Callable[[float], None] | None = None,
+        ) -> str:
             nonlocal total_uncompressed
             size = src_path.stat().st_size
             if size <= _LARGE_FILE_THRESHOLD and src_path.suffix.lower() in _TEXT_EXTS:
                 raw_text = src_path.read_text(encoding="utf-8", errors="replace")
                 cleaned = _sanitize_text(raw_text, auto_redact=scope.auto_redact, source_label=arcname)
-                return _add_bytes(tar, arcname, cleaned.encode("utf-8"))
-            digest, byte_len = _sha256_file_chunked(src_path)
+                digest = _add_bytes(tar, arcname, cleaned.encode("utf-8"))
+                if on_file_progress is not None:
+                    on_file_progress(1.0)
+                return digest
+            track_chunks = on_file_progress is not None and size > _CHUNK_BYTES
+            digest, byte_len = _sha256_file_chunked(
+                src_path,
+                on_chunk=(lambda done, tot: on_file_progress(0.45 * (done / max(1, tot)))) if track_chunks else None,
+            )
             info = tarfile.TarInfo(name=arcname)
             info.size = byte_len
             info.mtime = int(time.time())
             with src_path.open("rb") as fh:
-                tar.addfile(info, fh)
+                if track_chunks and on_file_progress is not None:
+                    reader = _ProgressFileReader(
+                        fh,
+                        byte_len,
+                        lambda done, tot: on_file_progress(0.45 + 0.55 * (done / max(1, tot))),
+                    )
+                    tar.addfile(info, reader)  # type: ignore[arg-type]
+                else:
+                    tar.addfile(info, fh)
             manifest_files.append({"path": arcname, "size": byte_len, "sha256": digest})
             total_uncompressed += byte_len
+            if on_file_progress is not None:
+                on_file_progress(1.0)
             return digest
 
         with tempfile.TemporaryDirectory(prefix="inferbench_mirror_work_") as work_str:
@@ -508,7 +790,7 @@ class MirrorExporter:
                 "experiments": len(selected_exps),
                 "runs": len(runs),
                 "studies": len(study_ids),
-                "preflight_files": 0,
+                "preflight_files": len(preflight_files),
             }
             header_obj = {
                 "schema_version": MIRROR_SCHEMA_VERSION,
@@ -538,25 +820,29 @@ class MirrorExporter:
 
                     # 2. Domain 1: cluster_state/
                     if "cluster_state" in domains:
-                        _notify(15, "打包实时集群态势与拓扑")
-                        for fname, key in (
+                        cs_notify = _range_notifier(*domain_ranges["cluster_state"])
+                        cs_items = (
                             ("nodes.json", "nodes"),
                             ("node_runtime_snapshots.json", "node_runtime_snapshots"),
                             ("services.json", "services"),
                             ("node_topologies.json", "node_topologies"),
                             ("global_topology.json", "global_topology"),
                             ("topology_changes.json", "topology_changes"),
-                        ):
+                        )
+                        cs_notify(0.0, "打包实时集群态势与拓扑")
+                        for idx, (fname, key) in enumerate(cs_items, start=1):
                             data = _sanitize_json_bytes(
                                 cluster_state.get(key, [] if fname != "global_topology.json" else {}),
                                 auto_redact=scope.auto_redact,
                                 source_label=f"cluster_state/{fname}",
                             )
                             _add_bytes(tar, f"cluster_state/{fname}", data)
+                            cs_notify(idx / len(cs_items), "打包实时集群态势与拓扑")
 
                     # 3. Domain 2: metrics/
                     if "metrics" in domains:
-                        _notify(35, "流式物化分实例高维指标与宽表")
+                        m_notify = _range_notifier(*domain_ranges["metrics"])
+                        m_notify(0.0, "流式物化分实例高维指标与宽表")
                         self._export_metrics_domain(
                             tar,
                             scope=scope,
@@ -567,15 +853,20 @@ class MirrorExporter:
                             until_ns=until_ns,
                             add_bytes=_add_bytes,
                             add_file_streaming=_add_file_streaming,
+                            sub_notify=m_notify,
                         )
+                        m_notify(1.0, "分实例指标与宽表打包完成")
 
                     # 4. Domain 3a: experiments/
                     if "experiments" in domains and selected_exps:
-                        _notify(60, "打包实验计划与运行制品")
+                        exp_notify = _range_notifier(*domain_ranges["experiments"])
+                        exp_notify(0.0, "打包实验计划与运行制品")
                         runs_by_exp: dict[str, list[Any]] = {}
                         for r in runs:
                             runs_by_exp.setdefault(r.experiment_id, []).append(r)
-                        for exp in selected_exps:
+                        total_units = max(1, len(selected_exps) + len(runs))
+                        done_units = 0
+                        for exp_idx, exp in enumerate(selected_exps, start=1):
                             plan = self._repo.get_latest_plan(exp.experiment_id)
                             exp_payload = {
                                 "experiment": exp.to_dict(),
@@ -591,6 +882,11 @@ class MirrorExporter:
                                     auto_redact=scope.auto_redact,
                                     source_label=f"experiments/{exp.experiment_id}/experiment.json",
                                 ),
+                            )
+                            done_units += 1
+                            exp_notify(
+                                done_units / total_units,
+                                f"打包实验与运行制品 ({exp_idx}/{len(selected_exps)})",
                             )
                             for run in runs_by_exp.get(exp.experiment_id, ()):
                                 stage_objs = list(self._repo.list_run_stages(run.run_id))
@@ -610,9 +906,8 @@ class MirrorExporter:
                                 rdir = Path(run.artifact_dir) if run.artifact_dir else None
                                 has_env_snapshot = False
                                 if rdir and rdir.is_dir():
-                                    for f in sorted(rdir.rglob("*")):
-                                        if not f.is_file():
-                                            continue
+                                    run_files = [f for f in sorted(rdir.rglob("*")) if f.is_file()]
+                                    for f_idx, f in enumerate(run_files):
                                         rel = f.relative_to(rdir).as_posix()
                                         if rel == "run.json":
                                             continue
@@ -649,10 +944,18 @@ class MirrorExporter:
                                                     continue
                                                 except OSError:
                                                     pass
+                                        base_frac = done_units / total_units
+                                        step_frac = 1.0 / total_units
+                                        file_base = base_frac + step_frac * (f_idx / max(1, len(run_files)))
+                                        file_span = step_frac / max(1, len(run_files))
                                         _add_file_streaming(
                                             tar,
                                             f"experiments/{exp.experiment_id}/runs/{run.run_id}/{rel}",
                                             f,
+                                            on_file_progress=lambda p, fb=file_base, fs=file_span, ei=exp_idx: exp_notify(
+                                                fb + fs * p,
+                                                f"打包实验与运行制品 ({ei}/{len(selected_exps)})",
+                                            ),
                                         )
                                 if not has_env_snapshot:
                                     fallback_env = self._synthesize_export_env_snapshot(
@@ -672,11 +975,17 @@ class MirrorExporter:
                                                 source_label=f"experiments/{exp.experiment_id}/runs/{run.run_id}/{ENV_SNAPSHOT_FILENAME}",
                                             ),
                                         )
+                                done_units += 1
+                                exp_notify(
+                                    done_units / total_units,
+                                    f"打包实验与运行制品 ({exp_idx}/{len(selected_exps)})",
+                                )
 
                     # 5. Domain 3b: studies/
                     if "studies" in domains and study_ids:
-                        _notify(78, "打包 A/B/N 对照实验元数据")
-                        for sid in study_ids:
+                        st_notify = _range_notifier(*domain_ranges["studies"])
+                        st_notify(0.0, "打包 A/B/N 对照实验元数据")
+                        for idx, sid in enumerate(study_ids, start=1):
                             bundle = self._load_study_bundle(sid)
                             if bundle:
                                 _add_bytes(
@@ -688,29 +997,41 @@ class MirrorExporter:
                                         source_label=f"studies/{sid}/study_bundle.json",
                                     ),
                                 )
+                            st_notify(idx / len(study_ids), f"打包 A/B/N 对照实验 ({idx}/{len(study_ids)})")
 
                     # 6. Domain 4: preflight/
-                    if "preflight" in domains:
-                        _notify(88, "打包原始环境采集证据")
-                        pf_dir = self._artifact_root / "_preflight"
-                        if pf_dir.is_dir() and scope.sensitivity_mode != "redacted":
-                            for f in sorted(pf_dir.glob("*_raw.tar.gz")):
-                                if f.is_file():
-                                    _add_file_streaming(tar, f"preflight/{f.name}", f)
+                    if "preflight" in domains and preflight_files:
+                        pf_notify = _range_notifier(*domain_ranges["preflight"])
+                        pf_notify(0.0, "打包原始环境采集证据")
+                        for idx, f in enumerate(preflight_files):
+                            base_f = idx / len(preflight_files)
+                            span_f = 1.0 / len(preflight_files)
+                            _add_file_streaming(
+                                tar,
+                                f"preflight/{f.name}",
+                                f,
+                                on_file_progress=lambda p, bf=base_f, sf=span_f, i=idx + 1: pf_notify(
+                                    bf + sf * p,
+                                    f"打包原始环境采集证据 ({i}/{len(preflight_files)})",
+                                ),
+                            )
 
                     # 7. Trailing manifest.json
-                    _notify(95, "生成尾部校验清单 manifest.json")
+                    _notify(96, "生成尾部校验清单 manifest.json")
                     manifest = {
                         "schema_version": MIRROR_SCHEMA_VERSION,
                         "export_id": exp_id,
                         "generated_at": generated_at,
                         "header_sha256": header_sha256,
+                        "domains": list(domains),
+                        "counts": dict(header_counts),
                         "total_uncompressed_bytes": total_uncompressed,
                         "scope": scope.to_dict(),
                         "files": manifest_files,
                     }
                     manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
                     _add_bytes(tar, "manifest.json", manifest_bytes)
+                    _notify(98, "压缩归档并刷新落盘")
 
                 os.replace(tmp_archive, archive_path)
             except Exception:
@@ -735,7 +1056,8 @@ class MirrorExporter:
         since_ns: int,
         until_ns: int,
         add_bytes: Callable[[tarfile.TarFile, str, bytes], str],
-        add_file_streaming: Callable[[tarfile.TarFile, str, Path], str],
+        add_file_streaming: Callable[..., str],
+        sub_notify: Callable[[float, str], None] | None = None,
     ) -> None:
         add_bytes(
             tar,
@@ -749,6 +1071,64 @@ class MirrorExporter:
         tconn.row_factory = sqlite3.Row
         try:
             tables = {str(r["name"]) for r in tconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+            prog_cnt = (
+                int(
+                    tconn.execute(
+                        "SELECT COUNT(*) FROM run_progress_samples WHERE ts_ns >= ? AND ts_ns <= ?",
+                        (since_ns, until_ns),
+                    ).fetchone()[0]
+                )
+                if "run_progress_samples" in tables
+                else 0
+            )
+            raw_cnt = (
+                int(
+                    tconn.execute(
+                        "SELECT COUNT(*) FROM node_telemetry_raw WHERE ts_ns >= ? AND ts_ns <= ?",
+                        (since_ns, until_ns),
+                    ).fetchone()[0]
+                )
+                if "node_telemetry_raw" in tables
+                else 0
+            )
+            rollup_cnt = (
+                int(
+                    tconn.execute(
+                        "SELECT COUNT(*) FROM node_telemetry_rollup WHERE bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                        (since_ns, until_ns),
+                    ).fetchone()[0]
+                )
+                if "node_telemetry_rollup" in tables
+                else 0
+            )
+            ev_cnt = (
+                int(
+                    tconn.execute(
+                        "SELECT COUNT(*) FROM observability_events WHERE ts_ns >= ? AND ts_ns <= ?",
+                        (since_ns, until_ns),
+                    ).fetchone()[0]
+                )
+                if ("observability_events" in tables and scope.profile != "lightweight")
+                else 0
+            )
+
+            # Weight raw rows 2x when wide table materialization is active
+            raw_weight = 2 if (scope.include_instance_wide_table and scope.profile != "lightweight") else 1
+            total_row_work = max(1, prog_cnt + raw_cnt * raw_weight + rollup_cnt + ev_cnt)
+            done_row_work = 0
+            last_emit_ts = 0.0
+            pending_files: list[tuple[str, Path]] = []
+
+            def _tick_rows(delta: int, label: str, *, force: bool = False) -> None:
+                nonlocal done_row_work, last_emit_ts
+                done_row_work += delta
+                if sub_notify is None:
+                    return
+                now = time.monotonic()
+                if force or (done_row_work % _PROGRESS_ROW_INTERVAL == 0) or (now - last_emit_ts) >= _PROGRESS_TIME_INTERVAL_SEC:
+                    last_emit_ts = now
+                    sub_notify(0.80 * min(1.0, done_row_work / total_row_work), label)
 
             # Collect run_progress_samples grouped by run_id for wide-table join
             progress_by_run: dict[str, list[dict[str, Any]]] = {}
@@ -769,8 +1149,9 @@ class MirrorExporter:
                         progress_by_run.setdefault(str(d["run_id"]), []).append(d)
                         if scope.profile != "lightweight":
                             fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+                        _tick_rows(1, "读取运行进度样本")
                 if scope.profile != "lightweight":
-                    add_file_streaming(tar, "metrics/run_progress_samples.jsonl.gz", prog_gz)
+                    pending_files.append(("metrics/run_progress_samples.jsonl.gz", prog_gz))
 
             # Stream node_telemetry_raw + materialize wide table & summary CSV
             if "node_telemetry_raw" in tables:
@@ -798,6 +1179,7 @@ class MirrorExporter:
                             )
                             if raw_fh is not None:
                                 raw_fh.write(json.dumps(d, ensure_ascii=False) + "\n")
+                            _tick_rows(raw_weight, "流式物化分实例指标与宽表")
                             yield d
                     finally:
                         if raw_fh is not None:
@@ -811,11 +1193,11 @@ class MirrorExporter:
                     summary_csv_path=summary_csv,
                     max_rate_gap_sec=scope.max_rate_gap_sec,
                 )
-                add_file_streaming(tar, "metrics/instance_metrics_summary.csv", summary_csv)
+                pending_files.append(("metrics/instance_metrics_summary.csv", summary_csv))
                 if scope.profile != "lightweight":
-                    add_file_streaming(tar, "metrics/node_telemetry_raw.jsonl.gz", raw_gz)
+                    pending_files.append(("metrics/node_telemetry_raw.jsonl.gz", raw_gz))
                 if scope.include_instance_wide_table and wide_gz.is_file():
-                        add_file_streaming(tar, "metrics/instance_metrics_wide.jsonl.gz", wide_gz)
+                    pending_files.append(("metrics/instance_metrics_wide.jsonl.gz", wide_gz))
 
             if "node_telemetry_rollup" in tables:
                 rollup_gz = work_dir / "node_telemetry_rollup.jsonl.gz"
@@ -832,7 +1214,8 @@ class MirrorExporter:
                             label="metrics/node_telemetry_rollup.jsonl.gz",
                         )
                         fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
-                add_file_streaming(tar, "metrics/node_telemetry_rollup.jsonl.gz", rollup_gz)
+                        _tick_rows(1, "导出降采样聚合指标")
+                pending_files.append(("metrics/node_telemetry_rollup.jsonl.gz", rollup_gz))
 
             if "observability_events" in tables and scope.profile != "lightweight":
                 ev_gz = work_dir / "observability_events.jsonl.gz"
@@ -849,7 +1232,36 @@ class MirrorExporter:
                             label="metrics/observability_events.jsonl.gz",
                         )
                         fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
-                add_file_streaming(tar, "metrics/observability_events.jsonl.gz", ev_gz)
+                        _tick_rows(1, "导出观测事件流")
+                pending_files.append(("metrics/observability_events.jsonl.gz", ev_gz))
+
+            # Stream generated metrics files into tar archive (0.80 -> 1.00)
+            if pending_files:
+                file_sizes = []
+                for arcname, fpath in pending_files:
+                    try:
+                        sz = max(1, fpath.stat().st_size)
+                    except OSError:
+                        sz = 1
+                    file_sizes.append((arcname, fpath, sz))
+                total_file_bytes = max(1, sum(sz for _, _, sz in file_sizes))
+                done_file_bytes = 0
+                for arcname, fpath, sz in file_sizes:
+                    base_frac = 0.80 + 0.20 * (done_file_bytes / total_file_bytes)
+                    span_frac = 0.20 * (sz / total_file_bytes)
+                    if sub_notify is not None:
+                        sub_notify(base_frac, f"写入指标归档：{Path(arcname).name}")
+                    add_file_streaming(
+                        tar,
+                        arcname,
+                        fpath,
+                        on_file_progress=(
+                            (lambda p, bf=base_frac, sf=span_frac, an=Path(arcname).name: sub_notify(bf + sf * p, f"写入指标归档：{an}"))
+                            if sub_notify is not None
+                            else None
+                        ),
+                    )
+                    done_file_bytes += sz
         finally:
             tconn.close()
 

@@ -163,11 +163,11 @@ const diffNullHtml = ctx._renderMirrorDiffHtml({
 // 5 & 6. Sparkline preserveAspectRatio + flat series centering
 const flatSpark = ctx.buildSparklineSvg([{ v: 50 }, { v: 50 }, { v: 50 }], 'v', 'var(--accent)');
 
-// 7 & 8. Throughput cell 0/negative width & queue ratio negative clamp
+// 7 & 8. Throughput cell 0/negative width & percent bar negative clamp
 const tpZero = ctx._buildThroughputCell(0, 100);
 const tpNeg = ctx._buildThroughputCell(-12, 100);
 const tpPos = ctx._buildThroughputCell(50, 100);
-const qNeg = ctx._buildQueueRatioCell(-3, -2);
+const pctNeg = ctx._offPercentBar(-3);
 
 // 4, 9, 10. Topology SVG unique markers, edges after nodes, border anchoring, overlap clamp, truncation + title
 const topoInstances = [
@@ -268,7 +268,7 @@ const makeBtn = (key, instId) => ({
     tpZero,
     tpNeg,
     tpPos,
-    qNeg,
+    pctNeg,
     topoSvg1,
     topoSvg2,
     overlapAnchor,
@@ -317,12 +317,13 @@ const makeBtn = (key, instId) => ({
     assert 'preserveAspectRatio="none"' not in flat
     assert 'cy="30.0"' in flat
 
-    # [7] & [8] Throughput 0/neg width & queue negative clamping
+    # [7] & [8] Throughput 0/neg width & percent bar negative clamping
     assert "width:0.0%" in res["tpZero"]
     assert "width:0.0%" in res["tpNeg"]
     assert "width:4.0%" not in res["tpZero"]
     assert "width:50.0%" in res["tpPos"]
-    assert "width:-" not in res["qNeg"]
+    assert "width:-" not in res["pctNeg"]
+    assert "width:0.0%" in res["pctNeg"]
 
     # [4], [9], [10] Topology SVG markers, draw order, overlap clamp, truncation tooltips
     svg1, svg2 = res["topoSvg1"], res["topoSvg2"]
@@ -347,3 +348,146 @@ def test_offline_dataviz_css_hygiene() -> None:
     assert len(re.findall(r"(?m)^\.off-status-pill\s*\{", css)) == 1
     assert ".off-hw-metric" not in css
     assert len(re.findall(r"(?m)^\.off-numeric-table\s+th:", css)) == 1
+    assert ".off-th-tip" in css
+    assert ".offline-export-progress-fill" in css
+
+
+def test_offline_metrics_table_tpot_column_and_headers() -> None:
+    """Verify 8-column metrics table with TPOT thresholds, colspan=8 detail row, and header tooltips."""
+    html = (WEB_UI / "index.html").read_text(encoding="utf-8")
+    assert '<option value="tpot_p95_ms">' in html
+    m = re.search(r'<thead>((?:(?!</thead>).)*?)</thead>\s*<tbody id="offline-instance-tbody">', html, re.S)
+    assert m is not None
+    ths = re.findall(r"<th\b[^>]*>.*?</th>", m.group(1), re.S)
+    assert len(ths) == 8, f"Expected 8 columns in offline metrics table, got {len(ths)}"
+    assert "TPOT" in m.group(1)
+    assert m.group(1).count('class="off-th-tip"') == 8
+
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+const tbody = {{ innerHTML: "" }};
+const pager = {{ textContent: "" }};
+const prevBtn = {{ disabled: false }};
+const nextBtn = {{ disabled: false }};
+const byId = {{
+  "offline-instance-tbody": tbody,
+  "offline-metrics-pager-info": pager,
+  "btn-offline-metrics-prev": prevBtn,
+  "btn-offline-metrics-next": nextBtn,
+}};
+const ctx = {{
+  $: (id) => byId[id] || null,
+  esc: (s) => String(s == null ? "" : s),
+  offlineState: {{
+    metrics: {{
+      batchId: "b1",
+      page: 1,
+      pageSize: 20,
+      total: 3,
+      expanded: {{ "s1|i-ok|n1|decode": true }},
+      seriesCache: {{}},
+      items: [
+        {{ service_id: "s1", instance_id: "i-ok", node_id: "n1", role: "decode", output_tok_s_avg: 120, ttft_p95_ms: 80, tpot_p95_ms: 18.5, kv_cache_pct_peak: 40, hbm_pct_peak: 55 }},
+        {{ service_id: "s1", instance_id: "i-warn", node_id: "n1", role: "decode", output_tok_s_avg: 90, ttft_p95_ms: 120, tpot_p95_ms: 42.0, kv_cache_pct_peak: 75, hbm_pct_peak: 82 }},
+        {{ service_id: "s1", instance_id: "i-danger", node_id: "n2", role: "decode", output_tok_s_avg: 50, ttft_p95_ms: 210, tpot_p95_ms: 75.2, kv_cache_pct_peak: 92, hbm_pct_peak: 95 }},
+      ],
+    }},
+  }},
+  console,
+}};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({str(WEB_UI / "app-offline-metrics.js")!r}, "utf8"), ctx);
+ctx.renderInstanceMetricsTable();
+const htmlOut = tbody.innerHTML;
+console.log(JSON.stringify({{
+  hasOk: htmlOut.includes('off-latency--ok"><i class="off-status-dot"></i>18.5'),
+  hasWarn: htmlOut.includes('off-latency--warn"><i class="off-status-dot"></i>42.0'),
+  hasDanger: htmlOut.includes('off-latency--danger"><i class="off-status-dot"></i>75.2'),
+  colspan8: htmlOut.includes('colspan="8"'),
+  noColspan7: !htmlOut.includes('colspan="7"'),
+}}));
+"""
+    out = subprocess.check_output(["node", "-e", script], text=True).strip()
+    data = json.loads(out)
+    assert data["hasOk"] and data["hasWarn"] and data["hasDanger"], data
+    assert data["colspan8"] and data["noColspan7"], data
+
+    # Verify offline-instance-tbody colgroup sums cleanly to 100% with no px+100% overflow
+    cg = re.search(
+        r'<colgroup>(.*?)</colgroup>\s*<thead>(?:(?!</thead>).)*?</thead>\s*<tbody id="offline-instance-tbody">',
+        html,
+        re.S,
+    )
+    assert cg is not None
+    cols = re.findall(r'width:\s*([0-9.]+)(%|px)', cg.group(1))
+    assert all(u == "%" for _, u in cols), f"Expected all % widths, got {cols}"
+    assert abs(sum(float(v) for v, _ in cols) - 100.0) < 0.01, f"Widths do not sum to 100%: {cols}"
+
+
+def test_offline_batch_switch_syncs_snapshot_and_clears_series_cache() -> None:
+    """Verify switching/deleting batches updates state.offline.activeSnapshotId and clears stale seriesCache."""
+    script = f"""
+const fs = require("fs");
+const vm = require("vm");
+let batchesResp = {{ items: [{{ batch_id: "b1", is_active: true }}, {{ batch_id: "b2", is_active: false }}] }};
+const ctx = {{
+  state: {{ connected: true, health: {{ active_mirror_batch: {{ batch_id: "b1" }} }}, offline: {{ activeSnapshotId: "b1", snapshots: [], cache: {{ k: 1 }} }} }},
+  document: {{ querySelectorAll: () => [], querySelector: () => null, getElementById: () => null }},
+  window: {{ location: {{ hash: "", pathname: "/", search: "" }}, history: {{ replaceState: () => {{}} }}, setTimeout, clearTimeout, setInterval, clearInterval }},
+  $: () => null,
+  esc: (s) => String(s == null ? "" : s),
+  formatDateTime: (s) => String(s || ""),
+  showToast: () => {{}},
+  friendlyError: (e) => String(e),
+  renderOfflineBatchesList: () => {{}},
+  renderInstanceMetricsTable: () => {{}},
+  refreshOfflineReadonlyContext: async () => {{}},
+  fetchJson: async (url) => {{
+    if (url.includes("/activate")) {{
+      batchesResp = {{ items: [{{ batch_id: "b1", is_active: false }}, {{ batch_id: "b2", is_active: true }}] }};
+      ctx.state.health.active_mirror_batch = {{ batch_id: "b2" }};
+      return {{ ok: true }};
+    }}
+    if (url.startsWith("/v1/mirrors/batches")) return batchesResp;
+    return {{ items: [], total: 0 }};
+  }},
+  __setBatchesResp: (v) => {{ batchesResp = v; }},
+  URLSearchParams,
+  console,
+}};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({str(WEB_UI / "app-offline-readonly.js")!r}, "utf8"), ctx);
+vm.runInContext(fs.readFileSync({str(WEB_UI / "app-offline.js")!r}, "utf8"), ctx);
+vm.runInContext(`(async () => {{
+  offlineState.metrics.batchId = "b1";
+  offlineState.metrics.seriesCache = {{ "s1|i1|n1|decode": {{ points: [{{ output_tok_s: 1 }}] }} }};
+  offlineState.metrics.expanded = {{ "s1|i1|n1|decode": true }};
+  await activateMirrorBatchById("b2");
+  await loadOfflineSnapshots();
+  const afterSwitch = {{
+    activeSnap: state.offline.activeSnapshotId,
+    metricsBatch: offlineState.metrics.batchId,
+    seriesKeys: Object.keys(offlineState.metrics.seriesCache).length,
+    expandedKeys: Object.keys(offlineState.metrics.expanded).length,
+  }};
+  __setBatchesResp({{ items: [] }});
+  state.health.active_mirror_batch = null;
+  await loadOfflineHistory();
+  const afterEmpty = {{
+    metricsBatch: offlineState.metrics.batchId,
+    itemsLen: offlineState.metrics.items.length,
+  }};
+  console.log(JSON.stringify({{ afterSwitch, afterEmpty }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});`, ctx);
+"""
+    out = subprocess.check_output(["node", "-e", script], text=True).strip()
+    data = json.loads(out)
+    assert data["afterSwitch"] == {
+        "activeSnap": "b2",
+        "metricsBatch": "b2",
+        "seriesKeys": 0,
+        "expandedKeys": 0,
+    }, data
+    assert data["afterEmpty"] == {"metricsBatch": "", "itemsLen": 0}, data
+

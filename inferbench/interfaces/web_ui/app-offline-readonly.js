@@ -35,8 +35,10 @@ function _offFmtIso(iso) {
 function _offFmtBytes(bytes) {
   const n = _offNum(bytes);
   if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return Math.round(n) + " B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
-  return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
 }
 function _offFmtNum(val, suffix, digits) {
   const n = _offNum(val);
@@ -291,10 +293,8 @@ async function loadOfflineSnapshots() {
     const resp = await fetchJson("/v1/mirrors/batches?limit=200");
     const items = Array.isArray(resp.items) ? resp.items : [];
     state.offline.snapshots = items.map(_mirrorBatchToSnapshot);
-    if (!state.offline.activeSnapshotId || !state.offline.snapshots.some((s) => s.snapshot_id === state.offline.activeSnapshotId)) {
-      const active = items.find((b) => b.is_active) || items[0];
-      state.offline.activeSnapshotId = active ? String(active.batch_id) : "";
-    }
+    const active = items.find((b) => b.is_active) || items[0];
+    state.offline.activeSnapshotId = active ? String(active.batch_id) : "";
     return state.offline.snapshots;
   } catch (_) {
     return [];
@@ -386,12 +386,13 @@ function _offRenderDiffRowsTable(rows) {
     const cells = allKeys.map((k) => {
       const v = r ? r[k] : undefined;
       const text = v === undefined || v === null ? "—" : (typeof v === "object" ? JSON.stringify(v) : String(v));
-      return '<td>' + _offEsc(text.length > 80 ? text.slice(0, 80) + "…" : text) + '</td>';
+      const shown = text.length > 120 ? text.slice(0, 120) + "…" : text;
+      return '<td><span class="off-cell-clamp" title="' + _offEsc(text) + '">' + _offEsc(shown) + '</span></td>';
     }).join("");
     return '<tr>' + cells + '</tr>';
   }).join("");
   const more = rows.length > 30 ? '<div class="off-panel-note">仅展示前 30 / 共 ' + rows.length + ' 条变更</div>' : "";
-  return '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' + more;
+  return '<div class="ledger-table-wrap"><table class="ledger-table off-data-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' + more;
 }
 function _offFormatDelta(delta) {
   if (delta === undefined || delta === null || delta === "") return '<span class="off-delta-pill is-neutral">—</span>';
@@ -462,7 +463,7 @@ function _renderMirrorDiffHtml(data) {
     parts.push(
       '<div class="off-panel-card">' +
         '<div class="off-panel-card-head"><h4>核心规模差异明细表</h4><span class="off-panel-meta">' + summaryKeys.length + ' 项指标</span></div>' +
-        '<div class="ledger-table-wrap"><table class="ledger-table off-numeric-table"><thead><tr><th>指标维度</th><th>基准 (A)</th><th>对比 (B)</th><th>变化量</th><th>变化率</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table off-data-table off-numeric-table"><colgroup><col style="width:28%" /><col style="width:18%" /><col style="width:18%" /><col style="width:18%" /><col style="width:18%" /></colgroup><thead><tr><th><span class="off-th-tip" title="参与跨快照对比的集群或实验规模维度">维度</span></th><th><span class="off-th-tip" title="基准批次 (A) 的观测数值">基准 A</span></th><th><span class="off-th-tip" title="对比批次 (B) 的观测数值">对比 B</span></th><th><span class="off-th-tip" title="绝对变化量（对比 B 减去基准 A）">变化</span></th><th><span class="off-th-tip" title="相对基准 A 的百分比变化幅度">增幅</span></th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
       '</div>'
     );
   }
@@ -554,8 +555,10 @@ async function deleteMirrorBatchById(batchId) {
   try {
     await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
     showToast("已删除镜像批次：" + batchId, "ok");
+    if (state.offline) { state.offline.cache = {}; }
     if (typeof refreshAll === "function") await refreshAll();
     await loadOfflineHistory();
+    if (typeof refreshOfflineReadonlyContext === "function") await refreshOfflineReadonlyContext();
   } catch (err) {
     showToast("删除批次失败：" + friendlyError(err), "error");
   }

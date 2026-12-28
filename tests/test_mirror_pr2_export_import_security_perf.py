@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import tarfile
 import time
 import tracemalloc
@@ -627,3 +628,60 @@ def test_p01_empirical_benchmarks(tmp_path: Path) -> None:
         f"peak_mem={peak_bytes/(1024*1024):.2f}MiB, gz_lvl3={len(c3)}B({d3*1000:.1f}ms) vs "
         f"gz_lvl9={len(c9)}B({d9*1000:.1f}ms), stage={stage_ms:.1f}ms"
     )
+
+
+def test_p02_preview_size_accuracy_and_continuous_progress(tmp_path: Path) -> None:
+    """Verify dry_run size estimation tracks actual tar.gz size and progress_cb streams smoothly past 35%."""
+    _, _, _, exporter, _ = _seed_online_env(tmp_path, telemetry_rows=600)
+
+    # Add a preflight archive (precompressed) so preflight_files counting & size estimation are exercised
+    pf_dir = exporter._artifact_root / "_preflight"
+    pf_dir.mkdir(parents=True, exist_ok=True)
+    pf_blob = os.urandom(64 * 1024)
+    (pf_dir / "node-a_raw.tar.gz").write_bytes(pf_blob)
+
+    scope = MirrorExportScope(
+        include_cluster_state=True,
+        include_metrics=True,
+        include_experiments=True,
+        include_preflight=True,
+        metrics_window="48h",
+        experiment_ids=("exp-001",),
+        bundle_label="cluster-accuracy",
+    )
+
+    preview = exporter.preview_export(scope)
+    assert preview.counts["telemetry_raw_rows"] == 600
+    assert preview.counts["instance_metric_rows"] > 0
+    assert preview.counts["preflight_files"] == 1
+
+    ticks: list[tuple[int, str]] = []
+    tar_path, manifest = exporter.export_to_tar(
+        scope,
+        output_dir=tmp_path / "acc_out",
+        progress_cb=lambda pct, label: ticks.append((pct, label)),
+    )
+    assert manifest["counts"]["experiments"] == 1
+    assert manifest["counts"]["runs"] == 1
+    assert manifest["counts"]["preflight_files"] == 1
+    assert "metrics" in manifest["domains"] and "preflight" in manifest["domains"]
+
+    actual_bytes = tar_path.stat().st_size
+    ratio = preview.estimated_bytes / max(1, actual_bytes)
+    assert 0.5 <= ratio <= 2.0, (
+        f"Preview estimate {preview.estimated_bytes}B diverged from actual {actual_bytes}B (ratio={ratio:.2f})"
+    )
+
+    # Verify header.json preflight_files count is accurate (not hardcoded 0)
+    with tarfile.open(tar_path, "r:gz") as tf:
+        header_member = tf.getmember("header.json")
+        header_doc = json.loads(tf.extractfile(header_member).read().decode("utf-8"))
+        assert header_doc["counts"]["preflight_files"] == 1
+
+    # Verify monotonic continuous progress without stalling at 35%
+    pcts = [p for p, _ in ticks]
+    assert pcts and pcts[0] < 10 and pcts[-1] == 100
+    assert pcts == sorted(pcts), f"Non-monotonic progress ticks: {pcts}"
+    mid_ticks = sorted({p for p in pcts if 35 < p < 95})
+    assert len(mid_ticks) >= 3, f"Expected smooth intermediate ticks between 35% and 95%, got {pcts}"
+

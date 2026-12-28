@@ -88,26 +88,11 @@ function _buildLatencyCell(val) {
   const tone = n >= 800 ? "danger" : (n >= 200 ? "warn" : "ok");
   return '<span class="off-latency-val off-latency--' + tone + '"><i class="off-status-dot"></i>' + n.toFixed(1) + '</span>';
 }
-function _buildQueueRatioCell(runVal, waitVal) {
-  const r = _metricsNum(runVal);
-  const w = _metricsNum(waitVal);
-  const rValid = Number.isFinite(r);
-  const wValid = Number.isFinite(w);
-  const rText = rValid ? r.toFixed(0) : "—";
-  const wText = wValid ? w.toFixed(0) : "—";
-  const rSafe = rValid ? Math.max(0, r) : 0;
-  const wSafe = wValid ? Math.max(0, w) : 0;
-  const total = rSafe + wSafe;
-  const rPct = total > 0 ? (rSafe / total) * 100 : 0;
-  const wPct = total > 0 ? (wSafe / total) * 100 : 0;
-  const waitCls = wValid && w > 0 ? " is-waiting" : "";
-  return '<div class="off-micro-meter">' +
-    '<span class="off-pair-val"><b>' + rText + '</b><span class="off-pair-sep">/</span><span class="off-pair-wait' + waitCls + '">' + wText + '</span></span>' +
-    '<span class="off-micro-track off-micro-track--split">' +
-      '<i class="off-micro-fill is-accent" style="width:' + rPct.toFixed(1) + '%"></i>' +
-      '<i class="off-micro-fill is-danger" style="width:' + wPct.toFixed(1) + '%"></i>' +
-    '</span>' +
-  '</div>';
+function _buildTpotCell(val) {
+  const n = _metricsNum(val);
+  if (!Number.isFinite(n)) return '<span>—</span>';
+  const tone = n >= 60 ? "danger" : (n >= 30 ? "warn" : "ok");
+  return '<span class="off-latency-val off-latency--' + tone + '"><i class="off-status-dot"></i>' + n.toFixed(1) + '</span>';
 }
 function renderInstanceMetricsTable() {
   const m = offlineState.metrics;
@@ -117,7 +102,7 @@ function renderInstanceMetricsTable() {
   const nextBtn = $("btn-offline-metrics-next");
   if (!tbody) return;
   if (!m.batchId || !m.items.length) {
-    tbody.innerHTML = '<tr><td colspan="7"><div class="offline-empty-state"><span>当前批次暂无分实例指标记录。</span></div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8"><div class="offline-empty-state"><span>当前批次暂无分实例指标记录。</span></div></td></tr>';
     if (pagerInfo) pagerInfo.textContent = "0 条记录";
     if (prevBtn) prevBtn.disabled = true;
     if (nextBtn) nextBtn.disabled = true;
@@ -143,20 +128,25 @@ function renderInstanceMetricsTable() {
           ? '<div class="offline-series-error">曲线加载失败：' + esc(series.error) + '</div>'
           : '<div class="offline-series-grid">' +
               _buildSparklineCard(series.points, "output_tok_s", "输出吞吐", " tok/s", "var(--accent)") +
-              _buildSparklineCard(series.points, "ttft_p99_ms", "TTFT P99", " ms", "var(--warn-solid)") +
-              _buildSparklineCard(series.points, "kv_cache_pct", "KV Cache", "%", "var(--success-solid)") +
+              _buildSparklineCard(series.points, "ttft_p95_ms", "TTFT P95", " ms", "var(--warn-solid)") +
+              _buildSparklineCard(series.points, "engine_kv_cache_usage_pct", "KV Cache", "%", "var(--success-solid)") +
             '</div>');
-      detailRow = '<tr class="offline-series-row"><td colspan="7">' + content + '</td></tr>';
+      detailRow = '<tr class="offline-series-row"><td colspan="8">' + content + '</td></tr>';
     }
+    const instText = String(row.instance_id || "—");
+    const svcText = String(row.service_id || "—");
+    const nodeText = String(row.node_id || "—");
+    const roleText = String(row.role || "unified");
     return '<tr class="' + (isExp ? "is-expanded" : "") + '">' +
       '<td><button class="btn btn--ghost btn--small off-expand-btn" type="button" aria-expanded="' + (isExp ? "true" : "false") + '" data-expand-instance="' + esc(key) + '" data-inst-id="' + esc(row.instance_id || "") + '" data-svc-id="' + esc(row.service_id || "") + '" data-node-id="' + esc(row.node_id || "") + '" data-role="' + esc(row.role || "") + '">' +
         (isExp ? "收起" : "曲线") + '</button></td>' +
-      '<td><div class="off-cell-stack"><strong>' + esc(row.instance_id || "—") + '</strong><span>' + esc(row.service_id || "—") + '</span></div></td>' +
-      '<td><div class="off-chip-inline"><span class="off-code-chip">' + esc(row.node_id || "—") + '</span><span class="off-status-pill off-status-pill--neutral">' + esc(row.role || "unified") + '</span></div></td>' +
+      '<td><div class="off-cell-stack"><strong class="off-cell-clamp" title="' + esc(instText) + '">' + esc(instText) + '</strong><span class="off-cell-clamp" title="' + esc(svcText) + '">' + esc(svcText) + '</span></div></td>' +
+      '<td><div class="off-chip-inline"><span class="off-code-chip" title="' + esc(nodeText) + '">' + esc(nodeText) + '</span><span class="off-status-pill off-status-pill--neutral">' + esc(roleText) + '</span></div></td>' +
       '<td>' + _buildThroughputCell(row.output_tok_s_avg, maxTokS) + '</td>' +
-      '<td>' + _buildLatencyCell(row.ttft_p99_ms_p95) + '</td>' +
-      '<td>' + kvBarFn(row.kv_cache_pct_max) + '</td>' +
-      '<td>' + _buildQueueRatioCell(row.running_reqs_max, row.waiting_reqs_max) + '</td>' +
+      '<td>' + _buildLatencyCell(row.ttft_p95_ms) + '</td>' +
+      '<td>' + _buildTpotCell(row.tpot_p95_ms) + '</td>' +
+      '<td>' + kvBarFn(row.kv_cache_pct_peak) + '</td>' +
+      '<td>' + kvBarFn(row.hbm_pct_peak) + '</td>' +
     '</tr>' + detailRow;
   }).join("");
   const totalPages = Math.max(1, Math.ceil(m.total / m.pageSize));

@@ -2863,12 +2863,13 @@ class ControlPlaneService:
             "status": "completed",
             "progress_pct": 100,
             "stage": "completed",
+            "stage_label": "镜像打包完成",
             "schema_version": str(manifest.get("schema_version") or "inferbench.mirror.v2"),
             "filename": archive_path.name,
             "archive_path": str(archive_path),
             "size_bytes": int(archive_path.stat().st_size) if archive_path.is_file() else 0,
             "file_count": len(manifest.get("files") or ()),
-            "domains": list(manifest.get("domains") or ()),
+            "domains": list(manifest.get("domains") or scope.effective_domains()),
             "counts": counts,
             "experiment_count": int(counts.get("experiments") or 0),
             "run_count": int(counts.get("runs") or 0),
@@ -2913,11 +2914,30 @@ class ControlPlaneService:
             self._prune_cache_locked(self._exports, self._max_cached_exports)
             self._persist_export(export_id, rec)
 
+        last_persist_pct = -1
+        last_persist_stage = ""
+        last_persist_ts = 0.0
+
         def _on_progress(pct: int, stage: str) -> None:
+            nonlocal last_persist_pct, last_persist_stage, last_persist_ts
+            now = time.monotonic()
+            clamped_pct = max(0, min(100, int(pct)))
+            stage_str = str(stage)
             with self._lock:
-                rec["progress_pct"] = int(pct)
-                rec["stage"] = str(stage)
-                self._persist_export(export_id, rec)
+                rec["progress_pct"] = clamped_pct
+                rec["stage"] = stage_str
+                rec["stage_label"] = stage_str
+                should_persist = (
+                    clamped_pct in (0, 100)
+                    or clamped_pct - last_persist_pct >= 2
+                    or stage_str != last_persist_stage
+                    or (now - last_persist_ts) >= 0.5
+                )
+                if should_persist:
+                    last_persist_pct = clamped_pct
+                    last_persist_stage = stage_str
+                    last_persist_ts = now
+                    self._persist_export(export_id, rec)
 
         def _worker() -> None:
             try:
@@ -3096,7 +3116,7 @@ class ControlPlaneService:
                         "bundle_label": str(batch.get("bundle_label") or batch.get("filename") or bid),
                         "filename": str(batch.get("filename") or ""),
                         "source_generated_at": str(batch.get("source_generated_at") or ""),
-                        "size_bytes": int((batch.get("summary") or {}).get("total_uncompressed_bytes") or 0),
+                        "size_bytes": int(batch.get("size_bytes") or (batch.get("summary") or {}).get("total_uncompressed_bytes") or 0),
                         "sha256": str(batch.get("archive_sha256") or ""),
                         "download_url": "",
                         "domains": list(batch.get("domains") or ()),

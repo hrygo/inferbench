@@ -69,9 +69,9 @@ async function loadOfflineNodesView() {
         const hbm = n.runtime_summary && n.runtime_summary.hbm_peak_pct;
         const util = n.runtime_summary && n.runtime_summary.card_util_avg_pct;
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-node-row="' + _offEsc(n.node_id) + '">' +
-          '<td><span class="off-code-chip">' + _offEsc(n.node_id) + '</span></td>' +
-          '<td><span class="off-mono-text">' + _offEsc(n.host_ip || "—") + '</span></td>' +
-          '<td>' + _offEsc(n.vendor || "—") + ' · <b>' + _offEsc(n.card_count || 0) + '</b> 卡</td>' +
+          '<td><span class="off-code-chip" title="' + _offEsc(n.node_id) + '">' + _offEsc(n.node_id) + '</span></td>' +
+          '<td><span class="off-mono-text off-cell-nowrap" title="' + _offEsc(n.host_ip || "—") + '">' + _offEsc(n.host_ip || "—") + '</span></td>' +
+          '<td><span class="off-cell-wrap">' + _offEsc(n.vendor || "—") + ' · <b>' + _offEsc(n.card_count || 0) + '</b> 卡</span></td>' +
           '<td>' + _offPercentBar(hbm) + '</td>' +
           '<td>' + _offPercentBar(util) + '</td>' +
           '<td>' + _offStatusPill(n.status || "unknown") + '</td></tr>';
