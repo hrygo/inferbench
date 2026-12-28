@@ -154,14 +154,7 @@ function studyParseYamlSubset(text) {
   return parseBlock(0, lines[0].search(/\S/)).value;
 }
 
-function studyCollectArms(study) {
-  const arms = [];
-  ((study && Array.isArray(study.tracks)) ? study.tracks : []).forEach((tr) => {
-    const tName = tr.name || tr.track_id || "default";
-    (tr.waves || []).forEach((w) => (w.arms || []).forEach((a) => arms.push(Object.assign({}, a, { _track: tName, _waveNo: w.wave_no || 1 }))));
-  });
-  return arms;
-}
+function studyCollectArms(study) { return collectStudyArms(study); }
 
 function studyUpdateNavBadge() {
   const badge = $("nav-studies-badge");
@@ -516,7 +509,7 @@ async function loadStudy(studyId) {
   renderStudyList();
   try {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
-    const study = (data && data.study) ? data.study : data;
+    const study = normalizeStudyBundle(data);
     studyUi.currentStudy = study;
     if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
       await loadStudyScorecard(studyId, true);
@@ -551,7 +544,7 @@ async function studyRunAction(action, payload) {
     let version = Number((studyUi.currentStudy && studyUi.currentStudy.resource_version) || 1);
     if (action !== "validate") {
       const latest = await fetchJson("/v1/studies/" + sid);
-      if (latest && latest.study) { studyUi.currentStudy = latest.study; version = Number(latest.study.resource_version || version); }
+      if (latest && (latest.study || latest.study_id)) { studyUi.currentStudy = normalizeStudyBundle(latest); version = Number(studyUi.currentStudy.resource_version || version); }
     }
     const headers = { "Content-Type": "application/json", "X-Actor": "human", "If-Match": String(version) };
     let url = "", bodyObj = {};
