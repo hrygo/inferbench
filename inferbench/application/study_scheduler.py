@@ -74,6 +74,7 @@ class StudyScheduler:
         self._spawn_worker = spawn_worker or self._default_spawn_worker
         self._study_locks_guard = threading.Lock()
         self._study_locks: dict[str, threading.RLock] = {}
+        self._dispatching_arms: set[tuple[str, str]] = set()
 
     @staticmethod
     def _default_spawn_worker(fn: Callable[[], None], name: str) -> None:
@@ -224,6 +225,30 @@ class StudyScheduler:
 
     def retry_and_advance(self, study_id: str, arm_ref: str, *, expected_version: int, actor_name: str = "human") -> dict[str, Any]:
         result = self.orchestrator.retry_arm(study_id, arm_ref, expected_version=expected_version, actor_name=actor_name)
+        if hasattr(self.repo, "complete_arm_run"):
+            arm_dict = result.get("arm") if isinstance(result, Mapping) else None
+            target_arm_id = str((arm_dict or {}).get("arm_id") or "")
+            if target_arm_id:
+                with self._lock_for(study_id):
+                    bundle = self.repo.get_study(study_id)
+                    stale = [
+                        r.run_id for r in bundle.arm_runs_for(target_arm_id)
+                        if r.is_active and r.status == "RUNNING"
+                    ]
+                    for rid in stale:
+                        try:
+                            self._cas_retry(
+                                lambda _rid=rid, _aid=target_arm_id: self.repo.complete_arm_run(
+                                    study_id,
+                                    _aid,
+                                    _rid,
+                                    expected_study_version=self.repo.get_study(study_id).study.resource_version,
+                                    run_status="FAILED",
+                                    run_summary_meta={"reason": "superseded_by_retry"},
+                                )
+                            )
+                        except ValueError:
+                            continue
         self.advance_study(study_id, trigger="retry")
         return result
 
@@ -256,6 +281,8 @@ class StudyScheduler:
             for r in bundle.arm_runs_for(arm.arm_id)
             if r.run_kind in ("primary", "retry") and r.is_active
         }
+        if active_reps:
+            return None
         for idx in range(1, target_reps + 1):
             if idx not in done_reps and idx not in active_reps:
                 return idx
@@ -284,9 +311,14 @@ class StudyScheduler:
 
             # Check if any EXECUTING arm needs its next replicate dispatched.
             for arm in bundle.arms:
-                if arm.status == ArmStatus.EXECUTING and str(arm.service_id or "").strip():
+                if (
+                    arm.status == ArmStatus.EXECUTING
+                    and str(arm.service_id or "").strip()
+                    and (study_id, arm.arm_id) not in self._dispatching_arms
+                ):
                     next_rep = self._next_pending_replicate(bundle, arm)
                     if next_rep is not None:
+                        self._dispatching_arms.add((study_id, arm.arm_id))
                         claims.append((arm.arm_id, next_rep, False))
 
             track, wave, wave_arms = self._active_wave_and_arms(bundle)
@@ -361,6 +393,8 @@ class StudyScheduler:
                         continue
                     if arm_keys and any(self.is_node_busy(nid) for nid, _ in arm_keys):
                         continue
+                    if (study_id, arm.arm_id) in self._dispatching_arms:
+                        continue
                     # Atomic claim inside lock -> release lock before network I/O.
                     def _claim(target_arm_id: str = arm.arm_id) -> None:
                         cur = self.repo.get_study(study_id)
@@ -382,7 +416,9 @@ class StudyScheduler:
 
                     self._cas_retry(_claim)
                     in_flight_keys.append(arm_keys)
-                    claims.append((arm.arm_id, 1, True))
+                    self._dispatching_arms.add((study_id, arm.arm_id))
+                    next_rep = self._next_pending_replicate(bundle, arm) or 1
+                    claims.append((arm.arm_id, next_rep, True))
                     if strict_serial:
                         break
 
@@ -413,11 +449,11 @@ class StudyScheduler:
         return {"study_id": study_id, "trigger": trigger, "claimed": [c[0] for c in claims]}
 
     def _dispatch_claimed_arm(self, study_id: str, arm_id: str, replicate_idx: int, *, needs_preflight: bool) -> None:
-        bundle = self.repo.get_study(study_id)
-        arm = bundle.find_arm(arm_id)
-        if arm is None:
-            return
         try:
+            bundle = self.repo.get_study(study_id)
+            arm = bundle.find_arm(arm_id)
+            if arm is None:
+                return
             if needs_preflight:
                 target = self.target_resolver(bundle, arm) if self.target_resolver else None
                 node_ids = [target[0]] if target and target[0] else []
@@ -478,6 +514,9 @@ class StudyScheduler:
                     )
             self._cas_retry(_mark_err)
             self._emit("study.arm.failed", {"study_id": study_id, "arm_id": arm_id, "error": err_msg})
+        finally:
+            with self._lock_for(study_id):
+                self._dispatching_arms.discard((study_id, arm_id))
 
     def _finalize_study(self, study_id: str) -> None:
         with self._lock_for(study_id):

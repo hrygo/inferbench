@@ -27,9 +27,25 @@
       return '<p class="study-muted">尚无可用于绘制帕累托前沿的遥测指标（需至少完成一个方案臂）。</p>';
     }
     const view = views[0], axes = view.axes || [], points = view.points || [];
-    const mx = axes[0] ? axes[0].metric : "", my = axes[1] ? axes[1].metric : mx;
-    const valsX = points.map((p) => Number((p.metrics || {})[mx])).filter(Number.isFinite);
-    const valsY = points.map((p) => Number((p.metrics || {})[my])).filter(Number.isFinite);
+    const rowsById = {};
+    ((card && Array.isArray(card.rows)) ? card.rows : []).forEach((r) => { rowsById[r.arm_id] = r; });
+    const metricVal = (p, key) => {
+      const pm = p.metrics || {};
+      const rm = (rowsById[p.arm_id] && rowsById[p.arm_id].metrics) || {};
+      const v = pm[key] != null ? pm[key] : rm[key];
+      return v == null ? NaN : Number(v);
+    };
+    let mx = axes[0] ? axes[0].metric : "", my = axes[1] ? axes[1].metric : mx;
+    let valsX = points.map((p) => metricVal(p, mx)).filter(Number.isFinite);
+    if (!valsX.length && mx === "goodput_tok_s_per_gpu") {
+      const fbX = points.map((p) => metricVal(p, "agg_output_tps")).filter(Number.isFinite);
+      if (fbX.length) { mx = "agg_output_tps"; valsX = fbX; }
+    }
+    let valsY = points.map((p) => metricVal(p, my)).filter(Number.isFinite);
+    if (!valsY.length && my === "s2b_tpot_p95_ms") {
+      const fbY = points.map((p) => metricVal(p, "tpot_p95_ms")).filter(Number.isFinite);
+      if (fbY.length) { my = "tpot_p95_ms"; valsY = fbY; }
+    }
     if (!valsX.length || !valsY.length) return '<p class="study-muted">暂无有效帕累托坐标点。</p>';
     const W = 580, H = 264, pad = { l: 68, r: 108, t: 32, b: 46 };
     const minX = Math.min(...valsX), maxX = Math.max(...valsX), minY = Math.min(...valsY), maxY = Math.max(...valsY);
@@ -42,14 +58,14 @@
     }).join("");
     const frontierPts = points
       .filter((p) => p.on_front || p.pareto_front)
-      .map((p) => [sx(Number((p.metrics || {})[mx])), sy(Number((p.metrics || {})[my]))])
+      .map((p) => [sx(metricVal(p, mx)), sy(metricVal(p, my))])
       .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y))
       .sort((a, b) => a[0] - b[0]);
     const frontierLine = frontierPts.length >= 2
       ? '<polyline fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-dasharray="5 3" points="' + frontierPts.map(([x, y]) => x.toFixed(1) + "," + y.toFixed(1)).join(" ") + '" />'
       : "";
     const dots = points.map((p) => {
-      const m = p.metrics || {}, x = Number(m[mx]), y = Number(m[my]);
+      const x = metricVal(p, mx), y = metricVal(p, my);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return "";
       const cx = sx(x), cy = sy(y);
       const isCtrl = p.role === "control" || p.arm_id === (card && card.baseline_arm_id);

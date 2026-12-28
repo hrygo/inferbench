@@ -278,7 +278,13 @@ class StudyService:
             except TypeError:
                 res = self.validator.validate(StudyBundle(study, tracks, waves, arms)).to_dict()
             if not res["valid"]:
-                raise ValueError(f"study validation failed: {res['errors']}")
+                formatted = "；".join(
+                    f"[{e.get('code', 'VALIDATION')}] {e.get('message', e)}"
+                    if isinstance(e, Mapping)
+                    else str(e)
+                    for e in res["errors"]
+                )
+                raise ValueError(f"方案校验未通过：{formatted}")
         self.repo.create_study(study, tracks, waves, arms)
         if any(a.backfill_run_id for a in arms):
             self._apply_backfill(study.study_id, data)

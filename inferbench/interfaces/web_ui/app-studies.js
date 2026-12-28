@@ -428,7 +428,7 @@ async function loadAggregateRuns() {
   if (!host) return;
   try {
     const res = await fetchJson("/v1/experiments?limit=100");
-    const exps = Array.isArray(res && res.experiments) ? res.experiments : (Array.isArray(res && res.items) ? res.items : []);
+    const exps = Array.isArray(res) ? res : (Array.isArray(res && res.experiments) ? res.experiments : (Array.isArray(res && res.items) ? res.items : []));
     const runs = [];
     for (const e of exps) {
       if (String(e.status || "").toUpperCase() !== "COMPLETED") continue;
@@ -462,7 +462,7 @@ async function openCreateStudyDialog(prefill) {
     if (opts.service_id) $("sc-service").value = opts.service_id;
   }
   if (!studyUi.atomCatalog) {
-    try { studyUi.atomCatalog = await fetchJson("/v1/atoms"); } catch (_) {}
+    try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); } catch (_) {}
   }
   const w = _studyWizard();
   if (w && studyUi.atomCatalog && typeof w.renderAtomAndRecipeCatalog === "function") {

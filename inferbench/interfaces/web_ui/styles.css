@@ -4308,7 +4308,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .study-table-wrap { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
 .study-table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); }
-.study-table th, .study-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border-subtle); font-variant-numeric: tabular-nums; }
+.study-table th, .study-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border-subtle); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .study-table th { background: var(--surface-subtle); color: var(--ink-secondary); font-weight: var(--weight-semibold); }
 .study-table tr:last-child td { border-bottom: 0; }
 .study-table tr.is-winner td { background: var(--success-soft); }
@@ -4381,7 +4381,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .study-l1-banner[data-tone="warn"] { border-color: var(--warn-border); background: var(--warn-soft); }
 .study-l1-kpis { display: flex; flex-wrap: wrap; gap: 14px; font-size: var(--text-xs); }
 .study-l1-kpi strong { font-size: var(--text-sm); font-variant-numeric: tabular-nums; margin-left: 4px; }
-.study-arm-detail-row td { background: var(--surface-subtle); padding: 10px 14px; }
+.study-arm-detail-row td { background: var(--surface-subtle); padding: 10px 14px; white-space: normal; }
 .study-paused-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: var(--radius-md); border: 1px solid var(--danger-border); background: var(--danger-soft); margin-bottom: 12px; font-size: var(--text-xs); }
 .study-arm-row-hl, [data-arm-id].is-hovered { outline: 2px solid var(--accent); outline-offset: 1px; background: var(--accent-soft); }
 .study-inline-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--ink-secondary); cursor: pointer; }
@@ -4395,7 +4395,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .study-ci-pill { display: inline-block; padding: 1px 6px; border-radius: var(--radius-pill); font-size: var(--text-2xs); background: var(--surface-subtle); border: 1px solid var(--border-default); color: var(--ink-secondary); }
 .study-action-dialog { width: min(520px, calc(100vw - 32px)); }
 .study-create-mode-bar {
-  display: inline-grid; grid-template-columns: repeat(2, 1fr); gap: 4px;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
   margin: 0 var(--space-5) var(--space-2); padding: 3px;
   border-radius: var(--radius-md); background: var(--surface-subtle);
 }

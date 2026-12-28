@@ -2302,9 +2302,16 @@ class ControlPlaneService:
             eff_origin = None
         out: list[dict[str, Any]] = []
         linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
-        for exp in self.repo.list_experiments(origin=eff_origin):
-            if exp.experiment_id in linked and not include_study_arms:
-                continue
+        exps = [
+            exp for exp in self.repo.list_experiments(origin=eff_origin)
+            if exp.experiment_id not in linked or include_study_arms
+        ]
+        latest_run_by_exp: dict[str, Any] = {}
+        if exps:
+            exp_ids = tuple(exp.experiment_id for exp in exps)
+            for run in self.repo.list_runs(experiment_ids=exp_ids):
+                latest_run_by_exp[run.experiment_id] = run
+        for exp in exps:
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
             item["target_nodes"] = (
@@ -2312,6 +2319,13 @@ class ControlPlaneService:
                 if plan
                 else []
             )
+            latest_run = latest_run_by_exp.get(exp.experiment_id)
+            if latest_run is not None:
+                summary = latest_run.summary if isinstance(latest_run.summary, dict) else {}
+                plan_model = plan.stages[0].model if (plan and plan.stages) else ""
+                item["latest_run_id"] = latest_run.run_id
+                item["model"] = str(summary.get("model") or plan_model or "")
+                item["overall_verdict"] = str(summary.get("overall_verdict") or "")
             out.append(item)
         return out
 

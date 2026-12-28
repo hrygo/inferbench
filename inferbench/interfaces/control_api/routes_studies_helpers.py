@@ -107,12 +107,20 @@ def _fail(exc: Exception) -> Any:
         if code in ("UNSAFE_SPAWN_RULE", "COMPARABILITY_GUARD_BLOCKED", "VALIDATION")
         else ErrorLayer.CONTROL_PLANE
     )
+    if code in ("VALIDATION", "UNSAFE_SPAWN_RULE"):
+        hint = "请检查对照方案配置、服务绑定与参数差异后重试"
+    elif code == "PREFLIGHT_PARAM_DRIFT":
+        hint = "请核对目标服务参数或记录 COMPARABILITY_ENV_MISMATCH 豁免后重试"
+    elif code == "IMPORTED_STUDY_READONLY":
+        hint = "导入的离线镜像实验仅支持只读分析"
+    else:
+        hint = "refresh resource_version and inspect current Study state"
     envelope = ErrorEnvelope(
         layer,
         code,
         message,
         status in (409, 503),
-        hint="refresh resource_version and inspect current Study state",
+        hint=hint,
         trace_id="study-" + uuid.uuid4().hex[:12],
     )
     detail = envelope.to_dict()

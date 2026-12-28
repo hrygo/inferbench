@@ -502,3 +502,85 @@ def test_study_and_service_sync_multiuser_permissions(tmp_path):
         json={"reason": "admin cleanup"},
     )
     assert r_admin_abort.status_code == 200
+
+
+def test_experiments_include_latest_run_and_validation_error_is_formatted(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from inferbench.domain.models import (
+        Experiment,
+        ExperimentPlan,
+        ExperimentStatus,
+        LoadGenEngine,
+        LoadMode,
+        Run,
+        StageSpec,
+    )
+    from inferbench.interfaces.control_api.app import create_control_fastapi_app
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+
+    svc = ControlPlaneService(state_dir=tmp_path, cluster_token="tok")
+    client = TestClient(create_control_fastapi_app(svc))
+    h = {"X-Cluster-Token": "tok", "X-Actor": "human"}
+
+    exp = Experiment(experiment_id="exp-agg-1", name="agg-src", status=ExperimentStatus.COMPLETED)
+    plan = ExperimentPlan(
+        plan_id="plan-agg-1",
+        experiment_id="exp-agg-1",
+        plan_version=1,
+        stages=(StageSpec(seq_no=1, stage_name="smoke", node_id="node-1", profile="baseline_smoke", model="DeepSeek-V4-Flash"),),
+        estimated_duration_sec=10,
+        checksum_sha256="abc",
+        created_at="2026-12-28T00:00:00+00:00",
+    )
+    svc.repo.create_experiment(exp, plan)
+    svc.repo.create_run(
+        Run(
+            run_id="run-agg-1",
+            experiment_id="exp-agg-1",
+            plan_id="plan-agg-1",
+            idempotency_key="ik-agg-1",
+            load_mode=LoadMode.REMOTE,
+            engine=LoadGenEngine.HTTPX,
+            status=ExperimentStatus.COMPLETED,
+            started_at="2026-12-28T00:01:00+00:00",
+        )
+    )
+    svc.repo.finish_run(
+        "run-agg-1",
+        status=ExperimentStatus.COMPLETED,
+        summary={"model": "DeepSeek-V4-Flash", "overall_verdict": "PASS"},
+        ended_at="2026-12-28T00:02:00+00:00",
+    )
+    exps = client.get("/v1/experiments", headers=h)
+    assert exps.status_code == 200
+    row = next(x for x in exps.json() if x["experiment_id"] == "exp-agg-1")
+    assert row["latest_run_id"] == "run-agg-1"
+    assert row["model"] == "DeepSeek-V4-Flash"
+    assert row["overall_verdict"] == "PASS"
+
+    # Singular kind=export works (U-04) and catalog atoms endpoint is 200 OK
+    assert client.get("/v1/mirrors?kind=export&limit=10", headers=h).status_code == 200
+    assert client.get("/v1/catalog/atoms", headers=h).status_code == 200
+
+    # Validation error produces formatted Chinese message without raw Python dict repr (D-10)
+    bad = client.post(
+        "/v1/studies",
+        headers=h,
+        json={
+            "name": "bad-same-svc",
+            "topology_mode": "two_arm_ab",
+            "validate": True,
+            "suite_spec": {"atoms": ["baseline_smoke"]},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control", "service_id": "svc-dup"},
+                {"label": "B0", "role": "challenger", "service_id": "svc-dup"},
+            ]}]}],
+        },
+    )
+    assert bad.status_code == 400
+    detail = bad.json()["detail"]
+    assert "[{'severity':" not in detail["message"]
+    assert "方案校验未通过：" in detail["message"]
+    assert "IDENTICAL_SAME_SERVICE_ARMS" in detail["message"]
+    assert "请检查对照方案配置" in detail["hint"]

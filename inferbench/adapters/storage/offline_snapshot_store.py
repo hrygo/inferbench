@@ -1184,7 +1184,7 @@ class SqliteOfflineSnapshotStore:
                     for r in rows
                 ]
         # Legacy snapshot fallback reading snapshot_dir/studies/*/study_bundle.json
-        snap_dir = self._snapshot_dir(snapshot_id) / "studies"
+        snap_dir = self.snapshot_dir(snapshot_id) / "studies"
         if not snap_dir.is_dir():
             return []
         out: list[dict[str, Any]] = []
@@ -1220,7 +1220,7 @@ class SqliteOfflineSnapshotStore:
                     data["data_scope"] = "offline_mirror"
                     data["readonly"] = True
                     return data
-        sb_path = self._snapshot_dir(snapshot_id) / "studies" / study_id / "study_bundle.json"
+        sb_path = self.snapshot_dir(snapshot_id) / "studies" / study_id / "study_bundle.json"
         if sb_path.is_file():
             data = json.loads(sb_path.read_text(encoding="utf-8"))
             data["data_scope"] = "offline_mirror"
@@ -1244,7 +1244,7 @@ class SqliteOfflineSnapshotStore:
                     card["data_scope"] = "offline_mirror"
                     card["readonly"] = True
                     return card
-        snap_card = self._snapshot_dir(snapshot_id) / "studies" / study_id / "scorecard_snapshot.json"
+        snap_card = self.snapshot_dir(snapshot_id) / "studies" / study_id / "scorecard_snapshot.json"
         if snap_card.is_file() and not baseline_arm_ref and not stage_filter:
             card = json.loads(snap_card.read_text(encoding="utf-8"))
             card.setdefault("source", "snapshot")

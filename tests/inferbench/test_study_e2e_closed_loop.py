@@ -453,3 +453,50 @@ def test_scoped_study_export_and_isolated_mirror_studies_report(tmp_path: Path) 
         svc_dst.shutdown()
         srv_a.shutdown()
         srv_b.shutdown()
+
+
+def test_replicates_3_ignores_concurrent_advance_without_double_dispatch(tmp_path: Path) -> None:
+    state = _MockModelState("mock-model")
+    srv, url = _start_mock_openai_server(state)
+    svc, client = _make_svc(tmp_path / "reps-race")
+    h = {"X-Cluster-Token": "tok", "X-Actor": "human"}
+    try:
+        _register_online_service(svc, "node-rr", "svc-rr", url, host_ip="203.0.113.51")
+        spec = {
+            "study_id": "STU-REPS-RACE",
+            "name": "reps-no-race",
+            "topology_mode": "two_arm_ab",
+            "suite_spec": {"atoms": ["baseline_smoke"], "replicates": 3},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control", "service_id": "svc-rr"},
+            ]}]}],
+        }
+        assert client.post("/v1/studies", headers=h, json=spec).status_code == 201
+        orig_launch = svc.study_runner.launch
+        launch_calls: list[int] = []
+        concurrent_exc: list[Exception] = []
+
+        def _launch_with_reentrant_advance(arm: Any, *, replicate_idx: int = 1) -> dict[str, Any]:
+            launch_calls.append(replicate_idx)
+            try:
+                svc.study_scheduler.advance_study("STU-REPS-RACE", trigger="reentrant")
+            except Exception as exc:
+                concurrent_exc.append(exc)
+            return orig_launch(arm, replicate_idx=replicate_idx)
+
+        svc.study_runner.launch = _launch_with_reentrant_advance  # type: ignore[method-assign]
+        r_conf = client.post(
+            "/v1/studies/STU-REPS-RACE/confirm",
+            headers={**h, "If-Match": "1", "Idempotency-Key": "ck-rr"},
+            json={},
+        )
+        assert r_conf.status_code == 202
+        done = _wait_for_study(svc, "STU-REPS-RACE", {"COMPLETED"}, timeout=15.0)
+        assert not concurrent_exc
+        assert launch_calls == [1, 2, 3]
+        runs = done.arm_runs_for(done.find_arm("A0").arm_id)
+        assert sorted(r.replicate_idx for r in runs if r.status == "COMPLETED") == [1, 2, 3]
+        assert not any(r.is_active for r in runs)
+    finally:
+        svc.shutdown()
+        srv.shutdown()

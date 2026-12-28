@@ -82,7 +82,7 @@ async function loadRecentLocalExportsForStage() {
   const box = $("offline-recent-exports");
   if (!box) return;
   try {
-    const res = await fetchJson("/v1/mirrors?kind=exports&limit=10");
+    const res = await fetchJson("/v1/mirrors?kind=export&limit=10");
     const items = (Array.isArray(res.exports) ? res.exports : (Array.isArray(res.items) ? res.items : []))
       .filter((x) => String(x.status || "") === "completed");
     if (!items.length) { box.innerHTML = '<p class="study-muted">暂无可一键暂存的本机导出包。</p>'; return; }
