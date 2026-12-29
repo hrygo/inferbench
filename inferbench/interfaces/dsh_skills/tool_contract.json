@@ -576,7 +576,7 @@
           },
           "overrides": {
             "type": "object",
-            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, plus dynamic grids (context_lengths, concurrency_steps, prefix_ratios)."
+            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, dynamic grids (context_lengths, concurrency_steps, prefix_ratios), or explicit per-stage list overrides[atom_id].stages (1..32 stages with independent concurrency/num_requests/prompt_tokens/max_tokens/stage_label/extra_params)."
           },
           "target_port": {
             "type": "integer"

@@ -227,6 +227,7 @@ const context = {
   },
   iconSvg: () => "",
   esc: (v) => String(v === null || v === undefined ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
   cleanCatalogTitle: (v) => String(v || ""),
   ui: { atomOverridePanel: panel, qpRecipe: { value: "" } },
   state: {
@@ -313,7 +314,13 @@ process.stdout.write("OK");
             script = Path(td) / "compose_engine_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js")],
+                [
+                    "node",
+                    str(script),
+                    str(_WEB_UI / "app-compose-helpers.js"),
+                    str(_WEB_UI / "app-compose-tune.js"),
+                    str(_WEB_UI / "app-compose.js"),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1241,6 +1248,7 @@ const context = {
   Map,
   $: (id) => elements.get(id) || null,
   esc: (v) => String(v),
+  pad2: (n) => String(n).padStart(2, "0"),
   iconSvg: () => "",
   cleanCatalogTitle: (t) => String(t),
   freshFlow: () => ({}),
@@ -1319,7 +1327,13 @@ process.stdout.write("OK");
             script = Path(td) / "compose_override_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js")],
+                [
+                    "node",
+                    str(script),
+                    str(_WEB_UI / "app-compose-helpers.js"),
+                    str(_WEB_UI / "app-compose-tune.js"),
+                    str(_WEB_UI / "app-compose.js"),
+                ],
                 capture_output=True,
                 text=True,
                 check=False,

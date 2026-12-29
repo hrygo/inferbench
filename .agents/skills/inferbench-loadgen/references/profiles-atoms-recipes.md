@@ -77,3 +77,8 @@
 - **8 个编码与基准原子支持 `concurrency_steps`**：`baseline_smoke`、`goodput_concurrency_sweep`、`context_length_ladder`、`prefix_cold_warm_pair`、`reasoning_cot_asymmetric`、`coding_multiturn_session`、`coding_branching_tree`、`spec_decode_code_edit`。展开后的显式档位锁定 `allow_concurrency_scaling=false`，不会被 `intensity` 二次缩放；`prefix_cold_warm_pair` 与 `context_length_ladder` 在多档 `concurrency_steps` 下做正交成对展开（保持 Cold→Warm 相邻）。
 - **编码多轮/树形单路串行语义**：`concurrency=1` 时，`coding_long_horizon` 按单活跃会话连续生成全部轮次后再切下一会话，因果队列 Worker（`httpx` / `urllib`）连续消费完单个会话/分支的全部轮次后才取下一个组，避免跨会话穿插挤占 KV 缓存；`coding_multiturn_session` 在 `c=1` 下默认 `tool_pause_ms=0`（显式覆写值会被保留）。
 - **四引擎单流指标口径**：`httpx` 与三外部引擎（`evalscope` / `sglang_bench` / `vllm_bench`）在 `concurrency=1` 且有成功请求时均输出 `single_stream_tps` 与 `extra.single_stream_summary`（`concurrency`、`decode_tps`、`e2e_output_tps`、`ttft_p50_ms`、`tpot_p50_ms`；`httpx` 另含剥离轮间停顿后的 `active_output_tps` 与 `prefill_tps_p50`）。`extract_single_stream_tps` 优先取 `concurrency=1` 阶段的峰值；报告渲染输出 `SingleStream=<val> tok/s`。
+
+## 9. 自定义多阶段列表（`overrides.<atom_id>.stages`）
+
+- 任意非工具原子（除 `env_probe_and_liveness`、`cache_cleanup` 固定 1 阶段外）支持在 `overrides.<atom_id>` 下传入显式 `stages` 数组（长度 `1..32`），逐阶段独立指定 `stage_label`、`concurrency`、`num_requests`、`prompt_tokens`、`max_tokens`、`estimated_duration_sec`、`template_suffix` 与 `extra_params`（如 `shared_prefix_ratio`、`phase`、`request_rate`）。
+- 显式 `stages` 优先级高于默认模板、`intensity` 缩放及顶层标量并发/请求数，自动生成并去重阶段后缀，同时保留顶层原子级 `engine` 与公共 `extra_params`（如 `slo_ttft_ms`/`slo_tpot_ms`/`turns_per_user`）作为各阶段共享底色；既有标量覆盖、`atom_id.stage_suffix` 与 `concurrency_steps` / `context_lengths` / `prefix_ratios` 保持完全兼容。

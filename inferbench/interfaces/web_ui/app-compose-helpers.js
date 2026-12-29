@@ -435,174 +435,175 @@ function syncPolicyUi() {
   }
 }
 
-function renderAtomOverridePanel() {
-  if (!ui.atomOverridePanel) return;
-  if (!editingOverrideAtomId) { ui.atomOverridePanel.hidden = true; return; }
-  const atom = (catalogCache.atoms || []).find((a) => a.atom_id === editingOverrideAtomId);
-  if (!atom) { editingOverrideAtomId = null; ui.atomOverridePanel.hidden = true; return; }
-  const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{}];
-  const tmpl = tmpls[0] || {};
-  const tmplEx = tmpl.extra_params || {};
-  const defTmplConc = Number(tmpl.concurrency ?? 4);
-  const defTmplReqs = Number(tmpl.num_requests ?? 8);
-  const defTmplPtok = Number(tmpl.prompt_tokens ?? 1024);
-  const defTmplMtok = Number(tmpl.max_tokens ?? 256);
-  const heteroReqs = tmpls.length > 1 && tmpls.some((t) => t.num_requests !== tmpl.num_requests);
-  const isSingleMode = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
-  const isProbeTmpl = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
-  const ssScale = (typeof INTENSITY_SCALES !== "undefined" && INTENSITY_SCALES.single_stream) || 0.25;
-  const baseDispConc = (isSingleMode && !isProbeTmpl) ? 1 : defTmplConc;
-  const baseDispReqs = (isSingleMode && !isProbeTmpl)
-    ? (PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id)
-      ? scaledStepRequestsClient(tmpl, 1)
-      : Math.max(Number(tmpl.min_requests || 1), Math.min(4, defTmplReqs), Math.round(defTmplReqs * ssScale)))
-    : defTmplReqs;
-  const baseDispToolPause = isSingleMode ? 0 : Number(tmplEx.tool_pause_ms ?? 250);
-  let forceSingleConc = false;
-  const ov = state.atomOverrides[editingOverrideAtomId] || {};
-  const ex = ov.extra_params || {};
-  const isSoak = atom.atom_id === "soak_endurance_stability";
-  const isKvEvict = atom.atom_id === "kv_cache_eviction_thrash";
-  const isCodingMulti = atom.atom_id === "coding_multiturn_session";
-  const isCodingTree = atom.atom_id === "coding_branching_tree";
-  const isSweepable = SWEEPABLE_SINGLE_STREAM_ATOMS.has(atom.atom_id);
-  const recipeDefaultDur = (isSoak && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : 0;
-  const defDur = Number(ex.duration_sec || recipeDefaultDur || tmplEx.duration_sec || (isSoak ? 300 : 0));
-  const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmplEx.request_rate !== undefined ? tmplEx.request_rate : "");
-  const defConcSteps = Array.isArray(ov.concurrency_steps) ? ov.concurrency_steps.join(", ") : "";
-  const defPoolCount = Number(ex.pool_count ?? tmplEx.pool_count ?? 3);
-  const defPrefixRatio = Number(ex.shared_prefix_ratio ?? tmplEx.shared_prefix_ratio ?? (isCodingMulti ? 0.65 : 0.80));
-  const defPrefixMode = String(ex.session_prefix_mode ?? tmplEx.session_prefix_mode ?? "shared_root");
-  const defSysTokens = Number(ex.shared_system_tokens ?? tmplEx.shared_system_tokens ?? 0);
-  const defTurns = Number(ex.turns_per_user ?? tmplEx.turns_per_user ?? 4);
-  const defSessions = ex.sessions !== undefined ? ex.sessions : (tmplEx.sessions !== undefined ? tmplEx.sessions : "");
-  const defToolPause = ex.tool_pause_ms !== undefined ? ex.tool_pause_ms : baseDispToolPause;
-  const defBranchFactor = Number(ex.branch_factor ?? tmplEx.branch_factor ?? 4);
-  const defBranchDepth = Number(ex.branch_depth ?? tmplEx.branch_depth ?? 2);
-  const extraFields = isSoak
-    ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>'
-    : isKvEvict
-      ? '<label><span>独立前缀池数</span><input id="ov-pool-count" type="number" min="2" max="64" value="' + esc(defPoolCount) + '" /></label>' +
-        '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.30" max="0.95" step="0.05" value="' + esc(defPrefixRatio) + '" /></label>'
-      : isCodingMulti
-        ? '<label><span>前缀隔离模式</span><select id="ov-prefix-mode">' +
-            '<option value="shared_root"' + (defPrefixMode !== "per_session" ? " selected" : "") + '>共享仓库根前缀 (shared_root)</option>' +
-            '<option value="per_session"' + (defPrefixMode === "per_session" ? " selected" : "") + '>每会话独立长前缀 (per_session)</option>' +
-          '</select></label>' +
-          '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.10" max="0.95" step="0.05" value="' + esc(defPrefixRatio) + '" /></label>' +
-          '<label><span>公共系统前缀 Tokens</span><input id="ov-sys-tokens" type="number" min="0" max="32768" step="256" value="' + esc(defSysTokens) + '" /></label>' +
-          '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(defTurns) + '" /></label>' +
-          '<label><span>并发会话数 (可选)</span><input id="ov-sessions" type="number" min="1" max="256" placeholder="自动" value="' + esc(defSessions) + '" /></label>' +
-          '<label><span>工具停顿 (ms)</span><input id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="' + esc(defToolPause) + '" /></label>'
-        : isCodingTree
-          ? '<label><span>分支数</span><input id="ov-branch-factor" type="number" min="1" max="32" value="' + esc(defBranchFactor) + '" /></label>' +
-            '<label><span>分支深度</span><input id="ov-branch-depth" type="number" min="1" max="16" value="' + esc(defBranchDepth) + '" /></label>'
-          : '<div></div>';
-  const concStepsField = isSweepable
-    ? '<label><span>并发阶梯 (可选)</span><input id="ov-conc-steps" type="text" placeholder="如 1, 4, 8" value="' + esc(defConcSteps) + '" /></label>'
-    : "";
-  const singleStreamBtn = isSweepable
-    ? '<button class="btn btn--ghost btn--small" type="button" id="btn-ov-single-stream">设为单路 (c=1)</button>'
-    : "";
-  const compat = getCompatibleEnginesForAtom(atom);
-  const avail = getAvailableEnginesForMode();
-  const baseEng = state.engine === "httpx" ? "httpx" : resolveAutoEngineForAtom(atom);
-  const curEng = ov.engine && compat.includes(ov.engine) ? ov.engine : "";
-  const engineField = compat.length > 1
-    ? '<label><span>发压引擎</span><select id="ov-engine"><option value="">跟随全局（' + esc(baseEng) + '）</option>' +
-      compat.map((e) => {
-        const ok = e === "httpx" || avail.has(e);
-        return '<option value="' + esc(e) + '"' + (curEng === e ? " selected" : "") + (ok || curEng === e ? "" : " disabled") + '>' +
-          esc(e) + (ok ? "" : "（未就绪）") + '</option>';
-      }).join("") + '</select></label>'
-    : '<label><span>发压引擎</span><input type="text" value="httpx（固定语义专用）" readonly disabled /></label>';
-  ui.atomOverridePanel.hidden = false;
-  ui.atomOverridePanel.innerHTML =
-    '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
-    '<button class="dialog-close-btn" type="button" id="btn-ov-close" aria-label="关闭调参">' + iconSvg("ic-close", "ui-icon--xs") + '</button></div>' +
-    '<div class="override-grid">' +
-      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? baseDispConc) + '" /></label>' +
-      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? baseDispReqs) + '" /></label>' +
-      '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
-      '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
-      '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
-      concStepsField + extraFields + engineField +
-    '</div>' +
-    '<div class="override-actions">' + singleStreamBtn + '<button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
-    '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
-  $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
-  const isPureLadder = PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id);
-  const btnSingleStream = $("btn-ov-single-stream");
-  if (btnSingleStream) btnSingleStream.addEventListener("click", () => {
-    forceSingleConc = true;
-    const cEl = $("ov-conc");
-    if (cEl) cEl.value = "1";
-    const csEl = $("ov-conc-steps");
-    if (csEl) csEl.value = isPureLadder ? "1" : "";
-    const reqEl = $("ov-reqs");
-    if (reqEl && !isPureLadder && !heteroReqs && defTmplConc > 1) reqEl.value = String(scaledStepRequestsClient(tmpl, 1));
-    const tpEl = $("ov-tool-pause");
-    if (tpEl) tpEl.value = "0";
-  });
-  $("btn-ov-reset").addEventListener("click", () => { delete state.atomOverrides[editingOverrideAtomId]; editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint(); });
-  $("btn-ov-apply").addEventListener("click", () => {
-    const concVal = Math.max(1, Number($("ov-conc").value) || 1);
-    const reqsVal = Math.max(1, Number($("ov-reqs").value) || 1);
-    const ptokVal = Math.max(0, Number($("ov-ptok").value) || 0);
-    const mtokVal = Math.max(0, Number($("ov-mtok").value) || 0);
-    const csEl = $("ov-conc-steps");
-    const steps = (csEl && String(csEl.value || "").trim()) ? parseConcurrencyStepsInput(csEl.value) : [];
-    const next = { extra_params: {} };
+const MAX_CUSTOM_STAGES = 32;
+const UTILITY_SINGLE_STAGE_ATOMS = new Set(["env_probe_and_liveness", "cache_cleanup"]);
+
+function parseRangeStepsInput(raw, opts) {
+  const cfg = opts || {};
+  const allowK = Boolean(cfg.allowK);
+  const minVal = cfg.minVal !== undefined ? cfg.minVal : 1;
+  const maxVal = cfg.maxVal !== undefined ? cfg.maxVal : 512;
+  const maxItems = cfg.maxItems || MAX_CUSTOM_STAGES;
+  const out = [];
+  const seen = new Set();
+  for (const tok of String(raw || "").split(/[\s,，]+/).filter(Boolean)) {
+    const m = !allowK && tok.match(/^(\d+(?:\.\d+)?)\s*(?:-|\.\.)\s*(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?$/);
+    if (m) {
+      const start = Number(m[1]), end = Number(m[2]), step = Number(m[3] || 1);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(step) || step <= 0) continue;
+      const dir = start <= end ? 1 : -1;
+      for (let v = start; dir > 0 ? v <= end + 1e-9 : v >= end - 1e-9; v += dir * step) {
+        const r = Math.round(v);
+        if (r >= minVal && r <= maxVal && !seen.has(r)) { seen.add(r); out.push(r); }
+        if (out.length >= maxItems) return out;
+      }
+      continue;
+    }
+    let s = tok.toLowerCase(), mult = 1;
+    if (allowK && s.endsWith("k")) { mult = 1024; s = s.slice(0, -1); }
+    const n = Number(s) * mult;
+    if (!Number.isFinite(n)) continue;
+    const r = Math.round(n);
+    if (r >= minVal && r <= maxVal && !seen.has(r)) { seen.add(r); out.push(r); }
+    if (out.length >= maxItems) return out;
+  }
+  return out;
+}
+
+function deriveClientStageSuffix(atom, baseTmpl, row, totalStages, used) {
+  const aid = atom.atom_id;
+  const baseSuffix = String(baseTmpl.stage_suffix || aid);
+  let cand = baseSuffix;
+  if (aid === "context_length_ladder") {
+    const p = Number(row.prompt_tokens || 0);
+    cand = "ctx_" + (p >= 1024 && p % 1024 === 0 ? (Math.round(p / 1024) + "k") : String(p));
+  } else if (aid === "prefix_ratio_matrix") {
+    const ratio = Number((row.extra_params && row.extra_params.shared_prefix_ratio) ?? (baseTmpl.extra_params && baseTmpl.extra_params.shared_prefix_ratio) ?? 0);
+    cand = "prefix_r" + Math.round(ratio * 100);
+  } else if (/_c\d+$/.test(baseSuffix)) {
+    cand = baseSuffix.replace(/_c\d+$/, "") + "_c" + row.concurrency;
+  } else if (totalStages > 1 && Number(row.concurrency) !== Number(baseTmpl.concurrency)) {
+    cand = baseSuffix + "_c" + row.concurrency;
+  }
+  let fin = cand;
+  if (used.has(fin)) {
+    let n = 2;
+    while (used.has(cand + "_" + n)) n += 1;
+    fin = cand + "_" + n;
+  }
+  used.add(fin);
+  return fin;
+}
+
+function deriveClientStageLabel(atom, baseTmpl, row, totalStages) {
+  const explicit = String(row.stage_label || "").trim();
+  if (explicit) return explicit;
+  const aid = atom.atom_id;
+  if (aid === "context_length_ladder") {
+    const p = Number(row.prompt_tokens || 0);
+    return (p >= 1024 && p % 1024 === 0 ? (Math.round(p / 1024) + "K") : String(p)) + " 上下文";
+  }
+  if (aid === "prefix_ratio_matrix") {
+    const ratio = Number((row.extra_params && row.extra_params.shared_prefix_ratio) ?? (baseTmpl.extra_params && baseTmpl.extra_params.shared_prefix_ratio) ?? 0);
+    return "共享 " + Math.round(ratio * 100) + "%";
+  }
+  if (/_c\d+$/.test(String(baseTmpl.stage_suffix || ""))) {
+    if (Number(row.concurrency) === Number(baseTmpl.concurrency) && baseTmpl.stage_label) return baseTmpl.stage_label;
+    return Number(row.concurrency) === 1 ? "单路 (c=1)" : ("并发 " + row.concurrency);
+  }
+  if (baseTmpl.stage_label) return baseTmpl.stage_label;
+  return totalStages > 1 ? (Number(row.concurrency) === 1 ? "单路 (c=1)" : ("并发 " + row.concurrency)) : "";
+}
+
+function resolveClientAtomStages(atom, ov, options) {
+  const opts = options || {}, aid = atom.atom_id;
+  const isSingleStream = Boolean(opts.isSingleStream);
+  const scale = Number(opts.scale || 1.0);
+  const recipeId = String(opts.recipeId || "");
+  const autoCleanCooldown = Number(opts.autoCleanCooldown || 0);
+  const atomOv = ov && typeof ov === "object" ? ov : {};
+  const atomExtra = atomOv.extra_params && typeof atomOv.extra_params === "object" ? atomOv.extra_params : {};
+  const baseTmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length
+    ? atom.stage_templates
+    : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, prompt_tokens: 1024, max_tokens: 256, estimated_duration_sec: 30 }];
+
+  if (Array.isArray(atomOv.stages) && atomOv.stages.length) {
+    const bySuffix = new Map(baseTmpls.map((t) => [String(t.stage_suffix || ""), t]));
+    const used = new Set(), total = atomOv.stages.length;
+    return atomOv.stages.slice(0, MAX_CUSTOM_STAGES).map((item, idx) => {
+      const src = item && typeof item === "object" ? item : {};
+      const tKey = String(src.template_suffix || "").trim(), sKey = String(src.stage_suffix || "").trim();
+      const baseTmpl = (tKey && bySuffix.get(tKey)) || (sKey && bySuffix.get(sKey)) || (total === baseTmpls.length && baseTmpls[idx] ? baseTmpls[idx] : baseTmpls[0]);
+      const rowExtra = Object.assign({}, baseTmpl.extra_params || {}, atomExtra, src.extra_params || {});
+      const conc = Math.max(1, Number(src.concurrency ?? baseTmpl.concurrency ?? 1));
+      const reqs = Math.max(1, Number(src.num_requests ?? baseTmpl.num_requests ?? 1));
+      const ptok = Math.max(0, Number(src.prompt_tokens ?? baseTmpl.prompt_tokens ?? 0));
+      const mtok = Math.max(0, Number(src.max_tokens ?? baseTmpl.max_tokens ?? 0));
+      const ovDur = Number(rowExtra.duration_sec || 0);
+      const defDur = (baseTmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(src.estimated_duration_sec ?? baseTmpl.estimated_duration_sec ?? 60);
+      const dur = (ovDur > 0 ? ovDur : defDur) + (baseTmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+      const row = { template_suffix: String(baseTmpl.stage_suffix || ""), concurrency: conc, num_requests: reqs, prompt_tokens: ptok, max_tokens: mtok, stage_label: String(src.stage_label || ""), extra_params: rowExtra };
+      return {
+        template_suffix: row.template_suffix, stage_suffix: deriveClientStageSuffix(atom, baseTmpl, row, total, used),
+        stage_label: deriveClientStageLabel(atom, baseTmpl, row, total), profile: baseTmpl.profile,
+        concurrency: conc, num_requests: reqs, prompt_tokens: ptok, max_tokens: mtok,
+        estimated_duration_sec: dur, extra_params: rowExtra, is_custom_stage: true,
+      };
+    });
+  }
+
+  let tmpls = baseTmpls;
+  const hasSteps = SWEEPABLE_SINGLE_STREAM_ATOMS.has(aid) && Array.isArray(atomOv.concurrency_steps) && atomOv.concurrency_steps.length > 0;
+  if (aid === "context_length_ladder" && Array.isArray(atomOv.context_lengths) && atomOv.context_lengths.length) {
+    const base = baseTmpls[0];
+    tmpls = atomOv.context_lengths.filter((v) => Number(v) > 0).map((rawP) => {
+      const ptok = Math.max(256, Math.round(Number(rawP)));
+      const lbl = ptok >= 1024 && ptok % 1024 === 0 ? (Math.round(ptok / 1024) + "k") : String(ptok);
+      return Object.assign({}, base, { stage_suffix: "ctx_" + lbl, stage_label: lbl.toUpperCase() + " 上下文", prompt_tokens: ptok, concurrency: ptok >= 65536 ? 1 : (ptok >= 32768 ? 2 : Number(base.concurrency || 4)) });
+    });
+  } else if (aid === "prefix_ratio_matrix" && Array.isArray(atomOv.prefix_ratios) && atomOv.prefix_ratios.length) {
+    const base = baseTmpls[0];
+    tmpls = atomOv.prefix_ratios.map((rawR) => {
+      const r = Math.min(0.95, Math.max(0, Number(rawR) || 0)), pct = Math.round(r * 100);
+      return Object.assign({}, base, { stage_suffix: "prefix_ratio_" + pct, stage_label: pct + "% 前缀复用", extra_params: Object.assign({}, base.extra_params || {}, { shared_prefix_ratio: r }) });
+    });
+  }
+  if (hasSteps) {
+    const steps = parseConcurrencyStepsInput(atomOv.concurrency_steps.join(","));
     if (steps.length) {
-      next.concurrency_steps = steps;
-      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
-    } else {
-      if (concVal !== baseDispConc || (forceSingleConc && concVal === 1)) next.concurrency = concVal;
-      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
+      if (ORTHOGONAL_MULTI_TEMPLATE_ATOMS.has(aid)) {
+        tmpls = steps.length === 1
+          ? tmpls.map((t) => Object.assign({}, t, { concurrency: steps[0], num_requests: atomOv.num_requests === undefined ? scaledStepRequestsClient(t, steps[0]) : t.num_requests, allow_concurrency_scaling: false }))
+          : steps.flatMap((c) => tmpls.map((t) => Object.assign({}, t, { stage_suffix: (t.stage_suffix || aid) + "_c" + c, stage_label: (t.stage_label || t.stage_suffix || aid) + " · " + (c === 1 ? "单路 c=1" : ("并发 " + c)), concurrency: c, num_requests: scaledStepRequestsClient(t, c), allow_concurrency_scaling: false })));
+      } else {
+        const base = tmpls[0], prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
+        tmpls = steps.map((c) => Object.assign({}, base, { stage_suffix: prefix + "_c" + c, stage_label: c === 1 ? "单路 (c=1)" : ("并发 " + c), concurrency: c, num_requests: scaledStepRequestsClient(base, c), allow_concurrency_scaling: false }));
+      }
     }
-    if (ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
-    if (mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
-    const eEl = $("ov-engine");
-    if (eEl && eEl.value) next.engine = eEl.value;
-    const rVal = $("ov-rate").value.trim();
-    if (rVal && Number(rVal) > 0) next.extra_params.request_rate = Number(rVal);
-    const dEl = $("ov-dur");
-    if (dEl && Number(dEl.value) >= 60) next.extra_params.duration_sec = Math.min(86400, Number(dEl.value));
-    const pEl = $("ov-pool-count");
-    if (pEl && Number.isFinite(Number(pEl.value))) next.extra_params.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
-    const prEl = $("ov-prefix-ratio");
-    if (prEl && Number.isFinite(Number(prEl.value))) {
-      const minRatio = isKvEvict ? 0.3 : 0.1;
-      next.extra_params.shared_prefix_ratio = Math.round(Math.max(minRatio, Math.min(0.95, Number(prEl.value))) * 100) / 100;
-    }
-    const pmEl = $("ov-prefix-mode");
-    if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) next.extra_params.session_prefix_mode = pmEl.value;
-    const sysEl = $("ov-sys-tokens");
-    if (sysEl && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
-      next.extra_params.shared_system_tokens = Math.max(0, Math.min(32768, Math.round(Number(sysEl.value))));
-    }
-    const tEl = $("ov-turns");
-    if (tEl && Number(tEl.value) >= 1) next.extra_params.turns_per_user = Math.max(1, Math.min(50, Math.round(Number(tEl.value))));
-    const sessEl = $("ov-sessions");
-    if (sessEl && String(sessEl.value || "").trim() && Number(sessEl.value) >= 1) {
-      next.extra_params.sessions = Math.max(1, Math.min(256, Math.round(Number(sessEl.value))));
-    }
-    const tpEl = $("ov-tool-pause");
-    if (tpEl && String(tpEl.value || "").trim() !== "" && Number.isFinite(Number(tpEl.value))) {
-      const tpVal = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
-      if (tpVal !== baseDispToolPause) next.extra_params.tool_pause_ms = tpVal;
-    }
-    const bfEl = $("ov-branch-factor");
-    if (bfEl && Number(bfEl.value) >= 1) next.extra_params.branch_factor = Math.max(1, Math.min(32, Math.round(Number(bfEl.value))));
-    const bdEl = $("ov-branch-depth");
-    if (bdEl && Number(bdEl.value) >= 1) next.extra_params.branch_depth = Math.max(1, Math.min(16, Math.round(Number(bdEl.value))));
-    state.atomOverrides[editingOverrideAtomId] = next;
-    editingOverrideAtomId = null;
-    resetFlowForChoiceChange();
-    renderAtomOverridePanel();
-    syncPolicyUi();
-    renderExecutionBlueprint();
-    showToast("已更新单原子参数", "ok");
+  } else if (isSingleStream && atomOv.concurrency === undefined && PURE_CONCURRENCY_LADDER_ATOMS.has(aid)) {
+    const base = tmpls[0], prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
+    tmpls = [Object.assign({}, base, { stage_suffix: prefix + "_c1", stage_label: "单路 (c=1)", concurrency: 1, num_requests: scaledStepRequestsClient(base, 1), allow_concurrency_scaling: false })];
+  }
+  return tmpls.map((tmpl) => {
+    const stageOv = (state.atomOverrides && state.atomOverrides[aid + "." + String(tmpl.stage_suffix || "")]) || {};
+    const mergedOv = Object.assign({}, atomOv, stageOv);
+    const isProbe = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
+    const minReqs = Number(tmpl.min_requests || 1);
+    const rawConc = hasSteps ? tmpl.concurrency : (isSingleStream && !isProbe ? 1 : (isProbe || tmpl.allow_concurrency_scaling === false ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale))));
+    const c = isProbe ? tmpl.concurrency : (hasSteps && stageOv.concurrency === undefined ? tmpl.concurrency : (mergedOv.concurrency ?? rawConc));
+    const rawReqs = isProbe || hasSteps ? tmpl.num_requests : (isSingleStream ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale)) : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
+    const n = mergedOv.num_requests ?? rawReqs;
+    const mergedExtra = Object.assign({}, tmpl.extra_params || {}, atomExtra, stageOv.extra_params || {});
+    const ovDur = Number(mergedExtra.duration_sec || 0);
+    const defDur = (tmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(tmpl.estimated_duration_sec || 0);
+    const dur = (ovDur > 0 ? ovDur : defDur) + (tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+    const suffixRaw = String(tmpl.stage_suffix || aid);
+    return {
+      template_suffix: suffixRaw, stage_suffix: /_c\d+$/.test(suffixRaw) ? (suffixRaw.replace(/_c\d+$/, "") + "_c" + c) : suffixRaw,
+      stage_label: tmpl.stage_label || "", profile: tmpl.profile, concurrency: c, num_requests: n,
+      prompt_tokens: Number(mergedOv.prompt_tokens ?? tmpl.prompt_tokens ?? 0), max_tokens: Number(mergedOv.max_tokens ?? tmpl.max_tokens ?? 0),
+      estimated_duration_sec: dur, extra_params: mergedExtra, is_custom_stage: false,
+    };
   });
 }
 
@@ -673,91 +674,37 @@ function renderExecutionBlueprint() {
     if (!atom) continue;
     const eng = resolveClientEngine(atom);
     const ov = state.atomOverrides[aid] || {};
-    const baseTmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
-    const hasSteps = SWEEPABLE_SINGLE_STREAM_ATOMS.has(aid) && Array.isArray(ov.concurrency_steps) && ov.concurrency_steps.length > 0;
-    let tmpls = baseTmpls;
-    if (hasSteps) {
-      const steps = parseConcurrencyStepsInput(ov.concurrency_steps.join(","));
-      if (steps.length) {
-        if (ORTHOGONAL_MULTI_TEMPLATE_ATOMS.has(aid)) {
-          if (steps.length === 1) {
-            const c = steps[0];
-            tmpls = baseTmpls.map((t) => Object.assign({}, t, {
-              concurrency: c,
-              num_requests: ov.num_requests === undefined ? scaledStepRequestsClient(t, c) : t.num_requests,
-              allow_concurrency_scaling: false
-            }));
-          } else {
-            tmpls = [];
-            for (const c of steps) {
-              const cLabel = c === 1 ? "单路 c=1" : ("并发 " + c);
-              for (const t of baseTmpls) {
-                tmpls.push(Object.assign({}, t, {
-                  stage_suffix: (t.stage_suffix || aid) + "_c" + c,
-                  stage_label: (t.stage_label || t.stage_suffix || aid) + " · " + cLabel,
-                  concurrency: c,
-                  num_requests: scaledStepRequestsClient(t, c),
-                  allow_concurrency_scaling: false
-                }));
-              }
-            }
-          }
-        } else {
-          const base = baseTmpls[0];
-          const prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
-          tmpls = steps.map((c) => Object.assign({}, base, {
-            stage_suffix: prefix + "_c" + c,
-            stage_label: c === 1 ? "单路 (c=1)" : ("并发 " + c),
-            concurrency: c,
-            num_requests: scaledStepRequestsClient(base, c),
-            allow_concurrency_scaling: false
-          }));
-        }
-      }
-    } else if (isSingleStream && ov.concurrency === undefined && PURE_CONCURRENCY_LADDER_ATOMS.has(aid)) {
-      const base = baseTmpls[0];
-      const prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
-      tmpls = [Object.assign({}, base, {
-        stage_suffix: prefix + "_c1",
-        stage_label: "单路 (c=1)",
-        concurrency: 1,
-        num_requests: scaledStepRequestsClient(base, 1),
-        allow_concurrency_scaling: false
-      })];
-    }
-    for (const tmpl of tmpls) {
-      const isProbe = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
-      const minReqs = Number(tmpl.min_requests || 1);
-      const rawConc = hasSteps
-        ? tmpl.concurrency
-        : (isSingleStream && !isProbe
-          ? 1
-          : (isProbe || tmpl.allow_concurrency_scaling === false ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale))));
-      const c = isProbe ? tmpl.concurrency : (hasSteps ? tmpl.concurrency : (ov.concurrency ?? rawConc));
-      const rawReqs = isProbe || hasSteps
-        ? tmpl.num_requests
-        : (isSingleStream
-          ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale))
-          : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
-      const n = ov.num_requests ?? rawReqs;
-      const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
-      const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
-      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0;
-      const dur = (ovDur > 0 ? ovDur : Number(defaultDur || 0)) + extraCleanCooldown;
+    const recipeId = ui.qpRecipe ? String(ui.qpRecipe.value || "") : "";
+    const resolved = typeof resolveClientAtomStages === "function"
+      ? resolveClientAtomStages(atom, ov, { isSingleStream, scale, recipeId, autoCleanCooldown })
+      : (Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }]).map((tmpl) => ({
+          stage_suffix: tmpl.stage_suffix || aid,
+          stage_label: tmpl.stage_label || "",
+          profile: tmpl.profile,
+          concurrency: tmpl.concurrency ?? 1,
+          num_requests: tmpl.num_requests ?? 1,
+          prompt_tokens: tmpl.prompt_tokens,
+          max_tokens: tmpl.max_tokens,
+          estimated_duration_sec: Number(tmpl.estimated_duration_sec || 0),
+          extra_params: tmpl.extra_params || {},
+        }));
+    for (const tmpl of resolved) {
       const seqNo = seq++;
-      const suffixRaw = tmpl.stage_suffix || aid;
-      const suffix = /_c\d+$/.test(suffixRaw) ? (suffixRaw.replace(/_c\d+$/, "") + "_c" + c) : suffixRaw;
+      const dur = Number(tmpl.estimated_duration_sec || 0);
       const stageObj = {
         seq_no: seqNo,
-        stage_name: pad2(seqNo) + "_" + suffix,
+        stage_name: pad2(seqNo) + "_" + (tmpl.stage_suffix || aid),
         atom_id: aid,
         atom_title: atom.title || aid,
         stage_label: tmpl.stage_label || "",
         profile: tmpl.profile,
         engine: eng,
-        concurrency: c,
-        num_requests: n,
-        estimated_duration_sec: dur
+        concurrency: tmpl.concurrency,
+        num_requests: tmpl.num_requests,
+        prompt_tokens: tmpl.prompt_tokens,
+        max_tokens: tmpl.max_tokens,
+        estimated_duration_sec: dur,
+        extra_params: tmpl.extra_params || {}
       };
       if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
         totalSec += autoCleanCooldown;
