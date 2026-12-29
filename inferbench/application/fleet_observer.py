@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 from inferbench.application.fleet import reconcile_stale_node_statuses
-from inferbench.domain.memory_policy import attribute_memory_pct
+from inferbench.application.fleet_observer_helpers import (
+    NodePullResult,
+    build_node_summary_dict,
+    build_node_telemetry_sse_event,
+    is_recent_iso,
+    make_observability_event_id,
+    summarize_sample_health,
+)
 from inferbench.domain.models import Node, NodeStatus, TelemetrySample
 from inferbench.domain.observability import (
     ObservabilityEvent,
@@ -41,52 +47,6 @@ _WINDOW_SECONDS: dict[str, int] = {
 EventCallback = Callable[[dict[str, Any]], None]
 
 
-def _make_event_id(scope: str, event_type: str, ts_ns: int) -> str:
-    raw = f"{scope}|{event_type}|{ts_ns}".encode("utf-8")
-    return "obev_" + hashlib.sha256(raw).hexdigest()[:16]
-
-
-def _summarize_sample_health(sample: TelemetrySample, alerts: list[ObservabilityEvent]) -> dict[str, Any]:
-    severities = [a.severity for a in alerts]
-    if ObservabilitySeverity.CRITICAL in severities:
-        level = "critical"
-    elif ObservabilitySeverity.WARN in severities:
-        level = "warn"
-    else:
-        level = "ok"
-    hbm_attr = attribute_memory_pct(
-        sample.hbm_peak_pct,
-        baseline_pct=sample.hbm_baseline_pct,
-        static_reserved_pct=sample.hbm_static_reserved_pct,
-    )
-    ram_attr = attribute_memory_pct(
-        sample.host_ram_pct,
-        baseline_pct=sample.ram_baseline_pct,
-        static_reserved_pct=sample.ram_static_reserved_pct,
-    )
-    return {
-        "level": level,
-        "alert_count": len(alerts),
-        "critical_count": sum(1 for s in severities if s == ObservabilitySeverity.CRITICAL),
-        "warn_count": sum(1 for s in severities if s == ObservabilitySeverity.WARN),
-        "collector_status": sample.collector_status,
-        "hbm_peak_pct": sample.hbm_peak_pct,
-        "hbm_baseline_pct": sample.hbm_baseline_pct,
-        "hbm_static_reserved_pct": sample.hbm_static_reserved_pct,
-        "hbm_live_pct": round(hbm_attr.live_pct, 2) if hbm_attr.live_pct is not None else None,
-        "card_util_avg_pct": sample.card_util_avg_pct,
-        "card_temp_max_c": sample.card_temp_max_c,
-        "host_ram_pct": sample.host_ram_pct,
-        "ram_baseline_pct": sample.ram_baseline_pct,
-        "ram_static_reserved_pct": sample.ram_static_reserved_pct,
-        "ram_live_pct": round(ram_attr.live_pct, 2) if ram_attr.live_pct is not None else None,
-        "cpu_util_pct": sample.cpu_util_pct,
-        "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
-        "engine_running_requests": sample.engine_running_requests,
-        "engine_queue_depth": sample.engine_queue_depth,
-    }
-
-
 class FleetObservabilityService:
     """Coordinates continuous fleet telemetry sync, heartbeat ingestion, snapshots & retention."""
 
@@ -103,6 +63,7 @@ class FleetObservabilityService:
         metadata_interval_sec: float = 60.0,
         maintenance_interval_sec: float = 300.0,
         alert_cooldown_sec: float = 60.0,
+        sync_max_workers: int = 12,
         event_callback: EventCallback | None = None,
     ) -> None:
         self._node_repo = node_repo
@@ -115,6 +76,7 @@ class FleetObservabilityService:
         self._metadata_interval_sec = max(5.0, float(metadata_interval_sec))
         self._maintenance_interval_sec = max(30.0, float(maintenance_interval_sec))
         self._alert_cooldown_sec = max(0.0, float(alert_cooldown_sec))
+        self._sync_max_workers = max(1, int(sync_max_workers))
         self._emit = event_callback or (lambda _ev: None)
 
         self._lock = threading.RLock()
@@ -135,11 +97,7 @@ class FleetObservabilityService:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
-            t = threading.Thread(
-                target=self._run_loop,
-                name="inferbench-fleet-observer",
-                daemon=True,
-            )
+            t = threading.Thread(target=self._run_loop, name="inferbench-fleet-observer", daemon=True)
             self._thread = t
             t.start()
 
@@ -202,16 +160,34 @@ class FleetObservabilityService:
         if ts_ns != parsed.ts_ns:
             parsed = TelemetrySample.from_dict({**parsed.to_dict(), "ts_ns": ts_ns})
 
+        snap = self._telemetry_repo.get_node_snapshot(node.node_id)
+        if snap is not None:
+            last_synced = int(snap.get("last_synced_ts_ns") or 0)
+            snap_ts = int(snap.get("ts_ns") or 0)
+            same_context = (
+                str(snap.get("source_mode") or "idle") == source_mode
+                and str(snap.get("active_run_id") or "") == active_run_id
+            )
+            if ts_ns <= last_synced or (ts_ns == snap_ts and same_context):
+                sampler_changed = sampler_status is not None and dict(sampler_status) != dict(
+                    snap.get("sampler_status") or {}
+                )
+                if sampler_changed or not same_context:
+                    self._telemetry_repo.upsert_node_snapshot(
+                        node.node_id,
+                        source_mode=source_mode,
+                        active_run_id=active_run_id,
+                        sampler_status=sampler_status,
+                    )
+                cached_sample = snap.get("sample")
+                return dict(cached_sample) if isinstance(cached_sample, Mapping) and cached_sample else parsed.to_dict()
+
         self._telemetry_repo.insert_node_samples(
             [(parsed, {"node_id": node.node_id, "source_mode": source_mode, "run_id": active_run_id or None})]
         )
-        alerts = self._evaluate_and_persist_alerts(
-            node_id=node.node_id,
-            sample=parsed,
-            run_id=active_run_id,
-        )
+        alerts = self._evaluate_and_persist_alerts(node_id=node.node_id, sample=parsed, run_id=active_run_id)
         sample_dict = parsed.to_dict()
-        health_summary = _summarize_sample_health(parsed, alerts)
+        health_summary = summarize_sample_health(parsed, alerts)
         self._telemetry_repo.upsert_node_snapshot(
             node.node_id,
             ts_ns=ts_ns,
@@ -221,61 +197,35 @@ class FleetObservabilityService:
             sampler_status=sampler_status,
             health_summary=health_summary,
         )
-        self._emit_node_telemetry(node.node_id, source_mode, active_run_id, sample_dict, health_summary)
+        self._emit(build_node_telemetry_sse_event(node.node_id, source_mode, active_run_id, sample_dict, health_summary))
         return sample_dict
 
-    # --- Incremental Cursor Pull Sync ---
+    # --- Incremental Cursor Pull Sync (Bounded Parallel I/O + Single-Batch Commit) ---
 
     def _reconciled_nodes(self) -> list[Node]:
         nodes = reconcile_stale_node_statuses(self._node_repo)
-        for node in nodes:
-            self._record_status_transition(node)
+        status_events = [ev for node in nodes if (ev := self._build_status_transition_event(node)) is not None]
+        if status_events:
+            self._event_repo.append_observability_events(status_events)
+            for ev in status_events:
+                self._emit({"type": "observability_alert", **ev.to_dict()})
         return nodes
 
-    def sync_once(self) -> dict[str, Any]:
-        nodes = self._reconciled_nodes()
-        now_mono = time.monotonic()
-        synced_nodes = 0
-        ingested_samples = 0
-        errors: dict[str, str] = {}
-
-        for node in nodes:
-            self._record_status_transition(node)
-            if node.status == NodeStatus.OFFLINE:
-                continue
-            try:
-                count = self.sync_node(node.node_id, refresh_metadata=self._metadata_due(node.node_id, now_mono))
-                synced_nodes += 1
-                ingested_samples += count
-            except Exception as exc:
-                errors[node.node_id] = str(exc)
-                logger.debug("Telemetry sync failed for node %s: %s", node.node_id, exc)
-
-        maintenance: dict[str, int] = {}
-        if now_mono - self._last_maintenance_mono >= self._maintenance_interval_sec:
-            self._last_maintenance_mono = now_mono
-            maintenance = self._telemetry_repo.run_rollup_and_retention()
-
-        return {
-            "synced_nodes": synced_nodes,
-            "ingested_samples": ingested_samples,
-            "errors": errors,
-            "maintenance": maintenance,
-        }
-
-    def sync_node(self, node_id: str, *, refresh_metadata: bool = False) -> int:
-        node = self._node_repo.get_node(node_id)
-        if node is None:
-            raise KeyError(f"Node not found: {node_id}")
-
-        snap = self._telemetry_repo.get_node_snapshot(node_id)
+    def _pull_node_payload(
+        self,
+        node: Node,
+        *,
+        snap: Mapping[str, Any] | None,
+        refresh_metadata: bool,
+        now_ns: int,
+        now_epoch_s: float,
+    ) -> NodePullResult:
         last_synced = int((snap or {}).get("last_synced_ts_ns") or 0)
         since_cursor = last_synced + 1 if last_synced > 0 else 0
 
         hist = self._telemetry_transport.telemetry_history(node, since_ts_ns=since_cursor, limit=500)
-        raw_samples = list(hist.get("samples") or ())
         parsed_samples: list[TelemetrySample] = []
-        for item in raw_samples:
+        for item in list(hist.get("samples") or ()):
             if not isinstance(item, Mapping):
                 continue
             try:
@@ -290,8 +240,200 @@ class FleetObservabilityService:
 
         if not parsed_samples:
             last_snap_ts = int((snap or {}).get("ts_ns") or 0)
-            if last_snap_ts <= 0 or (time.time_ns() - last_snap_ts) > int(self._sync_interval_sec * 2 * _NS_PER_SEC):
+            if last_snap_ts <= 0 or (now_ns - last_snap_ts) > int(self._sync_interval_sec * 2 * _NS_PER_SEC):
                 parsed_samples.append(self._telemetry_transport.collect_metrics(node))
+
+        max_ts = last_synced
+        if parsed_samples:
+            parsed_samples.sort(key=lambda s: int(s.ts_ns or 0))
+            for s in parsed_samples:
+                max_ts = max(max_ts, int(s.ts_ns or 0))
+
+        has_cached_sampler = bool(
+            isinstance((snap or {}).get("sampler_status"), Mapping) and (snap or {}).get("sampler_status")
+        )
+        heartbeat_fresh = is_recent_iso(
+            (snap or {}).get("updated_at") or node.last_seen_at,
+            now_epoch_s=now_epoch_s,
+            max_age_sec=2.0 * self._sync_interval_sec,
+        )
+        sampler_status: Mapping[str, Any] | None = None
+        if refresh_metadata or not (has_cached_sampler and heartbeat_fresh):
+            try:
+                sampler_status = self._telemetry_transport.telemetry_status(node)
+            except Exception:
+                sampler_status = None
+
+        processes: list[Mapping[str, Any]] | None = None
+        models: list[Mapping[str, Any]] | None = None
+        if refresh_metadata:
+            try:
+                raw_procs = self._lifecycle_transport.probe_processes(node).get("processes")
+                if isinstance(raw_procs, list):
+                    processes = [p for p in raw_procs if isinstance(p, Mapping)]
+            except Exception:
+                pass
+            try:
+                raw_mods = self._lifecycle_transport.probe_models(node).get("endpoints")
+                if isinstance(raw_mods, list):
+                    models = [m for m in raw_mods if isinstance(m, Mapping)]
+            except Exception:
+                pass
+
+        return NodePullResult(
+            node_id=node.node_id,
+            parsed_samples=tuple(parsed_samples),
+            max_ts=max_ts,
+            sampler_status=sampler_status,
+            processes=processes,
+            models=models,
+            refreshed_metadata=refresh_metadata,
+        )
+
+    def sync_once(self) -> dict[str, Any]:
+        nodes = self._reconciled_nodes()
+        online_nodes = [node for node in nodes if node.status != NodeStatus.OFFLINE]
+        now_mono = time.monotonic()
+        now_ns = time.time_ns()
+        now_epoch_s = now_ns / _NS_PER_SEC
+        synced_nodes = 0
+        ingested_samples = 0
+        errors: dict[str, str] = {}
+
+        if online_nodes:
+            snapshots_by_node = {str(s["node_id"]): s for s in self._telemetry_repo.list_node_snapshots()}
+            active_run_by_node: dict[str, str] = {}
+            refresh_by_node: dict[str, bool] = {}
+            for node in online_nodes:
+                lease = self._lease_repo.get_lease(node.node_id)
+                active_run_by_node[node.node_id] = lease.run_id if lease is not None else ""
+                refresh_by_node[node.node_id] = self._metadata_due(node.node_id, now_mono)
+
+            pulled_results: list[NodePullResult] = []
+            if len(online_nodes) == 1:
+                only = online_nodes[0]
+                try:
+                    pulled_results.append(
+                        self._pull_node_payload(
+                            only,
+                            snap=snapshots_by_node.get(only.node_id),
+                            refresh_metadata=refresh_by_node[only.node_id],
+                            now_ns=now_ns,
+                            now_epoch_s=now_epoch_s,
+                        )
+                    )
+                except Exception as exc:
+                    errors[only.node_id] = str(exc)
+                    logger.debug("Telemetry sync failed for node %s: %s", only.node_id, exc)
+            else:
+                workers = min(self._sync_max_workers, len(online_nodes))
+                futures: list[tuple[Node, Future[NodePullResult]]] = []
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for node in online_nodes:
+                        fut = pool.submit(
+                            self._pull_node_payload,
+                            node,
+                            snap=snapshots_by_node.get(node.node_id),
+                            refresh_metadata=refresh_by_node[node.node_id],
+                            now_ns=now_ns,
+                            now_epoch_s=now_epoch_s,
+                        )
+                        futures.append((node, fut))
+                    for node, fut in futures:
+                        try:
+                            pulled_results.append(fut.result())
+                        except Exception as exc:
+                            errors[node.node_id] = str(exc)
+                            logger.debug("Telemetry sync failed for node %s: %s", node.node_id, exc)
+
+            all_sample_rows: list[tuple[TelemetrySample, Mapping[str, Any]]] = []
+            all_emitted_alerts: list[ObservabilityEvent] = []
+            snapshot_updates: list[dict[str, Any]] = []
+            sse_node_events: list[dict[str, Any]] = []
+
+            for res in pulled_results:
+                synced_nodes += 1
+                if res.refreshed_metadata:
+                    self._last_metadata_mono[res.node_id] = now_mono
+                active_run_id = active_run_by_node.get(res.node_id, "")
+                source_mode = "experiment" if active_run_id else "idle"
+
+                latest_sample: TelemetrySample | None = None
+                latest_alerts: list[ObservabilityEvent] = []
+                for s in res.parsed_samples:
+                    all_sample_rows.append(
+                        (s, {"node_id": res.node_id, "source_mode": source_mode, "run_id": active_run_id or None})
+                    )
+                    raw_alerts, emitted = self._evaluate_alerts_in_memory(
+                        node_id=res.node_id, sample=s, run_id=active_run_id, now_mono=now_mono
+                    )
+                    latest_alerts = raw_alerts
+                    all_emitted_alerts.extend(emitted)
+                    latest_sample = s
+
+                if latest_sample is not None:
+                    sample_dict = latest_sample.to_dict()
+                    health_summary = summarize_sample_health(latest_sample, latest_alerts)
+                    snapshot_updates.append({
+                        "node_id": res.node_id, "ts_ns": int(latest_sample.ts_ns or 0),
+                        "source_mode": source_mode, "active_run_id": active_run_id,
+                        "sample": sample_dict, "processes": res.processes, "models": res.models,
+                        "sampler_status": res.sampler_status, "last_synced_ts_ns": res.max_ts,
+                        "health_summary": health_summary,
+                    })
+                    sse_node_events.append(
+                        build_node_telemetry_sse_event(res.node_id, source_mode, active_run_id, sample_dict, health_summary)
+                    )
+                elif res.sampler_status is not None or res.processes is not None or res.models is not None:
+                    snapshot_updates.append({
+                        "node_id": res.node_id, "source_mode": source_mode, "active_run_id": active_run_id,
+                        "processes": res.processes, "models": res.models, "sampler_status": res.sampler_status,
+                    })
+
+            if all_sample_rows:
+                ingested_samples = self._telemetry_repo.insert_node_samples(all_sample_rows)
+            if all_emitted_alerts:
+                self._event_repo.append_observability_events(all_emitted_alerts)
+            if snapshot_updates:
+                self._persist_snapshots_batch(snapshot_updates)
+
+            for ev in all_emitted_alerts:
+                self._emit({"type": "observability_alert", **ev.to_dict()})
+            for payload in sse_node_events:
+                self._emit(payload)
+
+        maintenance: dict[str, int] = {}
+        if now_mono - self._last_maintenance_mono >= self._maintenance_interval_sec:
+            self._last_maintenance_mono = now_mono
+            maintenance = self._telemetry_repo.run_rollup_and_retention()
+
+        return {
+            "synced_nodes": synced_nodes,
+            "ingested_samples": ingested_samples,
+            "errors": errors,
+            "maintenance": maintenance,
+        }
+
+    def _persist_snapshots_batch(self, snapshot_updates: list[dict[str, Any]]) -> None:
+        batch_fn = getattr(self._telemetry_repo, "upsert_node_snapshots_batch", None)
+        if callable(batch_fn):
+            batch_fn(snapshot_updates)
+            return
+        for upd in snapshot_updates:
+            item = dict(upd)
+            self._telemetry_repo.upsert_node_snapshot(str(item.pop("node_id")), **item)
+
+    def sync_node(self, node_id: str, *, refresh_metadata: bool = False) -> int:
+        node = self._node_repo.get_node(node_id)
+        if node is None:
+            raise KeyError(f"Node not found: {node_id}")
+        snap = self._telemetry_repo.get_node_snapshot(node_id)
+        now_ns = time.time_ns()
+        res = self._pull_node_payload(
+            node, snap=snap, refresh_metadata=refresh_metadata, now_ns=now_ns, now_epoch_s=now_ns / _NS_PER_SEC
+        )
+        if res.refreshed_metadata:
+            self._last_metadata_mono[node_id] = time.monotonic()
 
         lease = self._lease_repo.get_lease(node_id)
         active_run_id = lease.run_id if lease is not None else ""
@@ -300,72 +442,40 @@ class FleetObservabilityService:
         inserted = 0
         latest_sample: TelemetrySample | None = None
         latest_alerts: list[ObservabilityEvent] = []
-        max_ts = last_synced
-        if parsed_samples:
-            parsed_samples.sort(key=lambda s: int(s.ts_ns or 0))
+        if res.parsed_samples:
             batch = [
                 (s, {"node_id": node_id, "source_mode": source_mode, "run_id": active_run_id or None})
-                for s in parsed_samples
+                for s in res.parsed_samples
             ]
             inserted = self._telemetry_repo.insert_node_samples(batch)
-            for s in parsed_samples:
-                max_ts = max(max_ts, int(s.ts_ns or 0))
-                latest_alerts = self._evaluate_and_persist_alerts(
-                    node_id=node_id,
-                    sample=s,
-                    run_id=active_run_id,
+            emitted_all: list[ObservabilityEvent] = []
+            now_mono = time.monotonic()
+            for s in res.parsed_samples:
+                raw_alerts, emitted = self._evaluate_alerts_in_memory(
+                    node_id=node_id, sample=s, run_id=active_run_id, now_mono=now_mono
                 )
+                latest_alerts = raw_alerts
+                emitted_all.extend(emitted)
                 latest_sample = s
-
-        sampler_status: Mapping[str, Any] | None = None
-        try:
-            sampler_status = self._telemetry_transport.telemetry_status(node)
-        except Exception:
-            sampler_status = None
-
-        processes: list[Mapping[str, Any]] | None = None
-        models: list[Mapping[str, Any]] | None = None
-        if refresh_metadata:
-            self._last_metadata_mono[node_id] = time.monotonic()
-            try:
-                proc_res = self._lifecycle_transport.probe_processes(node)
-                raw_procs = proc_res.get("processes")
-                if isinstance(raw_procs, list):
-                    processes = [p for p in raw_procs if isinstance(p, Mapping)]
-            except Exception:
-                pass
-            try:
-                mod_res = self._lifecycle_transport.probe_models(node)
-                raw_mods = mod_res.get("endpoints")
-                if isinstance(raw_mods, list):
-                    models = [m for m in raw_mods if isinstance(m, Mapping)]
-            except Exception:
-                pass
+            if emitted_all:
+                self._event_repo.append_observability_events(emitted_all)
+                for ev in emitted_all:
+                    self._emit({"type": "observability_alert", **ev.to_dict()})
 
         if latest_sample is not None:
             sample_dict = latest_sample.to_dict()
-            health_summary = _summarize_sample_health(latest_sample, latest_alerts)
+            health_summary = summarize_sample_health(latest_sample, latest_alerts)
             self._telemetry_repo.upsert_node_snapshot(
-                node_id,
-                ts_ns=int(latest_sample.ts_ns or 0),
-                source_mode=source_mode,
-                active_run_id=active_run_id,
-                sample=sample_dict,
-                processes=processes,
-                models=models,
-                sampler_status=sampler_status,
-                last_synced_ts_ns=max_ts,
-                health_summary=health_summary,
+                node_id, ts_ns=int(latest_sample.ts_ns or 0), source_mode=source_mode,
+                active_run_id=active_run_id, sample=sample_dict, processes=res.processes,
+                models=res.models, sampler_status=res.sampler_status,
+                last_synced_ts_ns=res.max_ts, health_summary=health_summary,
             )
-            self._emit_node_telemetry(node_id, source_mode, active_run_id, sample_dict, health_summary)
-        elif sampler_status is not None or processes is not None or models is not None:
+            self._emit(build_node_telemetry_sse_event(node_id, source_mode, active_run_id, sample_dict, health_summary))
+        elif res.sampler_status is not None or res.processes is not None or res.models is not None:
             self._telemetry_repo.upsert_node_snapshot(
-                node_id,
-                source_mode=source_mode,
-                active_run_id=active_run_id,
-                processes=processes,
-                models=models,
-                sampler_status=sampler_status,
+                node_id, source_mode=source_mode, active_run_id=active_run_id,
+                processes=res.processes, models=res.models, sampler_status=res.sampler_status,
             )
         return inserted
 
@@ -378,8 +488,7 @@ class FleetObservabilityService:
         degraded = sum(1 for n in nodes if n.status == NodeStatus.DEGRADED)
         offline = sum(1 for n in nodes if n.status == NodeStatus.OFFLINE)
 
-        hbm_used_sum = 0.0
-        hbm_total_sum = 0.0
+        hbm_used_sum, hbm_total_sum = 0.0, 0.0
         hbm_peaks: list[float] = []
         utils: list[float] = []
         kv_usages: list[float] = []
@@ -405,72 +514,27 @@ class FleetObservabilityService:
             node_summaries.append(self.build_node_summary(snap, active_run_id=lease.run_id if lease else ""))
 
         recent_alerts = self._event_repo.query_observability_events(
-            since_ts_ns=time.time_ns() - 3600 * _NS_PER_SEC,
-            limit=50,
+            since_ts_ns=time.time_ns() - 3600 * _NS_PER_SEC, limit=50
         )
         critical_alerts = sum(1 for e in recent_alerts if e["severity"] == ObservabilitySeverity.CRITICAL.value)
         warn_alerts = sum(1 for e in recent_alerts if e["severity"] == ObservabilitySeverity.WARN.value)
 
         return {
-            "node_counts": {
-                "total": len(nodes),
-                "online": online,
-                "degraded": degraded,
-                "offline": offline,
-            },
+            "node_counts": {"total": len(nodes), "online": online, "degraded": degraded, "offline": offline},
             "hbm_used_gib": round(hbm_used_sum, 2) if hbm_total_sum > 0 else None,
             "hbm_total_gib": round(hbm_total_sum, 2) if hbm_total_sum > 0 else None,
             "hbm_peak_pct_max": round(max(hbm_peaks), 1) if hbm_peaks else None,
             "card_util_avg_pct": round(sum(utils) / len(utils), 1) if utils else None,
             "engine_kv_cache_usage_pct_avg": round(sum(kv_usages) / len(kv_usages), 1) if kv_usages else None,
             "active_run_ids": active_runs,
-            "alerts_1h": {
-                "critical": critical_alerts,
-                "warn": warn_alerts,
-                "total": critical_alerts + warn_alerts,
-            },
+            "alerts_1h": {"critical": critical_alerts, "warn": warn_alerts, "total": critical_alerts + warn_alerts},
             "recent_alerts": [e for e in recent_alerts if e["severity"] != ObservabilitySeverity.INFO.value][:12],
             "nodes": node_summaries,
         }
 
     @staticmethod
     def build_node_summary(snap: Mapping[str, Any], *, active_run_id: str = "") -> dict[str, Any]:
-        sample = snap.get("sample") if isinstance(snap.get("sample"), Mapping) else {}
-        models = snap.get("models") if isinstance(snap.get("models"), list) else []
-        online_models = sum(1 for m in models if isinstance(m, Mapping) and m.get("ok"))
-        health = snap.get("health_summary") if isinstance(snap.get("health_summary"), Mapping) else {}
-        return {
-            "node_id": snap.get("node_id", ""),
-            "ts_ns": int(snap.get("ts_ns") or 0),
-            "updated_at": snap.get("updated_at", ""),
-            "source_mode": "experiment" if active_run_id else str(snap.get("source_mode") or "idle"),
-            "active_run_id": active_run_id or str(snap.get("active_run_id") or ""),
-            "hbm_peak_pct": sample.get("hbm_peak_pct"),
-            "hbm_baseline_pct": sample.get("hbm_baseline_pct"),
-            "hbm_static_reserved_pct": sample.get("hbm_static_reserved_pct"),
-            "hbm_live_pct": health.get("hbm_live_pct"),
-            "hbm_used_gib": sample.get("hbm_used_gib"),
-            "hbm_total_gib": sample.get("hbm_total_gib"),
-            "card_util_avg_pct": sample.get("card_util_avg_pct"),
-            "card_util_imbalance_pct": sample.get("card_util_imbalance_pct"),
-            "card_temp_max_c": sample.get("card_temp_max_c"),
-            "card_power_total_w": sample.get("card_power_total_w"),
-            "host_ram_pct": sample.get("host_ram_pct"),
-            "ram_baseline_pct": sample.get("ram_baseline_pct"),
-            "ram_static_reserved_pct": sample.get("ram_static_reserved_pct"),
-            "ram_live_pct": health.get("ram_live_pct"),
-            "cpu_util_pct": sample.get("cpu_util_pct"),
-            "engine_kv_cache_usage_pct": sample.get("engine_kv_cache_usage_pct"),
-            "engine_cache_hit_rate": sample.get("engine_cache_hit_rate"),
-            "engine_running_requests": sample.get("engine_running_requests"),
-            "engine_queue_depth": sample.get("engine_queue_depth"),
-            "engine_retracted_total": sample.get("engine_retracted_total"),
-            "collector_status": sample.get("collector_status", ""),
-            "collector_error": sample.get("collector_error", ""),
-            "model_endpoint_count": online_models,
-            "health_level": health.get("level", "unknown"),
-            "alert_count": int(health.get("alert_count") or 0),
-        }
+        return build_node_summary_dict(snap, active_run_id=active_run_id)
 
     def get_node_observability(self, node_id: str) -> dict[str, Any]:
         node = next((item for item in self._reconciled_nodes() if item.node_id == node_id), None)
@@ -509,23 +573,12 @@ class FleetObservabilityService:
         win_sec = _WINDOW_SECONDS.get(win_key, 3600)
         eff_since = int(since_ts_ns) if since_ts_ns is not None else max(0, eff_until - win_sec * _NS_PER_SEC)
         series = self._telemetry_repo.query_node_telemetry(
-            node_id,
-            since_ts_ns=eff_since,
-            until_ts_ns=eff_until,
-            granularity=granularity,
-            limit=limit,
+            node_id, since_ts_ns=eff_since, until_ts_ns=eff_until, granularity=granularity, limit=limit
         )
         annotations = self._event_repo.query_observability_events(
-            node_id=node_id,
-            since_ts_ns=eff_since,
-            until_ts_ns=eff_until,
-            limit=100,
+            node_id=node_id, since_ts_ns=eff_since, until_ts_ns=eff_until, limit=100
         )
-        return {
-            **series,
-            "window": win_key,
-            "annotations": annotations,
-        }
+        return {**series, "window": win_key, "annotations": annotations}
 
     def probe_node_processes(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
         node = self._node_repo.get_node(node_id)
@@ -535,8 +588,7 @@ class FleetObservabilityService:
         raw_procs = res.get("processes")
         if isinstance(raw_procs, list):
             self._telemetry_repo.upsert_node_snapshot(
-                node_id,
-                processes=[p for p in raw_procs if isinstance(p, Mapping)],
+                node_id, processes=[p for p in raw_procs if isinstance(p, Mapping)]
             )
         return res
 
@@ -552,9 +604,7 @@ class FleetObservabilityService:
             raise KeyError(f"Node not found: {node_id}")
         status = dict(
             self._telemetry_transport.start_telemetry_sampler(
-                node,
-                interval_sec=interval_sec,
-                metrics_urls=metrics_urls,
+                node, interval_sec=interval_sec, metrics_urls=metrics_urls
             )
         )
         self._telemetry_repo.upsert_node_snapshot(node_id, sampler_status=status)
@@ -574,12 +624,12 @@ class FleetObservabilityService:
         prev = self._last_metadata_mono.get(node_id, 0.0)
         return prev <= 0.0 or (now_mono - prev) >= self._metadata_interval_sec
 
-    def _record_status_transition(self, node: Node) -> None:
+    def _build_status_transition_event(self, node: Node) -> ObservabilityEvent | None:
         with self._lock:
             prev = self._last_node_status.get(node.node_id)
             self._last_node_status[node.node_id] = node.status
         if prev is None or prev == node.status:
-            return
+            return None
         ts_ns = time.time_ns()
         if node.status == NodeStatus.OFFLINE:
             sev = ObservabilitySeverity.CRITICAL
@@ -587,8 +637,8 @@ class FleetObservabilityService:
             sev = ObservabilitySeverity.WARN
         else:
             sev = ObservabilitySeverity.INFO
-        ev = ObservabilityEvent(
-            event_id=_make_event_id(node.node_id, f"node_status_{node.status.value}", ts_ns),
+        return ObservabilityEvent(
+            event_id=make_observability_event_id(node.node_id, f"node_status_{node.status.value}", ts_ns),
             ts_ns=ts_ns,
             severity=sev,
             category="lifecycle",
@@ -597,28 +647,28 @@ class FleetObservabilityService:
             title=f"节点状态变更: {prev.value} → {node.status.value}",
             detail={"previous": prev.value, "current": node.status.value, "clock_skew_ms": node.clock_skew_ms},
         )
+
+    def _record_status_transition(self, node: Node) -> None:
+        ev = self._build_status_transition_event(node)
+        if ev is None:
+            return
         self._event_repo.append_observability_events([ev])
         self._emit({"type": "observability_alert", **ev.to_dict()})
 
-    def _evaluate_and_persist_alerts(
+    def _evaluate_alerts_in_memory(
         self,
         *,
         node_id: str,
         sample: TelemetrySample,
         run_id: str,
-    ) -> list[ObservabilityEvent]:
+        now_mono: float,
+    ) -> tuple[list[ObservabilityEvent], list[ObservabilityEvent]]:
         with self._lock:
             prev = self._last_samples.get(node_id)
             self._last_samples[node_id] = sample
-        raw_alerts = evaluate_telemetry_alerts(
-            sample,
-            prev_sample=prev,
-            node_id=node_id,
-            run_id=run_id,
-        )
+        raw_alerts = evaluate_telemetry_alerts(sample, prev_sample=prev, node_id=node_id, run_id=run_id)
         if not raw_alerts:
-            return []
-        now_mono = time.monotonic()
+            return [], []
         emitted: list[ObservabilityEvent] = []
         with self._lock:
             for ev in raw_alerts:
@@ -627,46 +677,20 @@ class FleetObservabilityService:
                 if last_at is None or (now_mono - last_at) >= self._alert_cooldown_sec:
                     self._last_alert_mono[key] = now_mono
                     emitted.append(ev)
+        return raw_alerts, emitted
+
+    def _evaluate_and_persist_alerts(
+        self,
+        *,
+        node_id: str,
+        sample: TelemetrySample,
+        run_id: str,
+    ) -> list[ObservabilityEvent]:
+        raw_alerts, emitted = self._evaluate_alerts_in_memory(
+            node_id=node_id, sample=sample, run_id=run_id, now_mono=time.monotonic()
+        )
         if emitted:
             self._event_repo.append_observability_events(emitted)
             for ev in emitted:
                 self._emit({"type": "observability_alert", **ev.to_dict()})
         return raw_alerts
-
-    def _emit_node_telemetry(
-        self,
-        node_id: str,
-        source_mode: str,
-        active_run_id: str,
-        sample_dict: Mapping[str, Any],
-        health_summary: Mapping[str, Any],
-    ) -> None:
-        self._emit(
-            {
-                "type": "node_telemetry",
-                "node_id": node_id,
-                "source_mode": source_mode,
-                "run_id": active_run_id,
-                "ts_ns": sample_dict.get("ts_ns"),
-                "hbm_peak_pct": sample_dict.get("hbm_peak_pct"),
-                "hbm_baseline_pct": sample_dict.get("hbm_baseline_pct"),
-                "hbm_static_reserved_pct": sample_dict.get("hbm_static_reserved_pct"),
-                "hbm_live_pct": health_summary.get("hbm_live_pct"),
-                "card_util_avg_pct": sample_dict.get("card_util_avg_pct"),
-                "card_util_imbalance_pct": sample_dict.get("card_util_imbalance_pct"),
-                "card_temp_max_c": sample_dict.get("card_temp_max_c"),
-                "card_power_total_w": sample_dict.get("card_power_total_w"),
-                "host_ram_pct": sample_dict.get("host_ram_pct"),
-                "ram_baseline_pct": sample_dict.get("ram_baseline_pct"),
-                "ram_static_reserved_pct": sample_dict.get("ram_static_reserved_pct"),
-                "ram_live_pct": health_summary.get("ram_live_pct"),
-                "cpu_util_pct": sample_dict.get("cpu_util_pct"),
-                "engine_kv_cache_usage_pct": sample_dict.get("engine_kv_cache_usage_pct"),
-                "engine_cache_hit_rate": sample_dict.get("engine_cache_hit_rate"),
-                "engine_running_requests": sample_dict.get("engine_running_requests"),
-                "engine_queue_depth": sample_dict.get("engine_queue_depth"),
-                "health_level": health_summary.get("level", "ok"),
-                "alert_count": health_summary.get("alert_count", 0),
-                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
-        )

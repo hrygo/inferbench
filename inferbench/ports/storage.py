@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
@@ -278,6 +278,11 @@ class NodeTelemetryRepoPort(Protocol):
         health_summary: Mapping[str, Any] | None = None,
     ) -> None: ...
 
+    def upsert_node_snapshots_batch(
+        self,
+        items: Sequence[Mapping[str, Any]],
+    ) -> int: ...
+
     def get_node_snapshot(self, node_id: str) -> dict[str, Any] | None: ...
 
     def list_node_snapshots(self) -> list[dict[str, Any]]: ...
@@ -357,3 +362,5 @@ class TelemetryStorePort(
     Protocol,
 ):
     """Composite control-plane time-series store for fleet & experiment observability."""
+
+    def close(self) -> None: ...
