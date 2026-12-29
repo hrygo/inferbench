@@ -518,6 +518,9 @@ class ControlPlaneService:
         }
 
     def _check_study_node_idle(self, node_id: str, device_indices: Any = ()) -> dict[str, Any]:
+        from inferbench.application.service_telemetry import slice_sample_for_devices
+        from inferbench.domain.models import TelemetrySample
+
         node = self.repo.get_node(node_id)
         if node is None:
             return {"idle": False, "stale": True, "reason": "node_missing", "node_id": node_id}
@@ -527,20 +530,83 @@ class ControlPlaneService:
             return {"idle": False, "lease_busy": True, "reason": "node_draining", "node_id": node_id}
         if self._is_study_node_busy(node_id):
             return {"idle": False, "lease_busy": True, "reason": "lease_conflict", "node_id": node_id}
+
         now_ns = time.time_ns()
+        fresh_window_ns = 60 * 1_000_000_000
+        latest: Mapping[str, Any] | None = None
         try:
-            samples = self.telemetry_store.query_telemetry(
-                node_ids=(node_id,),
-                since_ts_ns=now_ns - 60 * 1_000_000_000,
-                limit=5,
-            )
+            snap = self.telemetry_store.get_node_snapshot(node_id)
+            if isinstance(snap, Mapping):
+                snap_ts = int(snap.get("ts_ns") or 0)
+                snap_sample = snap.get("sample")
+                if snap_ts > 0 and (now_ns - snap_ts) <= fresh_window_ns and isinstance(snap_sample, Mapping) and snap_sample:
+                    latest = snap_sample
+            if latest is None:
+                res = self.telemetry_store.query_node_telemetry(
+                    node_id,
+                    since_ts_ns=max(0, now_ns - fresh_window_ns),
+                    until_ts_ns=now_ns,
+                    granularity="raw",
+                    limit=5,
+                )
+                raw_samples = res.get("samples") if isinstance(res, Mapping) else None
+                if isinstance(raw_samples, list) and raw_samples and isinstance(raw_samples[-1], Mapping):
+                    latest = raw_samples[-1]
         except Exception:
-            samples = []
-        latest = samples[-1] if samples else None
+            logger.debug("Study idle telemetry lookup failed for %s", node_id, exc_info=True)
+            latest = None
+
         if latest is not None:
-            running = int(latest.get("engine_running_requests") or 0) if isinstance(latest, Mapping) else int(getattr(latest, "engine_running_requests", 0) or 0)
-            queued = int(latest.get("engine_queue_depth") or 0) if isinstance(latest, Mapping) else int(getattr(latest, "engine_queue_depth", 0) or 0)
-            hbm_pct = float(latest.get("hbm_peak_pct") or latest.get("hbm_used_pct") or 0.0) if isinstance(latest, Mapping) else float(getattr(latest, "hbm_peak_pct", 0.0) or 0.0)
+            running = int(latest.get("engine_running_requests") or 0)
+            queued = int(latest.get("engine_queue_depth") or 0)
+            dev_list: list[int] = []
+            for raw_dev in device_indices or ():
+                try:
+                    dev_list.append(int(raw_dev))
+                except (TypeError, ValueError):
+                    pass
+            dev_tuple = tuple(sorted(set(dev_list)))
+            hbm_pct = float(latest.get("hbm_peak_pct") or latest.get("hbm_used_pct") or 0.0)
+            if dev_tuple and isinstance(latest.get("cards"), list) and latest.get("cards"):
+                scoped_hbm: float | None = None
+                try:
+                    parsed = TelemetrySample.from_dict(
+                        latest,
+                        defaults={"node_id": node_id, "vendor": node.vendor.value},
+                    )
+                    scoped_hbm, _scoped_util, _audit = slice_sample_for_devices(
+                        parsed,
+                        device_indices=dev_tuple,
+                    )
+                except (TypeError, ValueError):
+                    scoped_hbm = None
+                if scoped_hbm is None:
+                    if running > 0 or queued > 0:
+                        return {
+                            "idle": False,
+                            "stale": False,
+                            "lease_busy": False,
+                            "source": "telemetry",
+                            "node_id": node_id,
+                            "device_indices": list(dev_tuple),
+                            "engine_running_requests": running,
+                            "engine_queue_depth": queued,
+                            "hbm_peak_pct": None,
+                            "reason": "engine_busy",
+                        }
+                    return {
+                        "idle": False,
+                        "stale": True,
+                        "lease_busy": False,
+                        "source": "telemetry",
+                        "node_id": node_id,
+                        "device_indices": list(dev_tuple),
+                        "engine_running_requests": running,
+                        "engine_queue_depth": queued,
+                        "hbm_peak_pct": None,
+                        "reason": "device_telemetry_missing",
+                    }
+                hbm_pct = float(scoped_hbm)
             idle = running <= 0 and queued <= 0 and hbm_pct < 95.0
             return {
                 "idle": idle,
@@ -960,6 +1026,9 @@ class ControlPlaneService:
         if self._job_terminal_thread.is_alive():
             self._job_terminal_thread.join(timeout=2.0)
         self.fleet_observer.stop()
+        close_telemetry = getattr(self.telemetry_store, "close", None)
+        if callable(close_telemetry):
+            close_telemetry()
         self.mirror_store.close()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:

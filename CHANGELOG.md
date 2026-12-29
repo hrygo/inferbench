@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 修复
+- **100 节点规模遥测存储热路径重构与 Study 空闲探测修复（#209）**：拆分 `telemetry_sqlite.py` 为单写常驻连接 + `query_only=ON` 只读连接池（`_telemetry_conn_pool.py`）、按桶对齐且带 5 小时回溯下界保护的增量水位线 `1m`/`15m` Rollup 与部分索引 TTL 淘汰（`telemetry_maintenance.py`）及存储门面（均 `<= 800` LOC），确定性命中 `WITHOUT ROWID` 复合主键范围检索并修正 `engine_output_tok_s_max` 峰值口径；将 `FleetObservabilityService.sync_once()` 改造为有界并发拉取 + 单事务批量落库、单调样本时间戳告警防倒退并跳过新鲜心跳周期内的冗余 `telemetry_status` RPC；修复 `ControlPlaneService._check_study_node_idle()` 方法名漂移与设备卡遥测缺失假空闲盲区（失败关闭），并在 `shutdown()` 优雅释放遥测连接池。
+
 ## 2.3.0 — 2026-12-29
 
 ### 新增
