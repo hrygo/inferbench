@@ -37,7 +37,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self._db_path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
+        if write:
+            conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
         try:
             if write:
@@ -45,7 +46,13 @@ class StudySqliteRepo(StudyLifecycleMixin):
                 with conn:
                     yield conn
             else:
-                yield conn
+                # Hold a single WAL read snapshot across multi-table SELECTs (e.g. get_study)
+                # so concurrent writes never produce a torn StudyBundle (stale version + newer arms).
+                conn.execute("BEGIN")
+                try:
+                    yield conn
+                finally:
+                    conn.rollback()
         finally:
             conn.close()
     @staticmethod

@@ -422,6 +422,48 @@ def test_control_plane_retries_failed_real_experiment_and_reopens_same_experimen
         svc.shutdown()
 
 
+def test_study_sqlite_repo_read_snapshot_prevents_torn_bundle(tmp_path):
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.domain.study import Study, StudyArm, StudySuiteSpec, StudyTrack, StudyWave
+
+    repo = StudySqliteRepo(tmp_path / "snap.db")
+    study = Study(
+        study_id="STU-SNAP-1",
+        name="snapshot-test",
+        suite_spec=StudySuiteSpec(atoms=["baseline_smoke"]),
+    )
+    track = StudyTrack(track_id="TRK-SNAP-1", study_id=study.study_id, seq_no=1, name="T")
+    wave = StudyWave(wave_id="WAV-SNAP-1", track_id=track.track_id, wave_no=1, name="W1")
+    arm = StudyArm(
+        arm_id="ARM-SNAP-1",
+        study_id=study.study_id,
+        wave_id=wave.wave_id,
+        seq_no=1,
+        label="B0",
+    )
+    repo.create_study(study, [track], [wave], [arm])
+    v0 = repo.get_study(study.study_id).study.resource_version
+    with repo._connect(write=False) as conn:
+        seen_version = conn.execute(
+            "SELECT resource_version FROM studies WHERE study_id=?", (study.study_id,)
+        ).fetchone()[0]
+        assert seen_version == v0
+        repo.update_arm(
+            study.study_id,
+            arm.arm_id,
+            expected_study_version=v0,
+            updates={"status": "SWITCHING"},
+        )
+        seen_arm_status = conn.execute(
+            "SELECT status FROM study_arms WHERE study_id=? AND arm_id=?",
+            (study.study_id, arm.arm_id),
+        ).fetchone()[0]
+        assert seen_arm_status == "PENDING"
+    latest = repo.get_study(study.study_id)
+    assert latest.study.resource_version == v0 + 1
+    assert latest.find_arm("B0").status.value == "SWITCHING"
+
+
 def test_real_s4_runner_appends_verification_plan_and_falls_back_on_failed_soak(tmp_path):
     import time
 
