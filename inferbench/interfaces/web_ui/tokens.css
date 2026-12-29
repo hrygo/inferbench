@@ -437,6 +437,10 @@ html[data-theme="dark"] {
     --cyan-text: var(--p-cyan-400);
     --cyan-soft: rgba(0, 210, 254, 0.12);
     --cyan-border: rgba(56, 189, 248, 0.28);
+    --violet: #A78BFA;
+    --violet-soft: rgba(167, 139, 250, 0.16);
+    --violet-border: rgba(167, 139, 250, 0.34);
+    --violet-text: #C4B5FD;
 
     --indigo: var(--p-indigo-400);
     --indigo-soft: rgba(129, 140, 248, 0.18);

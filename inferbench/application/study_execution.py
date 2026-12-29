@@ -29,14 +29,20 @@ class ExperimentStudyRunner:
     """Create one real Experiment per arm, attach its Run, and reconcile terminal results."""
 
     def __init__(self, repo: Any, *, plan: Callable[..., dict[str, Any]], confirm: Callable[..., dict[str, Any]],
-                 get_job: Callable[[str], dict[str, Any]], lease_ttl_sec: int = 7200, poll_interval_sec: float = 0.05,
+                 get_job: Callable[[str], dict[str, Any]], lease_ttl_sec: int = 7200, poll_interval_sec: float = 1.0,
                  max_wait_sec: float = 14400.0, event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
                  list_jobs: Callable[[], list[dict[str, Any]]] | None = None, arm_metadata: Callable[[StudyArm], Mapping[str, Any]] | None = None,
-                 verdict_evaluator: Callable[[Any, StudyArm, Mapping[str, Any]], str] | None = None):
+                 verdict_evaluator: Callable[[Any, StudyArm, Mapping[str, Any]], str] | None = None,
+                 get_experiment: Callable[[str], dict[str, Any]] | None = None,
+                 abort_experiment: Callable[..., Any] | None = None,
+                 on_arm_run_terminal: Callable[[str, str], Any] | None = None):
         self.repo = repo
         self._plan = plan
         self._confirm = confirm
         self._get_job = get_job
+        self._get_experiment = get_experiment
+        self._abort_experiment = abort_experiment
+        self._on_arm_run_terminal = on_arm_run_terminal
         self.lease_ttl_sec = max(1, int(lease_ttl_sec))
         self.poll_interval_sec = max(0.01, float(poll_interval_sec))
         self.max_wait_sec = max(0.1, float(max_wait_sec))
@@ -46,8 +52,15 @@ class ExperimentStudyRunner:
         self._verdict_evaluator = verdict_evaluator
         self._stop = threading.Event()
         self._threads: dict[str, threading.Thread] = {}
+        self._wake_events: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
         self.last_errors: list[str] = []
+
+    def notify_job_terminal(self, job_id: str, _job: Mapping[str, Any] | None = None) -> None:
+        with self._lock:
+            ev = self._wake_events.get(str(job_id))
+        if ev is not None:
+            ev.set()
 
     def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_callback is not None:
@@ -74,7 +87,7 @@ class ExperimentStudyRunner:
                 time.sleep(0.02)
         raise RuntimeError(f"could not persist arm dispatch after concurrent updates: {last}")
 
-    def _attach(self, study_id: str, arm_id: str, run_id: str, *, run_kind: str = "primary") -> StudyArmRun:
+    def _attach(self, study_id: str, arm_id: str, run_id: str, *, run_kind: str = "primary", replicate_idx: int = 1) -> StudyArmRun:
         last: Exception | None = None
         for _ in range(6):
             bundle, _arm = self._current(study_id, arm_id)
@@ -82,13 +95,67 @@ class ExperimentStudyRunner:
             if existing is not None:
                 return existing
             try:
-                return self.repo.attach_arm_run(StudyArmRun(arm_id=arm_id, run_id=run_id, run_kind=run_kind, status="RUNNING", is_active=True), expected_study_version=bundle.study.resource_version)
+                return self.repo.attach_arm_run(StudyArmRun(arm_id=arm_id, run_id=run_id, replicate_idx=int(replicate_idx), run_kind=run_kind, status="RUNNING", is_active=True), expected_study_version=bundle.study.resource_version)
             except OptimisticLockError as exc:
                 last = exc
                 time.sleep(0.02)
         raise RuntimeError(f"could not attach StudyArmRun after concurrent updates: {last}")
 
-    def launch(self, arm: StudyArm) -> dict[str, Any]:
+    def _build_compose_kwargs(self, study: Any, arm: StudyArm) -> dict[str, Any]:
+        suite = study.suite_spec
+        subset = arm.role == ArmRole.QUALITY_ANCHOR and bool(arm.lightweight_atoms)
+        atom_ids = list(arm.lightweight_atoms) if subset else list(suite.atoms)
+        invariants = dict(study.common_invariants or {})
+        load_mode = str(invariants.get("load_mode") or "remote")
+        exec_policy: dict[str, Any] = {
+            "ignore_eos": bool(suite.ignore_eos_perf),
+            "warmup_requests": int(suite.warmup_requests),
+            "seed": int(suite.prompt_seed),
+        }
+        for k, v in invariants.items():
+            if str(k).startswith("cache_cleanup_"):
+                exec_policy[k] = v
+        overrides: dict[str, dict[str, Any]] = {}
+        from inferbench.domain.atom_registry import ATOM_DECLARATIONS
+
+        for aid in atom_ids:
+            ov: dict[str, Any] = {}
+            if aid in suite.max_tokens_by_atom:
+                ov["max_tokens"] = int(suite.max_tokens_by_atom[aid])
+            if aid in suite.rounds_by_atom:
+                decl = ATOM_DECLARATIONS.get(aid)
+                is_multiturn = decl is not None and ("multiturn" in aid or "session" in aid or "conversation" in str(getattr(decl, "profile", "")))
+                if is_multiturn:
+                    ov.setdefault("extra_params", {})["turns_per_user"] = int(suite.rounds_by_atom[aid])
+                else:
+                    ov["num_requests"] = int(suite.rounds_by_atom[aid])
+            if ov:
+                overrides[aid] = ov
+        return {
+            "node_id": "",
+            "service_id": arm.service_id,
+            "atom_ids": atom_ids,
+            "engine": "auto",
+            "load_mode": load_mode,
+            "execution_policy": exec_policy,
+            "overrides": overrides or None,
+            "name": f"{study.name} / {arm.label}",
+            "description": f"Study {study.study_id} arm {arm.arm_id} suite execution",
+        }
+
+    def _experiment_version(self, experiment_id: str) -> int:
+        if self._get_experiment is None:
+            return 1
+        try:
+            exp = self._get_experiment(experiment_id)
+            if isinstance(exp, Mapping):
+                inner = exp.get("experiment") if isinstance(exp.get("experiment"), Mapping) else exp
+                return int(inner.get("resource_version") or 1)
+        except Exception:
+            pass
+        return 1
+
+    def launch(self, arm: StudyArm, *, replicate_idx: int = 1) -> dict[str, Any]:
         bundle, current = self._current(arm.study_id, arm.arm_id)
         study = bundle.study
         if not arm.service_id:
@@ -96,28 +163,37 @@ class ExperimentStudyRunner:
         if not study.suite_spec.atoms:
             raise ValueError("Study suite has no executable atoms")
         retry_count = int(current.retry_count or 0)
+        rep = max(1, int(replicate_idx))
         run_kind = "retry" if retry_count > 0 else "primary"
-        idempotency_key = f"study:{study.study_id}:{arm.arm_id}:retry:{retry_count}" if run_kind == "retry" else f"study:{study.study_id}:{arm.arm_id}:primary"
+        attempt_no = sum(1 for r in bundle.arm_runs_for(arm.arm_id) if int(r.replicate_idx) == rep and r.run_kind in ("primary", "retry")) + 1
+        idempotency_key = f"study:{study.study_id}:{arm.arm_id}:r{rep}:a{attempt_no}"
         experiment_id = str(current.experiment_id or "")
         if not experiment_id:
-            spec = compose_experiment_spec(node_id="", service_id=arm.service_id, atom_ids=list(study.suite_spec.atoms),
-                engine="auto", load_mode="remote", name=f"{study.name} / {arm.label}",
-                description=f"Study {study.study_id} arm {arm.arm_id} suite execution")
+            spec = compose_experiment_spec(**self._build_compose_kwargs(study, arm))
             planned = self._plan(spec, actor=ActorKind.DSH_AGENT, owner_name=study.owner_name or "study")
             experiment_id = str(planned["experiment"]["experiment_id"])
             self._update_latest(study.study_id, arm.arm_id, {"experiment_id": experiment_id, "started_at": current.started_at or utc_now()})
+        exp_ver = self._experiment_version(experiment_id)
         confirm_kwargs: dict[str, Any] = {}
-        if run_kind == "retry":
+        if run_kind == "retry" or rep > 1 or attempt_no > 1:
             confirm_kwargs["allow_terminal_existing"] = True
-        job = self._confirm(experiment_id, expected_version=1, idempotency_key=idempotency_key, actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec, **confirm_kwargs)
+        job = self._confirm(experiment_id, expected_version=exp_ver, idempotency_key=idempotency_key, actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec, **confirm_kwargs)
         run_id = str(job.get("run_id") or (job.get("run") or {}).get("run_id") or "")
         job_id = str(job.get("job_id") or "")
         if not run_id or not job_id:
             raise RuntimeError("Experiment confirmation returned no durable job/run identity")
-        self._attach(study.study_id, arm.arm_id, run_id, run_kind=run_kind)
+        try:
+            self._attach(study.study_id, arm.arm_id, run_id, run_kind=run_kind, replicate_idx=rep)
+        except Exception:
+            if self._abort_experiment is not None:
+                try:
+                    self._abort_experiment(experiment_id, reason="attach_arm_run failed", actor=ActorKind.DSH_AGENT)
+                except Exception:
+                    pass
+            raise
         self._start_reconciler(study.study_id, arm.arm_id, experiment_id, run_id, job_id)
-        self._emit("study.arm.execution_started", {"study_id": study.study_id, "arm_id": arm.arm_id, "experiment_id": experiment_id, "run_id": run_id, "run_kind": run_kind})
-        return {"ok": True, "experiment_id": experiment_id, "run_id": run_id, "job_id": job_id}
+        self._emit("study.arm.execution_started", {"study_id": study.study_id, "arm_id": arm.arm_id, "experiment_id": experiment_id, "run_id": run_id, "run_kind": run_kind, "replicate_idx": rep})
+        return {"ok": True, "experiment_id": experiment_id, "run_id": run_id, "job_id": job_id, "replicate_idx": rep}
 
     def __call__(self, arm: StudyArm) -> dict[str, Any]:
         return self.launch(arm)
@@ -137,7 +213,8 @@ class ExperimentStudyRunner:
         if str((planned.get("experiment") or {}).get("experiment_id") or "") != arm.experiment_id:
             raise RuntimeError("S4 verification plan was not appended to the arm's existing Experiment")
         job = self._confirm(
-            arm.experiment_id, expected_version=1, idempotency_key=f"study:{study_id}:{arm_id}:s4:{attempt}",
+            arm.experiment_id, expected_version=self._experiment_version(arm.experiment_id),
+            idempotency_key=f"study:{study_id}:{arm_id}:s4:{attempt}",
             actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec, allow_terminal_existing=True,
         )
         run_id = str(job.get("run_id") or (job.get("run") or {}).get("run_id") or "")
@@ -202,7 +279,7 @@ class ExperimentStudyRunner:
             except Exception:
                 metadata = {}
             for key, value in metadata.items():
-                if value is not None and key in {"hardware_class_fingerprint", "node_identity"}:
+                if value is not None and key in {"hardware_class_fingerprint", "node_identity", "total_allocated_gpus"}:
                     enriched.setdefault(key, value)
         return enriched
 
@@ -219,14 +296,33 @@ class ExperimentStudyRunner:
                     detail["verdict_evaluation_error"] = f"{type(exc).__name__}: {exc}"
         detail = {**detail, "experiment_id": experiment_id, "run_id": run_id, "job_id": str(job.get("job_id") or "")}
         run_status = "COMPLETED" if arm_status == ArmStatus.COMPLETED.value else ("ABORTED" if arm_status == ArmStatus.ABORTED.value else "FAILED")
+        target_reps = max(1, int(bundle.study.suite_spec.replicates or 1))
+        done_reps_before = {
+            int(r.replicate_idx) for r in bundle.arm_runs_for(arm_id)
+            if r.run_kind in ("primary", "retry") and r.status == "COMPLETED"
+        }
+        cur_run_rec = next((r for r in bundle.arm_runs_for(arm_id) if r.run_id == run_id), None)
+        cur_rep = int(cur_run_rec.replicate_idx) if cur_run_rec is not None else 1
+        all_reps_done = run_status == "COMPLETED" and len(done_reps_before | {cur_rep}) >= target_reps
         last: Exception | None = None
         for _ in range(6):
             bundle, arm = self._current(study_id, arm_id)
             if arm.status != ArmStatus.EXECUTING:
                 return
             try:
-                self.repo.complete_arm_execution(study_id, arm_id, run_id, expected_study_version=bundle.study.resource_version, arm_status=arm_status, verdict=verdict, verdict_detail=detail, run_status=run_status)
-                self._emit("study.arm.execution_finished", {"study_id": study_id, "arm_id": arm_id, "experiment_id": experiment_id, "run_id": run_id, "status": run_status, "verdict": verdict})
+                if target_reps > 1 and run_status == "COMPLETED" and not all_reps_done and hasattr(self.repo, "complete_arm_run"):
+                    self.repo.complete_arm_run(study_id, arm_id, run_id, expected_study_version=bundle.study.resource_version, run_status=run_status, run_summary_meta=detail)
+                elif target_reps > 1 and hasattr(self.repo, "complete_arm_run") and hasattr(self.repo, "finalize_arm"):
+                    self.repo.complete_arm_run(study_id, arm_id, run_id, expected_study_version=bundle.study.resource_version, run_status=run_status, run_summary_meta=detail)
+                    self.repo.finalize_arm(study_id, arm_id, expected_study_version=self.repo.get_study(study_id).study.resource_version, arm_status=arm_status, verdict=verdict, verdict_detail=detail)
+                else:
+                    self.repo.complete_arm_execution(study_id, arm_id, run_id, expected_study_version=bundle.study.resource_version, arm_status=arm_status, verdict=verdict, verdict_detail=detail, run_status=run_status)
+                self._emit("study.arm.execution_finished", {"study_id": study_id, "arm_id": arm_id, "experiment_id": experiment_id, "run_id": run_id, "status": run_status, "verdict": verdict, "replicate_idx": cur_rep})
+                if self._on_arm_run_terminal is not None:
+                    try:
+                        self._on_arm_run_terminal(study_id, arm_id)
+                    except Exception:
+                        pass
                 return
             except OptimisticLockError as exc:
                 last = exc
@@ -235,6 +331,9 @@ class ExperimentStudyRunner:
 
     def _reconcile(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job_id: str) -> None:
         deadline = time.monotonic() + self.max_wait_sec
+        wake_ev = threading.Event()
+        with self._lock:
+            self._wake_events[job_id] = wake_ev
         try:
             while not self._stop.is_set():
                 job = self._get_job(job_id)
@@ -244,10 +343,14 @@ class ExperimentStudyRunner:
                 if time.monotonic() >= deadline:
                     self._finish(study_id, arm_id, experiment_id, run_id, {"job_id": job_id, "status": "failed", "error": "Study arm execution timed out"})
                     return
-                self._stop.wait(self.poll_interval_sec)
+                wake_ev.wait(self.poll_interval_sec)
+                wake_ev.clear()
         except Exception as exc:
             self.last_errors.append(f"{type(exc).__name__}: {exc}")
             self._emit("study.arm.execution_reconcile_failed", {"study_id": study_id, "arm_id": arm_id, "run_id": run_id, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            with self._lock:
+                self._wake_events.pop(job_id, None)
 
     def _finish_s4(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job: Mapping[str, Any]) -> None:
         status = str(job.get("status") or "")
@@ -279,6 +382,9 @@ class ExperimentStudyRunner:
 
     def _reconcile_s4(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job_id: str) -> None:
         deadline = time.monotonic() + self.max_wait_sec
+        wake_ev = threading.Event()
+        with self._lock:
+            self._wake_events[job_id] = wake_ev
         try:
             while not self._stop.is_set():
                 job = self._get_job(job_id)
@@ -288,16 +394,23 @@ class ExperimentStudyRunner:
                 if time.monotonic() >= deadline:
                     self._finish_s4(study_id, arm_id, experiment_id, run_id, {"job_id": job_id, "status": "failed", "error": "S4 verification timed out"})
                     return
-                self._stop.wait(self.poll_interval_sec)
+                wake_ev.wait(self.poll_interval_sec)
+                wake_ev.clear()
         except Exception as exc:
             self.last_errors.append(f"{type(exc).__name__}: {exc}")
             self._emit("study.s4.execution_reconcile_failed", {"study_id": study_id, "arm_id": arm_id, "run_id": run_id, "error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            with self._lock:
+                self._wake_events.pop(job_id, None)
 
     def close(self, timeout_sec: float = 2.0) -> None:
         self._stop.set()
         deadline = time.monotonic() + timeout_sec
         with self._lock:
             threads = list(self._threads.values())
+            wakes = list(self._wake_events.values())
+        for ev in wakes:
+            ev.set()
         for thread in threads:
             remaining = max(0.0, deadline - time.monotonic())
             if thread.is_alive():
@@ -313,6 +426,8 @@ class ExperimentStudyRunner:
         if len(parts) == 4 and parts[3] == "primary":
             return parts[1], parts[2]
         if len(parts) == 5 and parts[3] == "retry" and parts[4].isdigit():
+            return parts[1], parts[2]
+        if len(parts) == 5 and parts[3].startswith("r") and parts[3][1:].isdigit() and parts[4].startswith("a") and parts[4][1:].isdigit():
             return parts[1], parts[2]
         return None
 

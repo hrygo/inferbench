@@ -2,49 +2,43 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
 import os
 import secrets
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
+from inferbench.application.study_gate_tokens import (
+    GateToken,
+)
+from inferbench.application.study_gate_tokens import (
+    mint_gate_token as _mint_gate_token,
+)
+from inferbench.application.study_gate_tokens import (
+    verify_gate_token as _verify_gate_token,
+)
 from inferbench.domain.study import (
     ArmStatus,
     ArmVerdict,
     PendingGateKind,
     PreflightCheck,
-    S4VerificationStatus,
     StudyArm,
     StudyArmRun,
     StudyStatus,
     StudyWaiver,
+    TrackStatus,
     WaiverCode,
     WaveStatus,
     utc_now,
 )
-from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
-
-
-def _b64(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-
-
-@dataclass(frozen=True)
-class GateToken:
-    token: str
-    token_hash: str
-    expires_at: int
+from inferbench.ports.errors import (
+    EndpointUnreachableError,
+    LeaseConflictError,
+    OptimisticLockError,
+    ParamDriftError,
+)
 
 
 class StudyOrchestrator:
@@ -60,6 +54,7 @@ class StudyOrchestrator:
         event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
         is_node_busy: Callable[[str], bool] | None = None,
         lease_acquirer: Callable[[str, str], Any] | None = None,
+        target_resolver: Callable[[Any, StudyArm], tuple[str, str] | None] | None = None,
         max_retries: int = 2, gate_token_ttl_sec: int = 900, stable_match_count: int = 2,
     ) -> None:
         self.repo = repo
@@ -87,6 +82,7 @@ class StudyOrchestrator:
         self.event_callback = event_callback
         self.is_node_busy = is_node_busy or (lambda _node: False)
         self.lease_acquirer = lease_acquirer
+        self.target_resolver = target_resolver
         self.max_retries = int(max_retries)
         self.gate_token_ttl_sec, self._stable_match_count = int(gate_token_ttl_sec), max(1, int(stable_match_count))
         self._stable_ready: dict[str, Any] = {}
@@ -109,20 +105,14 @@ class StudyOrchestrator:
         ttl_sec: int | None = None,
         now: int | None = None,
     ) -> GateToken:
-        ts = int(time.time() if now is None else now)
-        exp = ts + int(ttl_sec if ttl_sec is not None else self.gate_token_ttl_sec)
-        payload = {
-            "v": 1,
-            "study_id": study_id,
-            "arm_id": arm_id,
-            "fingerprint_hash": expected_fingerprint_hash,
-            "exp": exp,
-            "nonce": uuid.uuid4().hex,
-        }
-        body = _b64(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        sig = _b64(hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest())
-        token = f"v1.{body}.{sig}"
-        return GateToken(token, hashlib.sha256(token.encode("utf-8")).hexdigest(), exp)
+        return _mint_gate_token(
+            self._secret,
+            study_id,
+            arm_id,
+            expected_fingerprint_hash,
+            ttl_sec=int(ttl_sec if ttl_sec is not None else self.gate_token_ttl_sec),
+            now=now,
+        )
 
     def verify_gate_token(
         self,
@@ -134,27 +124,15 @@ class StudyOrchestrator:
         expected_fingerprint_hash: str | None = None,
         now: int | None = None,
     ) -> bool:
-        try:
-            version, body, sig = str(token).split(".", 2)
-            if version != "v1":
-                return False
-            expected_sig = _b64(hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest())
-            if not hmac.compare_digest(sig, expected_sig):
-                return False
-            payload = json.loads(_unb64(body).decode("utf-8"))
-            if payload.get("study_id") != study_id or payload.get("arm_id") != arm_id:
-                return False
-            if int(payload.get("exp", 0)) <= int(time.time() if now is None else now):
-                return False
-            if expected_fingerprint_hash is not None and payload.get("fingerprint_hash") != expected_fingerprint_hash:
-                return False
-            if stored_hash and not hmac.compare_digest(
-                hashlib.sha256(str(token).encode("utf-8")).hexdigest(), stored_hash
-            ):
-                return False
-            return True
-        except Exception:
-            return False
+        return _verify_gate_token(
+            self._secret,
+            token,
+            study_id=study_id,
+            arm_id=arm_id,
+            stored_hash=stored_hash,
+            expected_fingerprint_hash=expected_fingerprint_hash,
+            now=now,
+        )
 
     def _release(self, study_id: str, runs: Sequence[StudyArmRun]) -> None:
         active = [r for r in runs if r.is_active]
@@ -186,6 +164,7 @@ class StudyOrchestrator:
         fingerprint_hash: str = "",
         ttl_sec: int | None = None,
         switch_mode_override: str | None = None,
+        auto_resume_if_idle: bool = False,
     ) -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         arm = bundle.find_arm(arm_ref)
@@ -203,7 +182,11 @@ class StudyOrchestrator:
             new_status=StudyStatus.WAITING_GATE,
             pending_gate_kind=PendingGateKind.ARM_SWITCH,
             pending_target_id=arm.arm_id,
-            updates={"gate_token_hash": token.token_hash},
+            updates={
+                "gate_token_hash": token.token_hash,
+                "gate_opened_at": utc_now(),
+                "auto_resume_if_idle": bool(auto_resume_if_idle),
+            },
         )
         arm2 = self.repo.update_arm(
             study_id,
@@ -279,6 +262,41 @@ class StudyOrchestrator:
         self._emit_status(study_id, from_status, out_study)
         return out_study
 
+    def validate_live_reprobe(
+        self, study_id: str, *, target_arm_ref: str | None = None, expected_fingerprint_ack: str | None = None
+    ) -> dict[str, Any]:
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        arm = bundle.find_arm(target_arm_ref or study.pending_target_id or "")
+        if arm is None:
+            raise KeyError(target_arm_ref or study.pending_target_id or "")
+        target = self.target_resolver(bundle, arm) if self.target_resolver else None
+        node_ids = [target[0]] if target and target[0] else []
+        endpoint = target[1] if target and target[1] else ""
+        if self.preflight is None or not hasattr(self.preflight, "probe_arm_readonly"):
+            raise EndpointUnreachableError("live reprobe adapter is unavailable")
+        probe = self.preflight.probe_arm_readonly(arm, endpoint=endpoint, node_ids=node_ids)
+        if not probe.get("reachable"):
+            raise EndpointUnreachableError(f"target endpoint unreachable for arm {arm.label}: {endpoint or 'none'}")
+        obs_fp = str(probe.get("observed_fingerprint_hash") or "")
+        exp_fp = str(probe.get("expected_fingerprint_hash") or "")
+        param_diff = dict(probe.get("param_diff") or {})
+        ack_mismatch = bool(expected_fingerprint_ack and expected_fingerprint_ack != obs_fp)
+        if param_diff or ack_mismatch:
+            env_waived = any(
+                w.waiver_code == WaiverCode.COMPARABILITY_ENV_MISMATCH
+                and (w.arm_id is None or w.arm_id == arm.arm_id)
+                for w in bundle.waivers
+            )
+            if not env_waived:
+                raise ParamDriftError(
+                    f"live fingerprint drift detected for arm {arm.label}: {sorted(param_diff.keys()) or ['ack_mismatch']}",
+                    param_diff=param_diff,
+                    observed_fingerprint=obs_fp,
+                    expected_fingerprint=exp_fp,
+                )
+        return probe
+
     def resume(
         self,
         study_id: str,
@@ -288,6 +306,8 @@ class StudyOrchestrator:
         approved_wave_arms: list[dict[str, Any]] | None = None,
         target_arm_ref: str | None = None,
         switch_mode_override: str | None = None,
+        confirm_mode: str | None = None,
+        expected_fingerprint_ack: str | None = None,
         actor_name: str = "human",
     ) -> Any:
         bundle = self.repo.get_study(study_id)
@@ -299,27 +319,49 @@ class StudyOrchestrator:
             arm = bundle.find_arm(target_arm_ref or study.pending_target_id or "")
             if arm is None:
                 raise KeyError(target_arm_ref or study.pending_target_id or "")
-            if not token or not study.gate_token_hash:
-                raise PermissionError("gate_token required for arm switch gate")
-            report = dict(arm.preflight_report or {})
-            if "_gate_expected_fingerprint_hash" not in report:
-                raise PermissionError("gate fingerprint binding missing")
-            expected_fp = str(report.get("_gate_expected_fingerprint_hash") or "")
-            if not self.verify_gate_token(
-                token,
-                study_id=study_id,
-                arm_id=arm.arm_id,
-                stored_hash=study.gate_token_hash,
-                expected_fingerprint_hash=expected_fp,
-            ):
-                raise PermissionError("invalid or expired gate_token")
+            if confirm_mode == "live_reprobe":
+                probe = self.validate_live_reprobe(
+                    study_id,
+                    target_arm_ref=arm.arm_id,
+                    expected_fingerprint_ack=expected_fingerprint_ack,
+                )
+                cur_bundle = self.repo.get_study(study_id)
+                self.repo.update_arm(
+                    study_id,
+                    arm.arm_id,
+                    expected_study_version=cur_bundle.study.resource_version,
+                    updates={
+                        "preflight_report": {
+                            **dict(arm.preflight_report or {}),
+                            "live_reprobe": probe,
+                            "confirmed_by": actor_name,
+                            "confirmed_at": utc_now(),
+                        }
+                    },
+                )
+                expected_version = self.repo.get_study(study_id).study.resource_version
+            else:
+                if not token or not study.gate_token_hash:
+                    raise PermissionError("gate_token required for arm switch gate")
+                report = dict(arm.preflight_report or {})
+                if "_gate_expected_fingerprint_hash" not in report:
+                    raise PermissionError("gate fingerprint binding missing")
+                expected_fp = str(report.get("_gate_expected_fingerprint_hash") or "")
+                if not self.verify_gate_token(
+                    token,
+                    study_id=study_id,
+                    arm_id=arm.arm_id,
+                    stored_hash=study.gate_token_hash,
+                    expected_fingerprint_hash=expected_fp,
+                ):
+                    raise PermissionError("invalid or expired gate_token")
             resumed = self._complete_arm_switch_resume(
                 study_id,
                 expected_version=expected_version,
                 target_arm_ref=arm.arm_id,
                 switch_mode_override=switch_mode_override,
             )
-            self._emit("study.resumed", {"study_id": study_id, "actor": actor_name, "resource_version": resumed.resource_version})
+            self._emit("study.resumed", {"study_id": study_id, "actor": actor_name, "confirm_mode": confirm_mode or "gate_token", "resource_version": resumed.resource_version})
             return resumed
         if study.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
             wave_id = str(study.pending_target_id or "")
@@ -366,6 +408,16 @@ class StudyOrchestrator:
                 matching = [w for w in bundle.waivers if w.arm_id is None or w.arm_id in target_arms]
                 if not matching:
                     raise PermissionError("a waiver scoped to the pending target is required before resuming this gate")
+            if study.pending_gate_kind == PendingGateKind.TRACK_WINNER and study.pending_target_id:
+                cur_b = self.repo.get_study(study_id)
+                finals_track = next((t for t in cur_b.tracks if t.track_id == study.pending_target_id), None)
+                if finals_track is not None and finals_track.status == TrackStatus.DRAFT:
+                    self.repo.update_track(study_id, finals_track.track_id, expected_study_version=cur_b.study.resource_version, updates={"status": TrackStatus.RUNNING})
+                    expected_version = self.repo.get_study(study_id).study.resource_version
+                for fw in self.repo.get_study(study_id).waves:
+                    if fw.track_id == study.pending_target_id and fw.status in (WaveStatus.DRAFT, WaveStatus.PROPOSED):
+                        self.repo.update_wave(study_id, fw.wave_id, expected_study_version=self.repo.get_study(study_id).study.resource_version, updates={"status": WaveStatus.RUNNING})
+                        expected_version = self.repo.get_study(study_id).study.resource_version
             out_study = self.repo.transition_study(
                 study_id,
                 expected_version=expected_version,
@@ -417,22 +469,51 @@ class StudyOrchestrator:
         node_ids: Sequence[str] = (),
         dry_run: bool = False,
         atoms: Sequence[str] | None = None,
+        dispatch: bool = True,
     ) -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         arm = bundle.find_arm(arm_ref)
         if arm is None:
             raise KeyError(arm_ref)
+        if dry_run:
+            if self.preflight is not None and hasattr(self.preflight, "probe_arm_readonly"):
+                if not endpoint and self.target_resolver is not None:
+                    resolved = self.target_resolver(bundle, arm)
+                    if resolved:
+                        node_ids = node_ids or ([resolved[0]] if resolved[0] else [])
+                        endpoint = resolved[1] or ""
+                if endpoint:
+                    probe = self.preflight.probe_arm_readonly(arm, endpoint=endpoint, node_ids=node_ids)
+                    return {"arm_id": arm.arm_id, "dry_run": True, **probe}
+            checks = self.preflight.run_preflight(arm, node_ids=node_ids, endpoint=endpoint, dry_run=True, atoms=atoms if atoms is not None else bundle.study.suite_spec.atoms) if self.preflight is not None else [PreflightCheck("preflight", False, "PREFLIGHT_UNAVAILABLE", "no preflight adapter configured")]
+            passed = all(c.passed for c in checks)
+            return {"arm_id": arm.arm_id, "dry_run": True, "checks": [c.to_dict() for c in checks], "passed": passed}
+        if not endpoint and not node_ids and self.target_resolver is not None:
+            resolved = self.target_resolver(bundle, arm)
+            if resolved:
+                node_ids = [resolved[0]] if resolved[0] else []
+                endpoint = resolved[1] or ""
         if self.preflight is None:
             checks = [PreflightCheck("preflight", False, "PREFLIGHT_UNAVAILABLE", "no preflight adapter configured")]
         else:
             checks = self.preflight.run_preflight(
-                arm, node_ids=node_ids, endpoint=endpoint, dry_run=dry_run,
+                arm, node_ids=node_ids, endpoint=endpoint, dry_run=False,
                 atoms=atoms if atoms is not None else bundle.study.suite_spec.atoms,
             )
+        env_waived = any(
+            w.waiver_code == WaiverCode.COMPARABILITY_ENV_MISMATCH
+            and (w.arm_id is None or w.arm_id == arm.arm_id)
+            for w in bundle.waivers
+        )
+        if env_waived:
+            checks = [
+                PreflightCheck(c.name, True, "WAIVED_PARAM_DRIFT", f"waived by COMPARABILITY_ENV_MISMATCH: {c.detail}")
+                if (not c.passed and c.code == "PREFLIGHT_PARAM_DRIFT")
+                else c
+                for c in checks
+            ]
         passed = all(c.passed for c in checks)
-        report = {"passed": passed, "checks": [c.to_dict() for c in checks], "dry_run": dry_run}
-        if dry_run:
-            return {"arm_id": arm.arm_id, "dry_run": True, "checks": report["checks"], "passed": passed}
+        report = {"passed": passed, "checks": [c.to_dict() for c in checks], "dry_run": False}
         if bundle.study.status == StudyStatus.WAITING_GATE:
             raise ValueError("cannot run preflight while a gate is pending; resume the gate with its token first")
         if bundle.study.status not in (StudyStatus.DRAFT, StudyStatus.PREFLIGHT, StudyStatus.RUNNING):
@@ -463,6 +544,15 @@ class StudyOrchestrator:
             current_arm = bundle.find_arm(arm.arm_id)
         if current_arm.status != ArmStatus.PREFLIGHT:
             raise ValueError(f"arm cannot enter preflight from {current_arm.status.value}")
+        if not dispatch:
+            arm = self.repo.update_arm(
+                study_id,
+                arm.arm_id,
+                expected_study_version=bundle.study.resource_version,
+                updates={"status": ArmStatus.PREFLIGHT if passed else ArmStatus.BLOCKED, "preflight_report": report},
+            )
+            self._emit("study.arm.preflight_done", {"study_id": study_id, "arm_id": arm.arm_id, "label": arm.label, "passed": passed, "checks": report["checks"], "dry_run": False})
+            return {"arm_id": arm.arm_id, "passed": passed, "checks": report["checks"]}
         if passed and self.runner is None:
             report["execution_dispatch_error"] = "no Study arm runner configured"
             report["passed"] = passed = False
@@ -594,12 +684,7 @@ class StudyOrchestrator:
             study = cur.study
         self._release(study_id, active_runs)
         self._emit("study.aborted", {"study_id": study_id, "reason": reason, "actor": actor_name})
-        return {
-            "study_id": study_id,
-            "status": study.status.value,
-            "resource_version": study.resource_version,
-            "aborted_runs": [r.run_id for r in active_runs],
-        }
+        return {"study_id": study_id, "status": study.status.value, "resource_version": study.resource_version, "aborted_runs": [r.run_id for r in active_runs]}
 
     def trigger_s4(self, study_id: str, arm_ref: str, *, expected_version: int, actor_name: str = "human") -> dict[str, Any]:
         from inferbench.application.study_s4 import StudyS4Coordinator
@@ -608,57 +693,14 @@ class StudyOrchestrator:
         )
 
     def record_s4_result(self, study_id: str, *, passed: bool, expected_version: int | None = None) -> Any:
-        bundle = self.repo.get_study(study_id)
-        ver = bundle.study.resource_version if expected_version is None else expected_version
-        if int(ver) != bundle.study.resource_version:
-            raise OptimisticLockError("study resource_version mismatch")
-        if bundle.study.s4_verification_status != S4VerificationStatus.PENDING:
-            raise ValueError("S4 result requires a pending verification")
-        if not any(r.is_active and r.run_kind == "s4_verification" for r in bundle.arm_runs):
-            raise ValueError("S4 result requires an active s4_verification run")
-        status = S4VerificationStatus.PASSED if passed else S4VerificationStatus.FAILED
-        updated = self.repo.update_study(
-            study_id, expected_version=bundle.study.resource_version, updates={"s4_verification_status": status}
-        )
-        if hasattr(self.repo, "finish_s4_runs"):
-            self.repo.finish_s4_runs(
-                study_id, "COMPLETED" if passed else "FAILED", expected_study_version=updated.resource_version
-            )
-        cur = self.repo.get_study(study_id).study
-        if passed:
-            if cur.status != StudyStatus.COMPLETED:
-                if cur.status in (StudyStatus.RUNNING, StudyStatus.WAITING_GATE):
-                    cur = self.repo.transition_study(
-                        study_id, expected_version=cur.resource_version, new_status=StudyStatus.ANALYZING
-                    )
-                if cur.status == StudyStatus.ANALYZING:
-                    cur = self.repo.transition_study(
-                        study_id, expected_version=cur.resource_version, new_status=StudyStatus.COMPLETED
-                    )
-            return cur
-        winner_ids = set(bundle.study.winner_arm_ids)
-        fallback = next((
-            a.arm_id for a in bundle.arms
-            if a.arm_id not in winner_ids and a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)
-        ), None)
-        return self.repo.transition_study(
-            study_id,
-            expected_version=cur.resource_version,
-            new_status=StudyStatus.WAITING_GATE,
-            pending_gate_kind=PendingGateKind.S4_FALLBACK,
-            pending_target_id=fallback,
+        from inferbench.application.study_s4 import StudyS4Coordinator
+        return StudyS4Coordinator(self.repo, runner=self.runner, emit=self._emit).record_result(
+            study_id, passed=passed, expected_version=expected_version
         )
 
     def record_waiver(
-        self,
-        study_id: str,
-        *,
-        arm_ref: str | None,
-        waiver_code: str,
-        reason: str,
-        actor_name: str,
-        auto_resume: bool = False,
-        expected_version: int | None = None,
+        self, study_id: str, *, arm_ref: str | None, waiver_code: str, reason: str,
+        actor_name: str, auto_resume: bool = False, expected_version: int | None = None,
     ) -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         if expected_version is not None and int(expected_version) != bundle.study.resource_version:
@@ -666,14 +708,7 @@ class StudyOrchestrator:
         arm = bundle.find_arm(arm_ref) if arm_ref else None
         if arm_ref and arm is None:
             raise KeyError(arm_ref)
-        waiver = StudyWaiver(
-            "WVR-" + uuid.uuid4().hex[:12].upper(),
-            study_id,
-            arm.arm_id if arm else None,
-            WaiverCode(waiver_code),
-            reason,
-            actor_name,
-        )
+        waiver = StudyWaiver("WVR-" + uuid.uuid4().hex[:12].upper(), study_id, arm.arm_id if arm else None, WaiverCode(waiver_code), reason, actor_name)
         self.repo.record_waiver(waiver, expected_study_version=bundle.study.resource_version)
         cur = self.repo.get_study(study_id).study
         resumed = False
@@ -714,33 +749,18 @@ class StudyOrchestrator:
             count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("key") == key else 1
             self._stable_ready[study_id] = {"key": key, "count": count}
         if count < self._stable_match_count:
-            return {
-                "ready": False,
-                "reason": "awaiting_stable_match",
-                "stable_match_count": count,
-            }
-        self._emit(
-            "study.gate.ready",
-            {
-                "study_id": study_id,
-                "arm_id": arm.arm_id,
-                "node_id": node_id,
-                "fingerprint_hash": current_fingerprint_hash,
-            },
-        )
+            return {"ready": False, "reason": "awaiting_stable_match", "stable_match_count": count}
+        self._emit("study.gate.ready", {"study_id": study_id, "arm_id": arm.arm_id, "node_id": node_id, "fingerprint_hash": current_fingerprint_hash})
         if not auto_resume_if_idle:
             return {"ready": True, "auto_resumed": False}
         if self.lease_acquirer is None:
             self._clear_stable_ready(study_id)
             return {"ready": False, "auto_resumed": False, "reason": "lease_acquirer_unavailable"}
         try:
-            granted = self.lease_acquirer(study_id, arm.arm_id)
-            if not granted:
+            if not self.lease_acquirer(study_id, arm.arm_id):
                 raise LeaseConflictError("hard lease acquisition was refused")
             if study.pending_gate_kind == PendingGateKind.ARM_SWITCH:
-                self._complete_arm_switch_resume(
-                    study_id, expected_version=study.resource_version, target_arm_ref=arm.arm_id
-                )
+                self._complete_arm_switch_resume(study_id, expected_version=study.resource_version, target_arm_ref=arm.arm_id)
             else:
                 self.resume(study_id, expected_version=study.resource_version)
             self._clear_stable_ready(study_id)
@@ -754,14 +774,12 @@ class StudyOrchestrator:
         out: list[dict[str, Any]] = []
         for study in self.repo.list_studies(status=StudyStatus.WAITING_GATE):
             bundle = self.repo.get_study(study.study_id)
-            out.append(
-                {
-                    "study_id": study.study_id,
-                    "pending_gate_kind": study.pending_gate_kind.value,
-                    "pending_target_id": study.pending_target_id,
-                    "resource_version": study.resource_version,
-                    "has_gate_token_hash": bool(study.gate_token_hash),
-                    "arm_count": len(bundle.arms),
-                }
-            )
+            out.append({
+                "study_id": study.study_id, "pending_gate_kind": study.pending_gate_kind.value,
+                "pending_target_id": study.pending_target_id, "resource_version": study.resource_version,
+                "has_gate_token_hash": bool(study.gate_token_hash),
+                "gate_opened_at": str(getattr(study, "gate_opened_at", "") or ""),
+                "auto_resume_if_idle": bool(getattr(study, "auto_resume_if_idle", False)),
+                "arm_count": len(bundle.arms),
+            })
         return out

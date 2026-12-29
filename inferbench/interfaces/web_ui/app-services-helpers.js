@@ -117,3 +117,60 @@ function resolveServiceDisplayName(serviceId, services) {
   const hit = pool.find((s) => s && String(s.service_id || s.id || "") === sid);
   return hit ? String(hit.display_name || hit.name || sid) : sid;
 }
+
+function buildServiceHealthView(svc, nodesList) {
+  const st = String((svc && svc.status) || "unknown").toLowerCase();
+  if (st === "archived") {
+    return { level: "archived", cardClass: " is-archived", alertTagHtml: "", telemetryRowHtml: "", reasons: [] };
+  }
+  const ev = typeof ibEvaluateServiceHealth === "function"
+    ? ibEvaluateServiceHealth(svc, nodesList)
+    : (() => {
+        if (st === "offline" || st === "unhealthy" || st === "failed" || st === "error") {
+          return { level: "danger", reasons: ["服务异常"], summary: {} };
+        }
+        if (st === "stale" || st === "degraded") {
+          return { level: "warn", reasons: [st === "stale" ? "拓扑已过期" : "服务降级"], summary: {} };
+        }
+        if (st === "active" || st === "healthy" || st === "online") {
+          return { level: "ok", reasons: [], summary: {} };
+        }
+        return { level: "neutral", reasons: [], summary: {} };
+      })();
+  const isStale = st === "stale" || st === "offline" || st === "unhealthy";
+  let cardClass = "";
+  if (ev.level === "danger") cardClass = " is-health-danger";
+  else if (ev.level === "warn") cardClass = isStale ? " is-stale is-health-warn" : " is-health-warn";
+  else if (ev.level === "ok") cardClass = " is-health-ok";
+  else if (isStale) cardClass = " is-stale";
+
+  let alertTagHtml = "";
+  if (ev.level === "danger" || ev.level === "warn") {
+    const label = ev.reasons.length ? ev.reasons[0] : (ev.level === "danger" ? "节点告警" : "阈值预警");
+    const tip = ev.reasons.join(" · ") || label;
+    const shortLbl = label.length > 18 ? (label.slice(0, 17) + "…") : label;
+    const cls = ev.level === "danger" ? "svc-tag svc-tag--danger" : "svc-tag svc-tag--warn";
+    alertTagHtml = '<span class="' + cls + '" title="' + _svcHelperEscape(tip) + '">' + _svcHelperEscape(shortLbl) + '</span>';
+  }
+
+  const sum = ev.summary || {};
+  const chips = [];
+  const mkChip = (label, tone, tip) => {
+    const tc = tone === "danger" ? " is-danger" : (tone === "warn" ? " is-warn" : (tone === "ok" ? " is-ok" : ""));
+    return '<span class="svc-metric-chip' + tc + '" title="' + _svcHelperEscape(tip) + '">' + _svcHelperEscape(label) + '</span>';
+  };
+  if (sum.hbmPeak !== null && sum.hbmPeak !== undefined && Number.isFinite(Number(sum.hbmPeak))) {
+    chips.push(mkChip("HBM " + Number(sum.hbmPeak).toFixed(0) + "%", sum.hbmTone, "成员节点 HBM 峰值（≥85% 预警 / ≥92% 告警）"));
+  }
+  if (sum.tempMax !== null && sum.tempMax !== undefined && Number.isFinite(Number(sum.tempMax))) {
+    chips.push(mkChip(Math.round(Number(sum.tempMax)) + "°C", sum.tempTone, "成员节点最高温度（≥80°C 预警 / ≥88°C 告警）"));
+  }
+  if (sum.kvMax !== null && sum.kvMax !== undefined && Number.isFinite(Number(sum.kvMax))) {
+    chips.push(mkChip("KV " + Math.round(Number(sum.kvMax)) + "%", sum.kvTone, "成员节点 KV Cache 峰值（≥80% 预警 / ≥92%+排队 告警）"));
+  }
+  const telemetryRowHtml = chips.length
+    ? '<div class="service-spec-row service-spec-row--chips"><dt>节点健康</dt><dd class="svc-health-metrics">' + chips.join("") + '</dd></div>'
+    : "";
+
+  return { level: ev.level, cardClass, alertTagHtml, telemetryRowHtml, reasons: ev.reasons };
+}

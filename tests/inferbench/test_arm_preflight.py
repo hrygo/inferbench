@@ -138,7 +138,7 @@ def test_goodput_and_quality_metrics_contract():
 
 def test_preflight_fails_closed_for_driver_reachability_and_missing_fingerprint():
     missing_driver = ArmPreflight(runtime_drivers={}, residual_by_node={"n1": 0.1}).run_preflight(
-        {**_arm(), "engine": "vllm"}, node_ids=["n1"], endpoint="http://203.0.113.5:30000"
+        {**_arm(), "engine": "custom_unregistered"}, node_ids=["n1"], endpoint="http://203.0.113.5:30000"
     )
     assert missing_driver[-1].name == "assert_arm" and not missing_driver[-1].passed
     assert missing_driver[-1].code == "PREFLIGHT_DRIVER_MISSING"

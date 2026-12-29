@@ -270,82 +270,69 @@ function renderCollectorAlert(collectorState, collectorError, options) {
   '</div>';
 }
 
-function ibMemoryLivePct(summary, liveKey, baselineKey, staticKey) {
-  if (!summary) return null;
-  const hasCtx = [baselineKey, staticKey].some((k) => summary[k] !== null && summary[k] !== undefined && Number.isFinite(Number(summary[k])));
-  if (!hasCtx) return null;
-  const v = summary[liveKey];
+function ibMemoryLivePct(s, l, b, st, r) {
+  if (!s) return null;
+  if (typeof ibResolveMemoryPressure === "function") return ibResolveMemoryPressure(r ? s[r] : null, s[l], s[b], s[st]).effectivePct;
+  const v = [b, st].some((k) => Number.isFinite(Number(s[k])) && s[k] !== null) ? s[l] : (r ? s[r] : null);
   return v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null;
 }
+function _nodeMetricTone(k, val, ctx) {
+  if (typeof ibMetricTone === "function") return ibMetricTone(k, val, ctx);
+  const n = Number(val);
+  if (val === null || val === undefined || !Number.isFinite(n)) return "neutral";
+  return k === "hbm" ? (n >= 92 ? "danger" : (n >= 85 ? "warn" : "ok")) : (k === "ram" ? (n >= 95 ? "danger" : (n >= 85 ? "warn" : "ok")) : (k === "kv" ? (((ctx && ctx.queueDepth > 0 && n >= 92) || n >= 95) ? "danger" : (n >= 80 ? "warn" : "ok")) : (k === "temp" ? (n >= 88 ? "danger" : (n >= 80 ? "warn" : "ok")) : (k === "queue" ? (n >= 16 ? "danger" : (n >= 1 ? "warn" : "ok")) : "neutral"))));
+}
+const _toneCls = (t) => (t === "danger" ? "is-danger" : (t === "warn" ? "is-warn" : (t === "ok" ? "is-ok" : "")));
 
 function renderNodeCompactMetrics(node) {
-  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
-    ? node.telemetry_summary
-    : null;
+  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object" ? node.telemetry_summary : null;
   if (!s || !s.ts_ns) return "";
   const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
-  const mk = (k, fmt, pct, cls) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls });
-  // HBM/RAM colors follow live growth above the reservation/baseline only; raw
-  // absolute occupancy (which includes static pre-reservation) is informational.
-  const hbmLive = ibMemoryLivePct(s, "hbm_live_pct", "hbm_baseline_pct", "hbm_static_reserved_pct");
-  const ramLive = ibMemoryLivePct(s, "ram_live_pct", "ram_baseline_pct", "ram_static_reserved_pct");
-  const kvQueue = isNum(s.engine_queue_depth) && Number(s.engine_queue_depth) > 0;
-  const hbmCls = hbmLive !== null ? (hbmLive >= 92 ? "is-danger" : (hbmLive >= 85 ? "is-warn" : "")) : "";
-  const kvCls = kvQueue ? (s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : "";
+  const mk = (k, fmt, pct, cls, tip) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls, tip });
+  const hbmT = _nodeMetricTone("hbm", s.hbm_peak_pct, { livePct: s.hbm_live_pct, baselinePct: s.hbm_baseline_pct, staticReservedPct: s.hbm_static_reserved_pct });
+  const ramT = _nodeMetricTone("ram", s.host_ram_pct, { livePct: s.ram_live_pct, baselinePct: s.ram_baseline_pct, staticReservedPct: s.ram_static_reserved_pct });
+  const kvT = _nodeMetricTone("kv", s.engine_kv_cache_usage_pct, { queueDepth: s.engine_queue_depth });
+  const tempT = _nodeMetricTone("temp", s.card_temp_max_c);
+  const hbmTip = (isNum(s.hbm_baseline_pct) || isNum(s.hbm_static_reserved_pct)) ? "HBM（按扣除静态预留/基线后的动态压力着色）" : "HBM 占用（≥85% 预警 / ≥92% 告警）";
   const gpuItems = [
-    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, hbmCls) : null,
-    isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan") : null,
-    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, kvCls) : null,
-    isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")) : null
+    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, _toneCls(hbmT), hbmTip) : null,
+    isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan", "加速卡平均利用率") : null,
+    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, _toneCls(kvT), "KV Cache（≥80% 预警 / ≥92%+排队或≥95% 告警）") : null,
+    isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, _toneCls(tempT), "峰值温度（≥80°C 预警 / ≥88°C 告警）") : null
   ].filter(Boolean);
-  const ramHigh = ramLive !== null && ramLive >= 85;
+  const ramHigh = ramT === "warn" || ramT === "danger";
   const collectorState = String(s.collector_status || "").toLowerCase();
   const collectorBad = Boolean(collectorState) && collectorState !== "ok";
+  const collectorDanger = collectorState === "error" || collectorState === "unavailable";
   const collectorErr = String(s.collector_error || "").trim();
   if (!gpuItems.length) {
-    const hostParts = [
-      isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "",
-      isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""
-    ].filter(Boolean);
+    const hostParts = [isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "", isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""].filter(Boolean);
     const label = collectorBad ? "加速卡采集异常" : "待加速卡遥测";
     const detail = collectorErr || (collectorBad ? ("collector_status=" + collectorState) : "");
-    const tone = (collectorBad || ramHigh) ? " is-warn" : "";
-    const hostTone = ramHigh ? " is-ram-high" : "";
+    const tone = collectorDanger ? " is-danger" : ((collectorBad || ramHigh) ? " is-warn" : "");
+    const hostTone = ramT === "danger" ? " is-ram-danger" : (ramHigh ? " is-ram-high" : "");
     return '<div class="node-tel-fallback' + tone + '" title="' + esc(detail || label) + '" aria-label="' + esc(label + (detail ? "：" + detail : "")) + '">' +
       '<span class="node-tel-fallback-label">' + (collectorBad ? iconSvg("ic-alert", "ui-icon--xs") : "") + '<span>' + esc(label) + '</span></span>' +
-      (hostParts.length ? '<span class="node-tel-fallback-host' + hostTone + '">' + esc(hostParts.join(" · ")) + '</span>' : "") +
-    '</div>';
+      (hostParts.length ? '<span class="node-tel-fallback-host' + hostTone + '">' + esc(hostParts.join(" · ")) + '</span>' : "") + '</div>';
   }
-  const items = ramHigh
-    ? gpuItems.concat([mk("RAM", formatNumber(s.host_ram_pct, 0) + "%", s.host_ram_pct, "is-warn")])
-    : gpuItems;
+  const items = ramHigh ? gpuItems.concat([mk("RAM", formatNumber(s.host_ram_pct, 0) + "%", s.host_ram_pct, _toneCls(ramT), "主机内存（≥85% 预警 / ≥95% 告警）")]) : gpuItems;
   return '<div class="node-tel-inline" style="--metric-cols:' + Math.min(items.length, 4) + '" aria-label="加速卡关键指标">' +
-    items.map((it) =>
-      '<span class="node-tel-kv ' + it.cls + '">' +
-        '<span class="node-tel-kv-top"><small>' + esc(it.k) + '</small><strong>' + esc(it.v) + '</strong></span>' +
-        (it.pct !== null ? '<span class="node-tel-bar" aria-hidden="true"><i style="width:' + it.pct + '%"></i></span>' : '') +
-      '</span>'
-    ).join("") +
+    items.map((it) => '<span class="node-tel-kv ' + it.cls + '" title="' + esc(it.tip || it.k) + '"><span class="node-tel-kv-top"><small>' + esc(it.k) + '</small><strong>' + esc(it.v) + '</strong></span>' + (it.pct !== null ? '<span class="node-tel-bar" aria-hidden="true"><i style="width:' + it.pct + '%"></i></span>' : '') + '</span>').join("") +
   '</div>';
 }
 
 function renderNodeTelemetryStrip(node, options) {
   const opts = options || {};
-  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
-    ? node.telemetry_summary
-    : null;
+  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object" ? node.telemetry_summary : null;
   if (!s || !s.ts_ns) return "";
   const lvl = String(s.health_level || "ok").toLowerCase();
   const alertCount = Number(s.alert_count || 0);
-  const hbmLive = ibMemoryLivePct(s, "hbm_live_pct", "hbm_baseline_pct", "hbm_static_reserved_pct");
-  const ramLive = ibMemoryLivePct(s, "ram_live_pct", "ram_baseline_pct", "ram_static_reserved_pct");
-  const kvQueue = s.engine_queue_depth !== null && s.engine_queue_depth !== undefined && Number(s.engine_queue_depth) > 0;
   const items = [
-    ["HBM", fmtMetricPct(s.hbm_peak_pct, 1), hbmLive !== null ? (hbmLive >= 92 ? "is-danger" : (hbmLive >= 85 ? "is-warn" : "")) : ""],
+    ["HBM", fmtMetricPct(s.hbm_peak_pct, 1), _toneCls(_nodeMetricTone("hbm", s.hbm_peak_pct, { livePct: s.hbm_live_pct, baselinePct: s.hbm_baseline_pct, staticReservedPct: s.hbm_static_reserved_pct }))],
     ["算力", fmtMetricPct(s.card_util_avg_pct, 0), ""],
-    ["温度", fmtMetricUnit(s.card_temp_max_c, "°C", 0), s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")],
-    ["KV", fmtMetricPct(s.engine_kv_cache_usage_pct, 0), kvQueue ? (s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : ""],
-    ["RAM", fmtMetricPct(s.host_ram_pct, 0), ramLive !== null && ramLive >= 85 ? "is-warn" : ""],
+    ["温度", fmtMetricUnit(s.card_temp_max_c, "°C", 0), _toneCls(_nodeMetricTone("temp", s.card_temp_max_c))],
+    ["KV", fmtMetricPct(s.engine_kv_cache_usage_pct, 0), _toneCls(_nodeMetricTone("kv", s.engine_kv_cache_usage_pct, { queueDepth: s.engine_queue_depth }))],
+    ["RAM", fmtMetricPct(s.host_ram_pct, 0), _toneCls(_nodeMetricTone("ram", s.host_ram_pct, { livePct: s.ram_live_pct, baselinePct: s.ram_baseline_pct, staticReservedPct: s.ram_static_reserved_pct }))],
     ["CPU", fmtMetricPct(s.cpu_util_pct, 0), ""]
   ];
   const badges = [];
@@ -394,15 +381,20 @@ function renderCardHardwareMatrix(cards) {
     const temp = Number.isFinite(Number(c.temp_c)) ? Number(c.temp_c) : null;
     const power = Number.isFinite(Number(c.power_w)) ? Number(c.power_w) : null;
     const ok = c.health_ok !== false;
-    const cardLive = c.hbm_live_pct !== null && c.hbm_live_pct !== undefined && Number.isFinite(Number(c.hbm_live_pct)) ? Number(c.hbm_live_pct) : null;
-    const hbmCls = cardLive !== null ? (cardLive >= 92 ? "is-danger" : (cardLive >= 85 ? "is-warn" : "")) : "";
-    return '<article class="hw-card-tile' + (ok ? "" : " is-fault") + '">' +
-      '<div class="hw-card-head"><strong>#' + esc(idx) + '</strong><span class="hw-health-dot ' + (ok ? "is-ok" : "is-bad") + '" title="' + (ok ? "健康" : "异常") + '"></span></div>' +
+    const hbmTone = _nodeMetricTone("hbm", hbm, { livePct: c.hbm_live_pct, baselinePct: c.hbm_baseline_pct, staticReservedPct: c.hbm_static_reserved_pct });
+    const tempTone = _nodeMetricTone("temp", temp);
+    const isDanger = !ok || hbmTone === "danger" || tempTone === "danger";
+    const isWarn = !isDanger && (hbmTone === "warn" || tempTone === "warn");
+    const tileCls = isDanger ? " is-fault" : (isWarn ? " is-warn" : "");
+    const dotCls = isDanger ? "is-bad" : (isWarn ? "is-warn" : "is-ok");
+    const dotTitle = isDanger ? "告警" : (isWarn ? "预警" : "健康");
+    return '<article class="hw-card-tile' + tileCls + '">' +
+      '<div class="hw-card-head"><strong>#' + esc(idx) + '</strong><span class="hw-health-dot ' + dotCls + '" title="' + dotTitle + '"></span></div>' +
       '<div class="hw-meter-row"><span>HBM</span><strong>' + esc(fmtMetricPct(hbm, 1)) + '</strong></div>' +
-      '<div class="hw-meter ' + hbmCls + '"><i style="width:' + (hbm !== null ? Math.min(100, Math.max(0, hbm)) : 0) + '%"></i></div>' +
+      '<div class="hw-meter ' + _toneCls(hbmTone) + '"><i style="width:' + (hbm !== null ? Math.min(100, Math.max(0, hbm)) : 0) + '%"></i></div>' +
       '<div class="hw-meter-row"><span>算力</span><strong>' + esc(fmtMetricPct(util, 0)) + '</strong></div>' +
       '<div class="hw-meter is-cyan"><i style="width:' + (util !== null ? Math.min(100, Math.max(0, util)) : 0) + '%"></i></div>' +
-      '<div class="hw-card-foot"><span>' + esc(fmtMetricUnit(temp, "°C", 0)) + '</span><span>' + esc(fmtMetricUnit(power, "W", 0)) + '</span></div>' +
+      '<div class="hw-card-foot"><span class="hw-temp ' + _toneCls(tempTone) + '">' + esc(fmtMetricUnit(temp, "°C", 0)) + '</span><span>' + esc(fmtMetricUnit(power, "W", 0)) + '</span></div>' +
     '</article>';
   };
   const cols = computeBalancedGridCols(sorted.length);
@@ -564,19 +556,23 @@ function renderNodeObserveCharts(samples) {
   const running = lastOf(reqPts);
   const queue = lastOf(queuePts);
   const lastRow = rows[rows.length - 1] || {};
-  const hbmLive = Number.isFinite(Number(lastRow.hbm_live_pct)) && (lastRow.hbm_baseline_pct !== null || lastRow.hbm_static_reserved_pct !== null) ? Number(lastRow.hbm_live_pct) : null;
-  const ramLive = Number.isFinite(Number(lastRow.ram_live_pct)) && (lastRow.ram_baseline_pct !== null || lastRow.ram_static_reserved_pct !== null) ? Number(lastRow.ram_live_pct) : null;
-  const kvQueue = queue !== null && queue > 0;
+  const hbmT = _nodeMetricTone("hbm", hbm, { livePct: lastRow.hbm_live_pct, baselinePct: lastRow.hbm_baseline_pct, staticReservedPct: lastRow.hbm_static_reserved_pct });
+  const ramT = _nodeMetricTone("ram", ram, { livePct: lastRow.ram_live_pct, baselinePct: lastRow.ram_baseline_pct, staticReservedPct: lastRow.ram_static_reserved_pct });
+  const tempT = _nodeMetricTone("temp", temp);
+  const kvT = _nodeMetricTone("kv", kv, { queueDepth: queue });
+  const qT = _nodeMetricTone("queue", queue);
+  const hasHbmCtx = lastRow.hbm_baseline_pct !== null && lastRow.hbm_baseline_pct !== undefined || lastRow.hbm_static_reserved_pct !== null && lastRow.hbm_static_reserved_pct !== undefined;
+  const chartTone = (t, normal) => (t === "danger" ? "danger" : (t === "warn" ? "warn" : normal));
 
   return '<div class="sparkline-grid sparkline-grid--obs">' +
-    renderSparklineCard("HBM 水位", fmtMetricPct(hbm, 1), hbmPts, { tone: hbmLive !== null && hbmLive >= 92 ? "danger" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
+    renderSparklineCard("HBM 水位", fmtMetricPct(hbm, 1), hbmPts, { tone: chartTone(hbmT, "accent"), min: 0, max: 100, threshold: hasHbmCtx ? undefined : 92, unit: "%", decimals: 1 }) +
     renderSparklineCard("加速卡利用率", fmtMetricPct(util, 1), utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1 }) +
-    renderSparklineCard("峰值温度", fmtMetricUnit(temp, "°C", 1), tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
-    renderSparklineCard("主机 RAM", fmtMetricPct(ram, 1), ramPts, { tone: ramLive !== null && ramLive >= 85 ? "warn" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
+    renderSparklineCard("峰值温度", fmtMetricUnit(temp, "°C", 1), tempPts, { tone: chartTone(tempT, "success"), min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
+    renderSparklineCard("主机 RAM", fmtMetricPct(ram, 1), ramPts, { tone: chartTone(ramT, "accent"), min: 0, max: 100, unit: "%", decimals: 1 }) +
     renderSparklineCard("主机 CPU", fmtMetricPct(cpu, 1), cpuPts, { tone: "success", min: 0, max: 100, unit: "%", decimals: 1 }) +
-    renderSparklineCard("KV Cache", fmtMetricPct(kv, 1), kvPts, { tone: kvQueue && kv !== null && kv >= 92 ? "danger" : (kvQueue && kv !== null && kv >= 80 ? "warn" : "accent"), min: 0, max: 100, unit: "%", decimals: 1 }) +
+    renderSparklineCard("KV Cache", fmtMetricPct(kv, 1), kvPts, { tone: chartTone(kvT, "accent"), min: 0, max: 100, threshold: 80, unit: "%", decimals: 1 }) +
     renderSparklineCard("运行请求", running !== null ? formatNumber(running, 0) : "—", reqPts, { tone: "success", min: 0, decimals: 0 }) +
-    renderSparklineCard("排队请求", queue !== null ? formatNumber(queue, 0) : "—", queuePts, { tone: queue !== null && queue > 0 ? "warn" : "cyan", min: 0, decimals: 0 }) +
+    renderSparklineCard("排队请求", queue !== null ? formatNumber(queue, 0) : "—", queuePts, { tone: chartTone(qT, "cyan"), min: 0, decimals: 0 }) +
   '</div>';
 }
 
@@ -639,7 +635,7 @@ function renderNodeObserveDrawer(obs, tel) {
     '</section>' +
     '<div class="obs-two-col">' +
       renderNodeProcessesPanel(obs ? obs.processes : [], obs ? obs.models : []) +
-      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (events.length ? (aggGroups.some((g) => g.severity === "critical") ? ' is-danger' : ' is-warn') : '') + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
+      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (aggGroups.some((g) => g.severity === "critical") ? " is-danger" : (aggGroups.some((g) => g.severity === "warn") ? " is-warn" : "")) + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
     '</div>';
 }
 
@@ -689,6 +685,8 @@ function scheduleFleetLiveRefresh() {
       return;
     }
     if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
+    else if (state.view === "services" && typeof renderServices === "function") renderServices();
+    else if (state.view === "topology" && typeof renderTopologyView === "function") renderTopologyView();
   }, 1200);
 }
 
@@ -728,13 +726,18 @@ async function fetchAndRenderClusterOverviewStrip() {
     const hbmText = data.hbm_total_gib
       ? (formatNumber(data.hbm_used_gib, 0) + " / " + formatNumber(data.hbm_total_gib, 0) + " GiB")
       : "—";
+    const hbmPct = data.hbm_peak_pct_max !== null && data.hbm_peak_pct_max !== undefined
+      ? Number(data.hbm_peak_pct_max)
+      : (data.hbm_total_gib > 0 ? (Number(data.hbm_used_gib || 0) / Number(data.hbm_total_gib)) * 100 : null);
+    const hbmTone = _toneCls(_nodeMetricTone("hbm", hbmPct));
+    const kvTone = _toneCls(_nodeMetricTone("kv", data.engine_kv_cache_usage_pct_avg));
     const alertTotal = data.alerts_1h ? Number(data.alerts_1h.total || 0) : 0;
     const alertTone = data.alerts_1h && data.alerts_1h.critical > 0 ? "is-danger" : (alertTotal > 0 ? "is-warn" : "is-ok");
     host.hidden = false;
     const stripHtml =
-      '<div class="cluster-obs-item"><span>集群 HBM 已用</span><strong>' + esc(hbmText) + '</strong></div>' +
+      '<div class="cluster-obs-item ' + hbmTone + '" title="按集群节点 HBM 峰值着色（≥85% 预警 / ≥92% 告警）"><span>集群 HBM 已用</span><strong>' + esc(hbmText) + '</strong></div>' +
       '<div class="cluster-obs-item"><span>平均算力利用</span><strong>' + esc(fmtMetricPct(data.card_util_avg_pct, 1)) + '</strong></div>' +
-      '<div class="cluster-obs-item"><span>平均 KV 水位</span><strong>' + esc(fmtMetricPct(data.engine_kv_cache_usage_pct_avg, 1)) + '</strong></div>' +
+      '<div class="cluster-obs-item ' + kvTone + '" title="按集群平均 KV 水位着色（≥80% 预警 / ≥95% 告警）"><span>平均 KV 水位</span><strong>' + esc(fmtMetricPct(data.engine_kv_cache_usage_pct_avg, 1)) + '</strong></div>' +
       '<div class="cluster-obs-item ' + alertTone + '"><span>1h 告警</span><strong>' + esc(alertTotal) + '</strong></div>';
     if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(host, stripHtml);
     else host.innerHTML = stripHtml;

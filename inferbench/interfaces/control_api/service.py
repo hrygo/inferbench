@@ -5,10 +5,12 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import queue
 import re
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -56,6 +58,7 @@ from inferbench.application.study_execution import ExperimentStudyRunner
 from inferbench.application.study_gate_watcher import StudyGateWatcher
 from inferbench.application.study_orchestrator import StudyOrchestrator
 from inferbench.application.study_publication import StudyPublicationService
+from inferbench.application.study_scheduler import StudyScheduler
 from inferbench.application.study_service import StudyService
 from inferbench.application.study_validator import StudyValidator
 from inferbench.application.topology_service import TopologyService
@@ -74,6 +77,7 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import generate_id
+from inferbench.domain.study import StudyStatus
 from inferbench.interfaces.composition import (
     build_export_mirror_use_case,
     build_fleet_observability_service,
@@ -229,6 +233,12 @@ class ControlPlaneService:
         self._exports: dict[str, dict[str, Any]] = {}
         self._deploys: dict[str, dict[str, Any]] = {}
         self._deploy_cancels: dict[str, threading.Event] = {}
+        self._job_terminal_listeners: list[Callable[[str, dict[str, Any]], Any]] = []
+        self._job_terminal_queue: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+        self._job_terminal_thread = threading.Thread(
+            target=self._run_job_terminal_dispatcher, daemon=True, name="ctrl-job-terminal"
+        )
+        self._job_terminal_thread.start()
 
         self.fleet_observer = build_fleet_observability_service(
             node_repo=self.repo,
@@ -267,15 +277,29 @@ class ControlPlaneService:
             list_jobs=lambda: self.repo.list_jobs(),
             arm_metadata=self._study_arm_environment_metadata,
             verdict_evaluator=self._evaluate_study_arm_verdict,
+            get_experiment=self.get_experiment,
+            abort_experiment=self.abort_experiment,
+            on_arm_run_terminal=lambda sid, _aid: self.study_scheduler.advance_study(sid, trigger="arm_run_finished"),
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
+        if hasattr(self.study_runner, "notify_job_terminal"):
+            self.register_job_terminal_listener(self.study_runner.notify_job_terminal)
+        effective_busy = study_is_node_busy or self._is_study_node_busy
+        effective_target_resolver = study_gate_resolver or self._resolve_study_gate_target
         self.study_orchestrator = StudyOrchestrator(
-            self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
+            self.study_repo,
+            preflight=ArmPreflight(
+                routing_probe=HttpRoutingProbe(),
+                cache_cleanup_service=self.cache_cleanup,
+                service_idle_checker=self._check_study_node_idle,
+                service_topology_lookup=self._lookup_study_service_topology,
+            ),
             comparator=self.study_comparator,
             runner=self.study_runner,
             lease_releaser=self._release_study_leases,
             lease_acquirer=study_lease_acquirer,
-            is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
+            is_node_busy=effective_busy,
+            target_resolver=effective_target_resolver,
             gate_token_ttl_sec=study_gate_token_ttl_sec,
             stable_match_count=study_gate_stable_match_count,
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
@@ -285,7 +309,20 @@ class ControlPlaneService:
                                           event_callback=lambda event, data: self._publish_event({"event_type": event, **data}))
         self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
                                           validator=self.study_validator, orchestrator=self.study_orchestrator,
-                                          promoter=self.wave_promoter, run_repo=self.repo)
+                                          promoter=self.wave_promoter, run_repo=self.repo,
+                                          service_registry=self.service_registry)
+        self.study_scheduler = StudyScheduler(
+            self.study_repo,
+            orchestrator=self.study_orchestrator,
+            runner=self.study_runner,
+            study_service=self.study_service,
+            wave_promoter=self.wave_promoter,
+            service_registry=self.service_registry,
+            is_node_busy=effective_busy,
+            target_resolver=effective_target_resolver,
+            list_jobs=lambda: self.repo.list_jobs(),
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
         self.study_publication = StudyPublicationService(
             self.study_repo, self.study_comparator, sealer=seal_study_revision,
             revision_store=SqliteStudyRevisionStore(self.db_path),
@@ -295,10 +332,11 @@ class ControlPlaneService:
         )
         self.study_gate_watcher = StudyGateWatcher(
             self.study_repo, self.study_orchestrator,
-            resolve_target=study_gate_resolver or self._resolve_study_gate_target,
+            resolve_target=effective_target_resolver,
             probe_fingerprint=study_gate_probe or self._probe_study_gate_fingerprint,
             interval_sec=study_gate_interval_sec, timeout_sec=study_gate_timeout_sec,
             stable_match_count=study_gate_stable_match_count, max_backoff_sec=study_gate_backoff_max_sec,
+            on_wake=lambda sid, trig: self.study_scheduler.advance_study(sid, trigger=trig),
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
         self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
@@ -419,12 +457,112 @@ class ControlPlaneService:
         service_id = str(getattr(arm, "service_id", "") or "")
         if not service_id:
             return None
-        service = self.service_registry.get_service(service_id)
+        try:
+            service = self.service_registry.get_service(service_id)
+        except KeyError:
+            return None
         nodes = list(service.get("member_node_ids") or [])
         urls = list(service.get("effective_entry_urls") or service.get("entry_urls") or [])
         if not nodes or not urls:
             return None
         return str(nodes[0]), str(urls[0])
+
+    def register_job_terminal_listener(self, cb: Callable[[str, dict[str, Any]], Any]) -> None:
+        with self._lock:
+            self._job_terminal_listeners.append(cb)
+
+    def _run_job_terminal_dispatcher(self) -> None:
+        while True:
+            item = self._job_terminal_queue.get()
+            if item is None:
+                return
+            job_id, snapshot = item
+            with self._lock:
+                listeners = list(self._job_terminal_listeners)
+            for cb in listeners:
+                try:
+                    cb(job_id, snapshot)
+                except Exception:
+                    logger.debug("job terminal listener failed for %s", job_id, exc_info=True)
+
+    def _is_study_node_busy(self, node_id: str) -> bool:
+        return self._node_is_busy_for_upgrade(node_id)
+
+    def _lookup_study_service_topology(self, service_id: str) -> dict[str, Any] | None:
+        try:
+            svc = self.service_registry.get_service(service_id)
+        except KeyError:
+            return None
+        members = list(svc.get("members") or [])
+        dev_indices: list[int] = []
+        cli_params: dict[str, Any] = {}
+        for m in members:
+            if isinstance(m, Mapping):
+                for d in m.get("physical_device_indices") or ():
+                    try:
+                        dev_indices.append(int(d))
+                    except (TypeError, ValueError):
+                        pass
+                raw_cli = m.get("cli_params") or m.get("runtime_params")
+                if isinstance(raw_cli, Mapping):
+                    cli_params.update(raw_cli)
+        return {
+            "service_id": service_id,
+            "engine": str(svc.get("engine") or "mock").lower(),
+            "model_id": str(svc.get("model_id") or ""),
+            "member_node_ids": list(svc.get("member_node_ids") or []),
+            "entry_urls": list(svc.get("effective_entry_urls") or svc.get("entry_urls") or []),
+            "health_status": str(svc.get("health_status") or svc.get("status") or "healthy"),
+            "device_indices": sorted(set(dev_indices)),
+            "cli_params": cli_params,
+        }
+
+    def _check_study_node_idle(self, node_id: str, device_indices: Any = ()) -> dict[str, Any]:
+        node = self.repo.get_node(node_id)
+        if node is None:
+            return {"idle": False, "stale": True, "reason": "node_missing", "node_id": node_id}
+        if str(getattr(node.status, "value", node.status) or "").lower() != "online":
+            return {"idle": False, "stale": True, "reason": "node_offline", "node_id": node_id}
+        if getattr(node, "draining_rollout_id", ""):
+            return {"idle": False, "lease_busy": True, "reason": "node_draining", "node_id": node_id}
+        if self._is_study_node_busy(node_id):
+            return {"idle": False, "lease_busy": True, "reason": "lease_conflict", "node_id": node_id}
+        now_ns = time.time_ns()
+        try:
+            samples = self.telemetry_store.query_telemetry(
+                node_ids=(node_id,),
+                since_ts_ns=now_ns - 60 * 1_000_000_000,
+                limit=5,
+            )
+        except Exception:
+            samples = []
+        latest = samples[-1] if samples else None
+        if latest is not None:
+            running = int(latest.get("engine_running_requests") or 0) if isinstance(latest, Mapping) else int(getattr(latest, "engine_running_requests", 0) or 0)
+            queued = int(latest.get("engine_queue_depth") or 0) if isinstance(latest, Mapping) else int(getattr(latest, "engine_queue_depth", 0) or 0)
+            hbm_pct = float(latest.get("hbm_peak_pct") or latest.get("hbm_used_pct") or 0.0) if isinstance(latest, Mapping) else float(getattr(latest, "hbm_peak_pct", 0.0) or 0.0)
+            idle = running <= 0 and queued <= 0 and hbm_pct < 95.0
+            return {
+                "idle": idle,
+                "stale": False,
+                "lease_busy": False,
+                "source": "telemetry",
+                "node_id": node_id,
+                "engine_running_requests": running,
+                "engine_queue_depth": queued,
+                "hbm_peak_pct": hbm_pct,
+                "reason": "" if idle else ("hbm_high" if hbm_pct >= 95.0 else "engine_busy"),
+            }
+        return {
+            "idle": True,
+            "stale": False,
+            "lease_busy": False,
+            "source": "lease_and_node_online",
+            "node_id": node_id,
+            "engine_running_requests": 0,
+            "engine_queue_depth": 0,
+            "hbm_peak_pct": 0.0,
+        }
 
     def _study_arm_environment_metadata(self, arm: Any) -> dict[str, Any]:
         service_id = str(getattr(arm, "service_id", "") or "")
@@ -435,6 +573,12 @@ class ControlPlaneService:
         if not node_ids:
             return {}
         fingerprints: list[str | None] = []
+        total_gpus = 0
+        for m in service.get("members") or []:
+            if isinstance(m, Mapping):
+                devs = m.get("physical_device_indices") or ()
+                total_gpus += len(devs)
+        fallback_gpus = 0
         for node_id in node_ids:
             node = self.repo.get_node(node_id)
             if node is None:
@@ -443,6 +587,7 @@ class ControlPlaneService:
             fields: dict[str, Any] = {"vendor": node.vendor.value}
             caps = node.capabilities
             count = int((caps.card_count if caps is not None else 0) or node.card_count or 0)
+            fallback_gpus += count
             if count > 0:
                 fields["card_count"] = count
             if caps is not None and caps.card_model:
@@ -450,7 +595,7 @@ class ControlPlaneService:
             if caps is not None and caps.hbm_per_card_gib > 0 and count > 0:
                 fields["hbm_gib"] = round(float(caps.hbm_per_card_gib) * count, 6)
             fingerprints.append(compute_hardware_class_fingerprint(fields) if len(fields) >= 3 else None)
-        metadata: dict[str, Any] = {}
+        metadata: dict[str, Any] = {"total_allocated_gpus": max(1, total_gpus or fallback_gpus)}
         if fingerprints and fingerprints[0] and len(set(fingerprints)) == 1:
             metadata["hardware_class_fingerprint"] = fingerprints[0]
         if len(node_ids) == 1:
@@ -468,12 +613,10 @@ class ControlPlaneService:
         return str(row["verdict"])
 
     def _probe_study_gate_fingerprint(self, endpoint: str, arm: Any) -> dict[str, Any] | None:
-        from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver
-
-        raw = SGLangRuntimeDriver(timeout_sec=5.0).probe_fingerprint(endpoint)
-        if not raw.get("_reachable"):
+        probe = self.study_orchestrator.preflight.probe_arm_readonly(arm, endpoint=endpoint)
+        if not probe.get("reachable"):
             return None
-        return raw
+        return probe
 
     def _release_study_leases(self, study_id: str, runs: Any) -> None:
         failures: list[str] = []
@@ -813,6 +956,9 @@ class ControlPlaneService:
         close_runner = getattr(self.study_runner, "close", None)
         if close_runner is not None:
             close_runner()
+        self._job_terminal_queue.put(None)
+        if self._job_terminal_thread.is_alive():
+            self._job_terminal_thread.join(timeout=2.0)
         self.fleet_observer.stop()
         self.mirror_store.close()
 
@@ -887,11 +1033,19 @@ class ControlPlaneService:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)
+        active_studies = [
+            s.study_id
+            for s in self.study_repo.list_studies()
+            if s.status in {StudyStatus.PREFLIGHT, StudyStatus.RUNNING, StudyStatus.WAITING_GATE, StudyStatus.ANALYZING}
+        ]
+        incomplete_study_rollbacks = bool(
+            getattr(self.study_repo, "has_incomplete_rollback_journal", lambda: False)()
+        )
         active_platform_upgrade_id = self.platform_upgrade.active_upgrade_id()
         platform_upgrade_active = bool(active_platform_upgrade_id)
         ready = not any(
-            (running_experiments, active_rollouts, active_deployments, active_exports)
-        ) and not platform_upgrade_active
+            (running_experiments, active_rollouts, active_deployments, active_exports, active_studies)
+        ) and not incomplete_study_rollbacks and not platform_upgrade_active
         return {
             "ready": ready,
             "platform_upgrade_active": platform_upgrade_active,
@@ -900,6 +1054,8 @@ class ControlPlaneService:
             "active_rollouts": active_rollouts,
             "active_deployments": active_deployments,
             "active_exports": active_exports,
+            "active_studies": active_studies,
+            "incomplete_study_rollbacks": incomplete_study_rollbacks,
         }
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2147,9 +2303,16 @@ class ControlPlaneService:
             eff_origin = None
         out: list[dict[str, Any]] = []
         linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
-        for exp in self.repo.list_experiments(origin=eff_origin):
-            if exp.experiment_id in linked and not include_study_arms:
-                continue
+        exps = [
+            exp for exp in self.repo.list_experiments(origin=eff_origin)
+            if exp.experiment_id not in linked or include_study_arms
+        ]
+        latest_run_by_exp: dict[str, Any] = {}
+        if exps:
+            exp_ids = tuple(exp.experiment_id for exp in exps)
+            for run in self.repo.list_runs(experiment_ids=exp_ids):
+                latest_run_by_exp[run.experiment_id] = run
+        for exp in exps:
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
             item["target_nodes"] = (
@@ -2157,6 +2320,39 @@ class ControlPlaneService:
                 if plan
                 else []
             )
+            latest_run = latest_run_by_exp.get(exp.experiment_id)
+            if latest_run is not None:
+                summary = latest_run.summary if isinstance(latest_run.summary, dict) else {}
+                plan_model = plan.stages[0].model if (plan and plan.stages) else ""
+                item["latest_run_id"] = latest_run.run_id
+                item["model"] = str(summary.get("model") or plan_model or "")
+                item["overall_verdict"] = str(summary.get("overall_verdict") or "")
+                item["finished_at"] = str(
+                    getattr(latest_run, "ended_at", "") or getattr(exp, "finished_at", "") or getattr(exp, "created_at", "") or ""
+                )
+                stages_raw = summary.get("stages") if isinstance(summary.get("stages"), list) else []
+                stage_names: list[str] = []
+                metrics_preview: dict[str, float] = {}
+                for st in stages_raw:
+                    if not isinstance(st, dict):
+                        continue
+                    sn = str(st.get("stage_name") or st.get("profile") or "").strip()
+                    if sn and sn not in stage_names and len(stage_names) < 4:
+                        stage_names.append(sn)
+                    if not metrics_preview:
+                        src_m = st.get("metrics") if isinstance(st.get("metrics"), dict) else st
+                        for mk in ("agg_output_tps", "ttft_p95_ms", "tpot_p95_ms"):
+                            val = src_m.get(mk)
+                            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                                metrics_preview[mk] = round(float(val), 2)
+                if not stage_names and plan and plan.stages:
+                    for ps in plan.stages:
+                        sn = str(getattr(ps, "name", "") or getattr(ps, "profile", "") or "").strip()
+                        if sn and sn not in stage_names and len(stage_names) < 4:
+                            stage_names.append(sn)
+                item["stage_names"] = stage_names
+                if metrics_preview:
+                    item["metrics_preview"] = metrics_preview
             out.append(item)
         return out
 
@@ -2605,6 +2801,8 @@ class ControlPlaneService:
                     rec["run"] = run.to_dict()
                     self._persist_job(job_id, rec)
                     self._prune_cache_locked(self._jobs, self._max_cached_jobs)
+                    snap = dict(rec)
+                self._job_terminal_queue.put((job_id, snap))
             except Exception as exc:
                 _release_reservation()
                 with self._lock:
@@ -2612,6 +2810,8 @@ class ControlPlaneService:
                     rec["error"] = str(exc)
                     self._persist_job(job_id, rec)
                     self._prune_cache_locked(self._jobs, self._max_cached_jobs)
+                    snap = dict(rec)
+                self._job_terminal_queue.put((job_id, snap))
 
         try:
             t = threading.Thread(target=_worker, daemon=True, name=f"ctrl-run-{job_id}")
@@ -2634,11 +2834,10 @@ class ControlPlaneService:
         )
 
     def _persist_export(self, export_id: str, rec: dict[str, Any]) -> None:
-        self.repo.upsert_export(
-            export_id,
-            rec,
-            updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        )
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        rec.setdefault("started_at", now_iso)
+        rec["updated_at"] = now_iso
+        self.repo.upsert_export(export_id, rec, updated_at=now_iso)
 
     def reconcile_orphaned_jobs(self) -> list[str]:
         """Fail closed on jobs left RUNNING by a previous Control Plane process.
@@ -3153,6 +3352,44 @@ class ControlPlaneService:
         finally:
             spool_path.unlink(missing_ok=True)
 
+    async def stage_mirror_from_export(self, export_id: str) -> dict[str, Any]:
+        """Server-side one-click staging of an existing completed local mirror export."""
+        import asyncio
+
+        rec = self.get_mirror_export(export_id)
+        if str(rec.get("status") or "") != "completed":
+            raise MirrorValidationError(f"Mirror export not ready: {rec.get('status')}")
+        exports_root = self.exports_dir.resolve()
+        target = Path(str(rec.get("archive_path") or "")).resolve()
+        if not target.is_relative_to(exports_root) or not target.is_file():
+            raise KeyError(f"Mirror archive not found on disk: {export_id}")
+
+        def _stage() -> dict[str, Any]:
+            def _iter_file() -> Any:
+                with target.open("rb") as rf:
+                    while True:
+                        buf = rf.read(256 * 1024)
+                        if not buf:
+                            break
+                        yield buf
+
+            return self.mirror_importer.stage_stream(_iter_file(), filename=target.name).to_dict()
+
+        return await asyncio.to_thread(_stage)
+
+    def mirror_studies(self, batch_id: str) -> list[dict[str, Any]]:
+        return self.mirror_store.list_studies(batch_id)
+
+    def mirror_study(self, batch_id: str, study_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_study(batch_id, study_id)
+
+    def mirror_study_scorecard(
+        self, batch_id: str, study_id: str, *, baseline_arm_ref: str | None = None, stage_filter: str | None = None
+    ) -> dict[str, Any]:
+        return self.mirror_store.get_study_scorecard(
+            batch_id, study_id, baseline_arm_ref=baseline_arm_ref, stage_filter=stage_filter
+        )
+
     def commit_mirror_staged(
         self,
         staged_token: str,
@@ -3247,7 +3484,14 @@ class ControlPlaneService:
                         "is_active": bool(batch.get("is_active")),
                     }
                 )
-        items.sort(key=lambda r: str(r.get("updated_at") or r.get("started_at") or ""), reverse=True)
+        def _sort_ts(row: Mapping[str, Any]) -> str:
+            ts = str(row.get("updated_at") or row.get("started_at") or "").strip()
+            if ts:
+                return ts
+            m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", str(row.get("filename") or ""))
+            return f"{m.group(1)}-{m.group(2)}-{m.group(3)}T{m.group(4)}:{m.group(5)}:{m.group(6)}" if m else ""
+
+        items.sort(key=_sort_ts, reverse=True)
         sliced = items[:cap]
         active = self.mirror_store.get_active_snapshot()
         return {

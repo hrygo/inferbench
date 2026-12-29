@@ -19,11 +19,9 @@ from inferbench.adapters.export.cluster_metrics_io import compute_metrics_covera
 from inferbench.adapters.export.cluster_metrics_mirror import read_summary_csv
 from inferbench.adapters.export.mirror_import_db import (
     _collect_linked_experiments,
-    _delete_study_cascade,
     _dict_to_import_result,
     _insert_experiment_and_plan,
     _insert_run_and_stages,
-    _insert_study_bundle,
     _iso,
     _iter_jsonl_gz,
     _normalize_member_path,
@@ -613,6 +611,23 @@ class MirrorImporter:
             "metrics_coverage": metrics_coverage,
         }
 
+        # Pre-read study bundles + optional scorecard snapshots so they live isolated in mirror.db.
+        mirror_study_records: list[dict[str, Any]] = []
+        ext_studies_root = extract_dir / "studies"
+        if ext_studies_root.is_dir():
+            for sb_path in sorted(ext_studies_root.glob("*/study_bundle.json")):
+                try:
+                    sb = json.loads(sb_path.read_text(encoding="utf-8"))
+                    st = sb.get("study") or {}
+                    sid = str(st.get("study_id") or "")
+                    if not sid:
+                        continue
+                    sc_path = sb_path.parent / "scorecard_snapshot.json"
+                    sc_obj = json.loads(sc_path.read_text(encoding="utf-8")) if sc_path.is_file() else None
+                    mirror_study_records.append({"study_id": sid, "study": st, "bundle": sb, "scorecard": sc_obj})
+                except Exception:
+                    continue
+
         # 1) Build catalog + isolated read-only mirror.db (never touches production tables).
         try:
             self._mirror_store.create_snapshot_from_parsed(
@@ -638,6 +653,7 @@ class MirrorImporter:
                 analysis_summary={"counts": dict(header.get("counts") or {}), "metrics_coverage": metrics_coverage},
                 instance_metrics_rows=summary_rows,
                 wide_gz_path=wide_gz_path,
+                studies=mirror_study_records,
                 make_active=activate_batch,
             )
         except Exception:
@@ -715,24 +731,8 @@ class MirrorImporter:
                                     conn.execute("DELETE FROM runs WHERE run_id = ?", (rid,))
                                 _insert_run_and_stages(conn, run_d, stages, str(run_json.parent))
                                 imported_runs.append(rid)
-                studies_root = snapshot_dir / "studies"
-                if studies_root.is_dir():
-                    for sb_path in sorted(studies_root.glob("*/study_bundle.json")):
-                        sb = json.loads(sb_path.read_text(encoding="utf-8"))
-                        study = sb.get("study") or {}
-                        sid = str(study.get("study_id") or "")
-                        if not sid:
-                            continue
-                        sexists = conn.execute("SELECT 1 FROM studies WHERE study_id = ?", (sid,)).fetchone()
-                        if sexists:
-                            if conflict_policy == "error":
-                                raise MirrorConflictError(f"Study already exists: {sid}")
-                            if conflict_policy == "skip":
-                                skipped_studies.append(sid)
-                                continue
-                            _delete_study_cascade(conn, sid)
-                        _insert_study_bundle(conn, sb, batch_id)
-                        imported_studies.append(sid)
+                # Imported studies are physically isolated inside mirror.db (mirror_studies), never online studies.
+                imported_studies.extend(rec["study_id"] for rec in mirror_study_records)
                 counts = {
                     **dict(header.get("counts") or {}),
                     "imported_experiments": len(imported_exps),

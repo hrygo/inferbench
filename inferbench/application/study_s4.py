@@ -71,3 +71,45 @@ class StudyS4Coordinator:
             "s4_verification_status": "PENDING", "run_kind": "s4_verification",
             "run_id": run.run_id, "arm_run": run.to_dict(),
         }
+
+    def record_result(self, study_id: str, *, passed: bool, expected_version: int | None = None) -> Any:
+        bundle = self.repo.get_study(study_id)
+        ver = bundle.study.resource_version if expected_version is None else expected_version
+        if int(ver) != bundle.study.resource_version:
+            raise OptimisticLockError("study resource_version mismatch")
+        if bundle.study.s4_verification_status != S4VerificationStatus.PENDING:
+            raise ValueError("S4 result requires a pending verification")
+        if not any(r.is_active and r.run_kind == "s4_verification" for r in bundle.arm_runs):
+            raise ValueError("S4 result requires an active s4_verification run")
+        status = S4VerificationStatus.PASSED if passed else S4VerificationStatus.FAILED
+        updated = self.repo.update_study(
+            study_id, expected_version=bundle.study.resource_version, updates={"s4_verification_status": status}
+        )
+        if hasattr(self.repo, "finish_s4_runs"):
+            self.repo.finish_s4_runs(
+                study_id, "COMPLETED" if passed else "FAILED", expected_study_version=updated.resource_version
+            )
+        cur = self.repo.get_study(study_id).study
+        if passed:
+            if cur.status != StudyStatus.COMPLETED:
+                if cur.status in (StudyStatus.RUNNING, StudyStatus.WAITING_GATE):
+                    cur = self.repo.transition_study(
+                        study_id, expected_version=cur.resource_version, new_status=StudyStatus.ANALYZING
+                    )
+                if cur.status == StudyStatus.ANALYZING:
+                    cur = self.repo.transition_study(
+                        study_id, expected_version=cur.resource_version, new_status=StudyStatus.COMPLETED
+                    )
+            return cur
+        winner_ids = set(bundle.study.winner_arm_ids)
+        fallback = next((
+            a.arm_id for a in bundle.arms
+            if a.arm_id not in winner_ids and a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)
+        ), None)
+        return self.repo.transition_study(
+            study_id,
+            expected_version=cur.resource_version,
+            new_status=StudyStatus.WAITING_GATE,
+            pending_gate_kind=PendingGateKind.S4_FALLBACK,
+            pending_target_id=fallback,
+        )

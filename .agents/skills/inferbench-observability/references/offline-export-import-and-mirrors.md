@@ -13,6 +13,11 @@ curl -fsS -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"mode":"recent_or_all","recent_days":7,"sensitivity_mode":"internal_raw","auto_redact":true,"dry_run":true}' \
   "$BASE/v1/mirrors/export"
 
+# 导出指定 A/B/N Study 及关联臂实验（含 scorecard_snapshot）
+curl -fsS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" -H "Content-Type: application/json" \
+  -d '{"mode":"studies","study_ids":["<study_id>"],"sensitivity_mode":"internal_raw"}' \
+  "$BASE/v1/mirrors/export?async=true"
+
 # 创建异步导出任务并下载
 curl -fsS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" -H "Content-Type: application/json" \
   -d '{"mode":"recent_or_all","recent_days":7,"bundle_label":"每日归档"}' \
@@ -24,11 +29,15 @@ curl -fsS -H "$AUTH" -o ./mirror.tar.gz "$BASE/v1/mirrors/exports/<export_id>/do
 ## 2. Upload-Once 导入：先暂存，再提交
 
 ```bash
-# Step A：单次上传并校验（必须用 --data-binary 发送原始字节流，不要用 multipart -F）
+# Step A1（跨实例）：单次上传并校验（必须用 --data-binary 发送原始字节流，不要用 multipart -F）
 curl -fsS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/octet-stream" \
   --data-binary @./mirror.tar.gz \
   "$BASE/v1/mirrors/import/stage?filename=mirror.tar.gz"
+
+# Step A2（同实例一键暂存）：直接引用本机已完成导出，无需下载再上传
+curl -fsS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
+  "$BASE/v1/mirrors/import/stage?export_id=<export_id>"
 
 # 返回 staged_token、TTL、四域预检摘要；确认后提交
 curl -fsS -X POST -H "$AUTH" -H "Content-Type: application/json" \
@@ -52,7 +61,10 @@ curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/topology/global"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/topology/changes?limit=50"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/events?severity=warn&limit=100"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/linked-experiments?service_id=<service_id>"
-curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/metrics/instances?page=1&page_size=50"
+curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies"
+curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies/<study_id>"
+curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies/<study_id>/scorecard"
+curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/metrics/instances?page=1&page_size=50&sort=output_tok_s_avg:desc"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/compare?left=<batch_left>&right=<batch_right>"
 
 # 激活或删除批次（仅导入者本人或管理员可操作）

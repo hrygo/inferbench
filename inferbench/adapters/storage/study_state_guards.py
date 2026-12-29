@@ -54,7 +54,7 @@ def update_wave(
     repo: Any, study_id: str, wave_id: str, *, expected_study_version: int, updates: dict[str, Any]
 ) -> _study.StudyWave:
     now = _study.utc_now()
-    with repo._write_lock, repo._connect() as conn:
+    with repo._write_lock, repo._connect(write=True) as conn:
         repo._ensure_version(conn, study_id, expected_study_version)
         new_status = assert_status_update(conn, "wave", wave_id, study_id, updates.get("status"))
         fields: dict[str, Any] = {}

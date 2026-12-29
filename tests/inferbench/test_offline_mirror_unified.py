@@ -138,22 +138,21 @@ def test_unified_import_isolation_readonly_views_rbac_and_compare(tmp_path: Path
     assert exp is not None and str(exp.origin) == "imported"
     with pytest.raises(ValueError):
         dst.confirm_experiment_async("exp-pr3-001", expected_version=exp.resource_version, idempotency_key="idem-imported-1")
-    imported_study = dst.study_service.get("STU-OFFLINE-1")
-    assert imported_study["study"]["origin"] == "imported"
-    assert imported_study["study"]["mirror_batch_id"] == batch_id
-    with pytest.raises(ValueError, match="read-only"):
-        dst.study_service.patch(
-            "STU-OFFLINE-1",
-            {"name": "mutated"},
-            expected_version=int(imported_study["study"]["resource_version"]),
-        )
+    # Imported studies are physically isolated inside mirror.db (never polluting online studies table).
+    with pytest.raises(KeyError):
+        dst.study_service.get("STU-OFFLINE-1")
+    mirror_studies = dst.mirror_studies(batch_id)
+    assert any(s["study_id"] == "STU-OFFLINE-1" and s["readonly"] is True for s in mirror_studies)
+    imported_study = dst.mirror_study(batch_id, "STU-OFFLINE-1")
+    assert imported_study["readonly"] is True and imported_study["data_scope"] == "offline_mirror"
     with pytest.raises(ValueError, match="read-only"):
         dst.abort_experiment("exp-pr3-001")
 
-    # Read-only mirror views / metrics / series / compare under the single /v1/mirrors namespace.
+    # Read-only mirror views / metrics / series / compare / studies under the single /v1/mirrors namespace.
     for suffix in (
         "overview", "nodes", "services", "topology/global", "topology/changes", "events",
-        "linked-experiments", "metrics/instances?page=1&page_size=50",
+        "linked-experiments", "studies", "studies/STU-OFFLINE-1", "studies/STU-OFFLINE-1/scorecard",
+        "metrics/instances?page=1&page_size=50",
     ):
         resp = client.get(f"/v1/mirrors/batches/{batch_id}/{suffix}", headers=alice)
         assert resp.status_code == 200, (suffix, resp.text)
@@ -250,3 +249,32 @@ def test_ui_is_centralized_single_offline_hub_without_scattered_entries() -> Non
     studies_js = (WEB_UI_DIR / "app-studies.js").read_text(encoding="utf-8")
     assert "navigateToOffline" in runs_js
     assert "navigateToOffline" in studies_js
+
+
+def test_legacy_mirror_without_mirror_studies_table_returns_empty_list(tmp_path: Path) -> None:
+    import sqlite3
+
+    src_svc = _seed_source_service(tmp_path / "src_legacy_studies")
+    archive = _export_archive(
+        src_svc,
+        payload={
+            "mode": "recent_or_all",
+            "metrics_window": "24h",
+            "experiment_ids": ["exp-pr3-001"],
+            "sensitivity_mode": "redacted",
+        },
+    )
+    dst_svc = _make_target(tmp_path / "dst_legacy_studies")
+    dst_client = TestClient(create_control_fastapi_app(dst_svc))
+    headers = {"X-Cluster-Token": "admin-token-test"}
+    st_resp = dst_client.post("/v1/mirrors/import/stage?filename=legacy.tar.gz", headers=headers, content=archive)
+    assert st_resp.status_code == 200, st_resp.text
+    cm_resp = dst_client.post("/v1/mirrors/import/commit", headers=headers, json={"staged_token": st_resp.json()["staged_token"], "conflict_policy": "skip"})
+    assert cm_resp.status_code == 200, cm_resp.text
+    batch_id = cm_resp.json()["batch_id"]
+    # Simulate an older snapshot whose mirror.db lacks the mirror_studies table
+    db_path = dst_svc.mirror_store.snapshot_dir(batch_id) / "mirror.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE IF EXISTS mirror_studies")
+        conn.commit()
+    assert dst_svc.mirror_studies(batch_id) == []

@@ -121,12 +121,12 @@ STUDY_TRANSITIONS: dict[StudyStatus, frozenset[StudyStatus]] = {
     StudyStatus.ARCHIVED: frozenset(),
 }
 ARM_TRANSITIONS: dict[ArmStatus, frozenset[ArmStatus]] = {
-    ArmStatus.PENDING: frozenset({ArmStatus.SWITCHING, ArmStatus.COMPLETED, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
+    ArmStatus.PENDING: frozenset({ArmStatus.SWITCHING, ArmStatus.PREFLIGHT, ArmStatus.COMPLETED, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
     ArmStatus.SWITCHING: frozenset({ArmStatus.PREFLIGHT, ArmStatus.ABORTED, ArmStatus.SKIPPED}),
-    ArmStatus.PREFLIGHT: frozenset({ArmStatus.EXECUTING, ArmStatus.BLOCKED, ArmStatus.ABORTED}),
-    ArmStatus.BLOCKED: frozenset({ArmStatus.SWITCHING, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
-    ArmStatus.EXECUTING: frozenset({ArmStatus.COMPLETED, ArmStatus.FAILED, ArmStatus.ABORTED}),
-    ArmStatus.FAILED: frozenset({ArmStatus.SWITCHING, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
+    ArmStatus.PREFLIGHT: frozenset({ArmStatus.PENDING, ArmStatus.EXECUTING, ArmStatus.BLOCKED, ArmStatus.ABORTED}),
+    ArmStatus.BLOCKED: frozenset({ArmStatus.SWITCHING, ArmStatus.PREFLIGHT, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
+    ArmStatus.EXECUTING: frozenset({ArmStatus.PENDING, ArmStatus.COMPLETED, ArmStatus.FAILED, ArmStatus.ABORTED}),
+    ArmStatus.FAILED: frozenset({ArmStatus.SWITCHING, ArmStatus.PREFLIGHT, ArmStatus.SKIPPED, ArmStatus.ABORTED}),
     ArmStatus.COMPLETED: frozenset(),
     ArmStatus.SKIPPED: frozenset(),
     ArmStatus.ABORTED: frozenset(),
@@ -292,6 +292,8 @@ class Study:
     pending_gate_kind: PendingGateKind = PendingGateKind.NONE
     pending_target_id: str | None = None
     gate_token_hash: str | None = None
+    gate_opened_at: str = ""
+    auto_resume_if_idle: bool = False
     resource_version: int = 1
     owner_name: str = ""
     default_switch_mode: ArmSwitchMode = ArmSwitchMode.MANUAL_GATE
@@ -335,6 +337,8 @@ class Study:
             status=StudyStatus(str(d.get("status", "DRAFT"))),
             pending_gate_kind=PendingGateKind(str(d.get("pending_gate_kind", "none"))),
             pending_target_id=d.get("pending_target_id"), gate_token_hash=d.get("gate_token_hash"),
+            gate_opened_at=str(d.get("gate_opened_at") or ""),
+            auto_resume_if_idle=bool(d.get("auto_resume_if_idle", False)),
             resource_version=int(d.get("resource_version", 1)), owner_name=str(d.get("owner_name", "")),
             default_switch_mode=ArmSwitchMode(str(d.get("default_switch_mode", "manual_gate"))),
             hardware_alignment=HardwareAlignmentMode(str(d.get("hardware_alignment", "same_host_serial"))),
@@ -484,6 +488,9 @@ class SwitchResult:
     endpoint: str = ""
     fingerprint_hash: str = ""
     message: str = ""
+MIN_REPLICATE_BOOTSTRAP = 3
+
+
 @dataclass(frozen=True)
 class StudyScorecard:
     study_id: str
@@ -494,11 +501,13 @@ class StudyScorecard:
     final_verdict: str = "PENDING"
     ci_status: str = "not_available"
     verdict_detail: dict[str, Any] = field(default_factory=dict)
+    per_atom_breakdown: list[dict[str, Any]] = field(default_factory=list)
     def to_dict(self) -> dict[str, Any]:
         return {
             "study_id": self.study_id, "baseline_arm_id": self.baseline_arm_id, "rows": list(self.rows),
             "comparability": list(self.comparability), "pareto_views": list(self.pareto_views),
             "final_verdict": self.final_verdict, "ci_status": self.ci_status, "verdict_detail": dict(self.verdict_detail),
+            "per_atom_breakdown": list(self.per_atom_breakdown),
         }
     def __getitem__(self, key: str) -> Any:
         return self.to_dict()[key]
@@ -519,4 +528,22 @@ def _j(value: Any) -> Any:
     return value
 def _j_fields(value: Any) -> dict[str, Any]:
     return {f.name: _j(getattr(value, f.name)) for f in fields(value)}
+def compute_projected_arm_fingerprint(
+    observed_info: Mapping[str, Any] | None,
+    arm: StudyArm | Mapping[str, Any],
+    *,
+    model_id: str = "",
+    engine: str = "",
+) -> str:
+    """Compute canonical SHA-256 over baseline identity + explicitly declared arm parameter keys."""
+    cli = arm.cli_params if isinstance(arm, StudyArm) else dict(arm.get("cli_params") or {})
+    eff = arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {})
+    obs = dict(observed_info or {})
+    eff_engine = str(engine or (arm.engine if isinstance(arm, StudyArm) else arm.get("engine", "")) or "").strip().lower()
+    eff_model = str(model_id or cli.get("model") or eff.get("model_id") or obs.get("model_id") or "").strip()
+    declared_keys = sorted(k for k in (set(cli) | set(eff)) if not str(k).startswith("_"))
+    projected: dict[str, Any] = {k: obs.get(k) for k in declared_keys}
+    payload = {"_engine": eff_engine, "_model_id": eff_model, "declared": projected}
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 __all__ = [name for name in dir() if not name.startswith("_")]

@@ -66,7 +66,7 @@ flowchart LR
 
 - **首次使用零摩擦节点纳管（管理员空集群自动触发）**：
   1. 静默盘点 `GET /v1/nodes`、`GET /v1/nodes/agent-packages`（确认 Control 已自动预置 `x86_64`/`aarch64` 完整 Agent 种子包，普通路径无需上传）与 `GET /v1/topology/global`。
-  2. 询问接入方式（优先 **SSH 一键部署**；无 SSH 直连用 **离线自举单行命令** `POST /v1/nodes/bootstrap-command`），一次性收集最小必填项：`host_ip`、`ssh_user`、`arch`、`node_id` 与目标节点可达的 `control_url`（禁止落成 `127.0.0.1`）。
+  2. 询问接入方式（优先 **SSH 一键部署**；无 SSH 直连用 **离线自举单行命令** `POST /v1/nodes/bootstrap-command`，推荐配合 **24h 节点注册码** `POST /v1/nodes/enrollment-codes` 免分发管理员集群 Token），一次性收集最小必填项：`host_ip`、`ssh_user`、`arch`、`node_id` 与目标节点可达的 `control_url`（禁止落成 `127.0.0.1`）。
   3. 执行 `POST /v1/nodes/ssh-test` 预检 → 人工确认 → `POST /v1/nodes/deploy-agent`（短轮询 `<= 95s`，核验 `agent_verified=true`）→ 节点 `online` 后立即串联 `/v1/nodes`、`/v1/topology/global`、`/v1/observability/overview` 输出算力与服务全景，并顺势引导分发用户 Token 或发起 A/B/N 实验。
 
 ### 场景 B：完整实验闭环——压测、多臂 A/B/N 对照、QA 诊断与离线分析（普通用户 & 管理员全量具备）
@@ -75,11 +75,11 @@ flowchart LR
 flowchart LR
     Sense["inferbench-topology<br/>+ inferbench-observability<br/>实时核验节点/模型/HBM基线"] --> Choose{"实验形态"}
     Choose -- 单次/配方压测 --> Single["inferbench-operator<br/>+ inferbench-loadgen<br/>compose/plan -> 人工确认 -> confirm/wait_job"]
-    Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study (创建人/管理员可变更) -> preflight -> 门禁执行 -> 记分卡/采纳"]
+    Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study -> preflight -> StudyScheduler/live_reprobe -> 3级CI记分卡/采纳"]
     Single --> Export["脱敏离线镜像导出<br/>POST /v1/mirrors/export (inferbench.mirror.v2)"]
     Study --> Export
     Export --> Post{"后续目标"}
-    Post -- 离线镜像入库与双快照对比 --> Mirror["inferbench-observability + topology<br/>POST /v1/mirrors/import/stage + /commit -> 隔离镜像分析/对比"]
+    Post -- 离线镜像入库与双快照对比 --> Mirror["inferbench-observability + topology<br/>POST /v1/mirrors/import/stage[?export_id=] + /commit -> 隔离镜像分析/Study报告/对比"]
     Post -- 口径复核 / 失败归因 --> Diag["inferbench-loadgen (指标口径)<br/>+ inferbench-qa (ErrorEnvelope分诊)"]
     Post -- 判分 / 入仓 / 摘要发布 --> Analysis["inferbench-analysis<br/>Vault入仓 / 500题判分 / v2摘要"]
 ```
@@ -99,11 +99,11 @@ flowchart LR
 
 ## 3. 项目背景与运行时架构
 
-**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（113 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
+**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（116 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
 
 - **Control Plane（控制面）**：HTTP/SSE Control API、Web UI（含生产视图与物理隔离离线镜像视图）、SQLite WAL 存储、租约互斥与作业编排。
 - **Node Agent（节点执行面）**：心跳上报、硬件互连/NUMA/K8s 与推理服务（SGLang/vLLM/MindIE 等）拓扑发现、遥测采集，以及 `remote` / `local_agent` 多引擎发压。
-- **统一离线平台与证据仓（Offline Mirrors & Evidence Vault）**：支持统一离线镜像 `inferbench.mirror.v2` 导出（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` + `/v1/mirrors/import/commit`）、物理隔离只读 `mirror.db` 节点/服务/拓扑/分实例指标分析与双快照对比，并兼容旧 `handback_v2` 归档解包验签、不可变入仓、S0/5D/TP4 归因分析与 `≤ 16 KiB` 摘要发布。
+- **统一离线平台与证据仓（Offline Mirrors & Evidence Vault）**：支持统一离线镜像 `inferbench.mirror.v2` 导出（`POST /v1/mirrors/export`，含 `mode="studies"` 定向导出）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` 支持字节流上传或 `?export_id=` 一键本地暂存 + `/v1/mirrors/import/commit`）、物理隔离只读 `mirror.db` 节点/服务/拓扑/分实例指标/Study 对照报告（`/v1/mirrors/batches/{batch_id}/studies*`）分析与双快照对比，并兼容旧 `handback_v2` 归档解包验签、不可变入仓、S0/5D/TP4 归因分析与 `≤ 16 KiB` 摘要发布。
 
 ## 4. 技能路由速查表（11 Skills × 角色 × 闭环出口）
 
@@ -112,8 +112,8 @@ flowchart LR
 | 首次接入、`client.env`（`0600`）环境变量初始化、`/v1/me` 身份核验与 Skills 配置 | `inferbench-onboarding` | 非管理员 / 新用户 | `/v1/me` 返回身份并按角色进入后续技能 |
 | 主控编排、两阶段人工确认、`confirm` + `wait_job` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（确认/中止限创建人或管理员） | 实验完成或续接命令明确，产出可下载 `inferbench.mirror.v2` 离线镜像 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`/`cache_cleanup`）/26 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
-| 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（创建/聚合与读取开放；变更操作仅限创建人或管理员） | 静态校验通过的 DRAFT Study 或完整记分卡/采纳结论 |
-| 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
+| 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、`StudyScheduler` 调度与 `live_reprobe` 免手抄切臂门禁、3 级 CI 记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（创建/聚合与读取开放；变更操作仅限创建人或管理员） | 静态校验通过的 DRAFT Study 或完整记分卡/采纳结论 |
+| 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage[?export_id=]` + `/commit`）、隔离离线镜像查询（含 `/studies*`）与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图及离线镜像只读服务/拓扑查询（强制刷新仅管理员） | `inferbench-topology` | 通用（刷新写操作仅管理员） | `topology-global` / `topology-changes` 或离线拓扑证据 |
 | 已有实验导出快照的事后并发、吞吐/延迟口径复核与运行失败归因 | `inferbench-loadgen`（指标口径）+ `inferbench-qa`（ErrorEnvelope/失败分诊）；需入库/判分时叠加 `inferbench-analysis` | 通用（完整实验闭环） | 脱敏证据表 + 口径复算与根因分层结论 |
 | `inferbench.mirror.v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布（镜像导入/只读分析转 `inferbench-observability`/`topology`） | `inferbench-analysis` | 通用（完整实验闭环） | `warehouse inspect` / `evidence verify` / `publication` 结论 |

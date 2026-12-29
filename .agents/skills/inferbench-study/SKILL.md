@@ -51,7 +51,7 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/ca
 3. **Track / Wave / Arm 矩阵**：
    - 每个臂唯一 `label`、`role`（`control` / `challenger` / `quality_anchor` / `finalist`）、`service_id`、`engine`、`cli_params`、`effective_server_info`、可选 `parent_label` / `parent_ref`、`purpose`、`expected_goal`。
 4. **测试套件（`suite_spec`）**：
-   - `atoms`（来自 25 个内置原子实验，非空）、`replicates`（`>= 1`，如需 Bootstrap 置信区间建议 `>= 3`）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
+   - `atoms`（来自 26 个内置原子实验，非空）、`replicates`（`>= 1`，采用 3 级置信区间口径：`1` 为单次点估计、`2` 为极差区间、`>= 3` 为 Bootstrap 95% CI）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
 5. **护栏策略（`guardrail_policy`，只紧不松）**：
    - `p0_safety_floor`：不得放宽系统底层数值底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
    - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。
@@ -85,10 +85,10 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/ca
 
 ### 第 5 步：创建 Study 并立即静态校验
 
-创建 Study 仅持久化为 `DRAFT` 草稿，**绝不触发实际压测**。推荐在 **JSON body** 中直接传入 `"validate": true`（后端从请求体读取，而非 query 参数）：
+创建 Study 仅持久化为 `DRAFT` 草稿，**绝不触发实际压测**。推荐在 **JSON body** 中直接传入 `"validate": true`（后端同时兼容 query 参数）：
 
 ```bash
-# 方式 1：远程 HTTP API（单真源；需管理员 Token；validate 写在 JSON body）
+# 方式 1：远程 HTTP API（单真源；任意已认证个人 Token 即可创建；变更/执行操作限创建人或管理员）
 jq '. + {validate: true}' study_spec.json | curl -fsS -X POST \
   -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
   -H "X-Actor: dsh_agent" \
@@ -100,18 +100,21 @@ jq '. + {validate: true}' study_spec.json | curl -fsS -X POST \
 inferbench study create -f study.yaml --validate
 ```
 
-- 创建成功后返回 `study_id`、`resource_version`、`suite_checksum` 与完整树结构；也可补充调用 `POST /v1/studies/{study_id}/validate`（`/validate` 端点可用普通个人 Token）复核 `errors` / `warnings`。
-- 若用户需微调草稿，使用带乐观锁的 `PATCH /v1/studies/{study_id}`（`If-Match: <resource_version>`），不要重复创建垃圾草稿。
+- 创建成功后返回 `study_id`、`resource_version`、`suite_checksum` 与完整树结构；也可补充调用 `POST /v1/studies/{study_id}/validate`（或本地 `inferbench study validate --study <id>`）复核 `errors` / `warnings`。
+- 若用户需微调草稿，使用带乐观锁的 `PATCH /v1/studies/{study_id}`（`If-Match: <resource_version>`，本地 `inferbench study patch --study <id> -f <f>`），不要重复创建垃圾草稿。
 
 ## 3. 创建后的执行与评估衔接（硬门禁不越权）
 
 Study 创建为 `DRAFT` 后，**未经用户再次明确确认，不得自动发起 `confirm` 执行压测**。用户要求推进执行时，按以下闭环衔接：
 
-1. **只读 Preflight Dry-Run**：`POST /v1/studies/{study_id}/arms/{arm_ref}/preflight`（`dry_run: true`），核验引擎指纹与 Gate-0 路由就绪。
-2. **人工确认启动**：`POST /v1/studies/{study_id}/confirm`（必须带 `If-Match`、`Idempotency-Key`、`X-Actor`）。
-3. **切臂 / 波次门禁恢复**：进入 `WAITING_GATE` 后，引导运维完成服务切换或审批新波次，调用 `POST /v1/studies/{study_id}/resume`（传 `token` 或 `approved_wave_arms`）。异常处理使用 `retry-arm` / `skip-arm` / `waiver` / `abort`。
-4. **记分卡与晋级决策**：`GET /v1/studies/{study_id}/scorecard` → `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`）→ 异常时一键 `rollback`。
-5. **Web UI 闭环协同**：所有通过本技能创建的 `DRAFT` 与状态变更都会实时同步至 Web UI 的 **A/B/N 对照（`studies`）** 工作台（5 步闭环进度条、待审批门禁卡片、按臂内联操作与记分卡/帕累托图），支持在对话与 Web 控制台之间无缝接力。
+1. **只读 Preflight Dry-Run**：`POST /v1/studies/{study_id}/arms/{arm_ref}/preflight?dry_run=true`（`dry_run` 为 query 参数；严格绑定 `arm.service_id`，传入与之冲突的外部 `endpoint` 将被 `422 InvalidPreflightEndpointError` 拒绝），核验引擎指纹与 Gate-0 路由就绪。
+2. **人工确认启动**：`POST /v1/studies/{study_id}/confirm`（必须带 `If-Match`、`Idempotency-Key`、`X-Actor`，可选 `switch_mode_override`、`auto_resume_if_idle`），启动 `StudyScheduler` 自动推进各臂与波次调度。
+3. **切臂 / 波次门禁恢复**：进入 `WAITING_GATE` 后，先从 `GET /v1/studies/{study_id}` 查看可操作的 `paused_reason`：
+   - **免手抄现场重探放行（推荐）**：`POST /v1/studies/{study_id}/resume` 传 `{"confirm_mode": "live_reprobe", "expected_fingerprint_ack": "<fp>"}`（CLI：`inferbench study resume --study <id> --manual-confirm`），由后端现场核验端点与参数指纹后直接放行。
+   - **传统令牌握手 / 波次审批**：也可传签名 `token`（或请求头 `X-Gate-Token`）或对象数组 `approved_wave_arms`。异常处理使用 `retry-arm` / `skip-arm` / `waivers`（支持 `auto_resume: true` 自动恢复调度） / `abort`。
+4. **记分卡与晋级决策**：`GET /v1/studies/{study_id}/scorecard`（含 3 级 CI 与按原子分解 `per_atom`）→ `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`；需先检查 `GET /v1/studies/{study_id}` 的 `adoption_portal_configured`，未配置外部发布门户时仅做 Phase 1 本地封存或导出离线镜像）→ 异常时一键 `rollback`。
+5. **Study 定向离线镜像闭环**：导出 `POST /v1/mirrors/export`（`{"mode": "studies", "study_ids": ["<study_id>"]}`）→ 同实例一键暂存 `POST /v1/mirrors/import/stage?export_id=<export_id>`（或跨环境 `--data-binary` 上传）+ `/commit` → 在隔离只读端点 `GET /v1/mirrors/batches/{batch_id}/studies*` 查看冻结对照报告（归属 `$inferbench-observability`）。
+6. **Web UI 闭环协同**：所有通过本技能创建的 `DRAFT` 与状态变更都会实时同步至 Web UI 的 **A/B/N 对照（`studies`）** 工作台（4 阶段闭环进度条、待审批门禁卡片、按臂内联操作与记分卡/帕累托图），支持在对话与 Web 控制台之间无缝接力。
 
 ## 4. 强制红线
 

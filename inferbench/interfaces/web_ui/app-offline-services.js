@@ -167,7 +167,11 @@ async function loadOfflineServiceDetail(sid, serviceId) {
     const kvVal = Number.isFinite(kvNum) ? kvNum.toFixed(1) + "%" : "—";
     const retractedNum = _offNum(tsnap.engine_retracted_total);
     const retractedVal = Number.isFinite(retractedNum) ? String(retractedNum) : "—";
-    const retractedCls = Number.isFinite(retractedNum) && retractedNum > 0 ? " is-danger-val" : "";
+    const hbmT = typeof _offKpiTone === "function" ? _offKpiTone("hbm", hbmNum) : "neutral";
+    const kvT = typeof _offKpiTone === "function" ? _offKpiTone("kv", kvNum) : "neutral";
+    const retT = Number.isFinite(retractedNum) && retractedNum > 0 ? "danger" : (Number.isFinite(retractedNum) ? "ok" : "neutral");
+    const kpiCls = (t) => (t === "danger" ? " is-danger" : (t === "warn" ? " is-warn" : ""));
+    const valCls = (t) => (t === "danger" ? "is-danger-val" : (t === "warn" ? "is-warn-val" : (t === "ok" ? "is-ok-val" : "")));
     const entryUrls = (svc.entry_urls || svc.effective_entry_urls || []).join(", ") || "—";
 
     detailEl.innerHTML =
@@ -180,10 +184,10 @@ async function loadOfflineServiceDetail(sid, serviceId) {
         '</div>' +
       '</div>' +
       '<div class="off-kpi-grid">' +
-        '<div class="off-kpi-card"><span>末态 HBM 峰值</span><b>' + _offEsc(hbmVal) + '</b></div>' +
-        '<div class="off-kpi-card"><span>末态 KV Cache</span><b>' + _offEsc(kvVal) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(hbmT) + '"><span>末态 HBM 峰值</span><b class="' + valCls(hbmT) + '">' + _offEsc(hbmVal) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(kvT) + '"><span>末态 KV Cache</span><b class="' + valCls(kvT) + '">' + _offEsc(kvVal) + '</b></div>' +
         '<div class="off-kpi-card"><span>前缀缓存命中率</span><b>' + _offEsc(hitRate) + '</b></div>' +
-        '<div class="off-kpi-card"><span>末态 Retracted</span><b class="' + retractedCls + '">' + _offEsc(retractedVal) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(retT) + '"><span>末态 Retracted</span><b class="' + valCls(retT) + '">' + _offEsc(retractedVal) + '</b></div>' +
       '</div>' +
       '<div class="off-kv-strip">' +
         '<span>入口地址：<span class="off-code-chip">' + _offEsc(entryUrls) + '</span></span>' +
@@ -262,8 +266,11 @@ function wireOfflineServicesUi() {
       if (expBtn) {
         const eid = expBtn.getAttribute("data-off-open-exp") || "";
         if (!eid) return;
-        if (typeof setView === "function") setView("runs");
-        if (typeof selectExperiment === "function") void selectExperiment(eid);
+        if (typeof openStudyExperimentInRuns === "function") openStudyExperimentInRuns(eid);
+        else {
+          if (typeof setView === "function") setView("runs");
+          if (typeof loadExperimentDetail === "function") void loadExperimentDetail(eid);
+        }
       }
     });
   }
