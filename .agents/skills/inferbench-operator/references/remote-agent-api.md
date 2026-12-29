@@ -42,7 +42,24 @@ curl -sS "$BASE/openapi.json"
 curl -sS -H "$AUTH" -o inferbench-agent-skills.zip "$BASE/v1/agent/bundle"
 ```
 
-`GET /v1/agent/manifest` 响应头 `X-InferBench-User` 为当前 Token 对应的显示名（URL 编码），可用于确认身份。
+`GET /v1/agent/manifest` 响应头 `X-InferBench-User` 为当前 Token 对应的显示名（URL 编码），可用于确认身份。所有 `/v1/*` 响应均附带版本感知头：
+
+- `X-InferBench-Version`：控制面版本（如 `2.1.0`）
+- `X-InferBench-Protocol-Version`：协议版本（如 `1.0`）
+- `X-InferBench-Skills-Digest`：当前 Skills、运行时 `AGENTS.md` 与 `tool_contract.json` 的规范化 SHA-256 指纹
+- `X-InferBench-Bundle-Digest`：版本 + 协议 + 内容指纹的联合摘要
+
+`/v1/agent/manifest` 与 `/v1/agent/bundle` 均支持强 `ETag` 与条件请求 `If-None-Match`（命中返回 `304 Not Modified`，零带宽校验），`Cache-Control: no-cache`；`/v1/agent/bundle` 的 `Content-Disposition` 文件名自带版本号 `inferbench-agent-skills-<version>.zip`。本地检测到版本或摘要不匹配时，优先运行：
+
+```bash
+# 零 CLI（纯 Python 标准库）
+python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync
+
+# 或使用本地 CLI
+inferbench skills sync
+```
+
+同步完成后请热重载 `AGENTS.md`、变更的 `SKILL.md` 与 `tool_contract.json`。
 
 ## 3. 远程执行闭环（纯 HTTP）
 

@@ -116,27 +116,48 @@ class MinimalControlClient:
         self.actor = actor
         self.timeout_sec = timeout_sec
 
-    def _headers(self, accept: str = "application/json") -> dict[str, str]:
+    def _headers(
+        self,
+        accept: str = "application/json",
+        *,
+        if_none_match: str | None = None,
+    ) -> dict[str, str]:
         headers = {"Accept": accept, "X-Actor": self.actor}
         if self.cluster_token:
             headers["X-Cluster-Token"] = self.cluster_token
+        if if_none_match:
+            headers["If-None-Match"] = if_none_match
         return headers
 
-    def _open(self, path: str, *, accept: str = "application/json") -> bytes:
+    def _open_with_headers(
+        self,
+        path: str,
+        *,
+        accept: str = "application/json",
+        if_none_match: str | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
         req = urllib.request.Request(
             f"{self.base_url}{path}",
-            headers=self._headers(accept),
+            headers=self._headers(accept, if_none_match=if_none_match),
             method="GET",
         )
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(req, timeout=self.timeout_sec) as resp:  # noqa: S310
-                return resp.read()
+                headers = {k.lower(): v for k, v in resp.headers.items()}
+                return int(getattr(resp, "status", 200)), headers, resp.read()
         except urllib.error.HTTPError as exc:
+            if int(exc.code) == 304:
+                headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+                return 304, headers, b""
             detail = exc.read().decode("utf-8", errors="replace")
             raise ControlApiError(int(exc.code), detail) from exc
         except OSError as exc:
             raise ControlApiError(0, str(exc)) from exc
+
+    def _open(self, path: str, *, accept: str = "application/json") -> bytes:
+        _, _, body = self._open_with_headers(path, accept=accept)
+        return body
 
     def _get_json(self, path: str) -> Any:
         raw = self._open(path, accept="application/json").decode("utf-8", errors="replace")
@@ -151,6 +172,33 @@ class MinimalControlClient:
     def list_nodes(self) -> list[dict[str, Any]]:
         data = self._get_json("/v1/nodes")
         return list(data) if isinstance(data, list) else []
+
+    def fetch_agent_manifest(
+        self,
+        *,
+        if_none_match: str | None = None,
+    ) -> tuple[int, dict[str, str], dict[str, Any] | None]:
+        status, headers, raw = self._open_with_headers(
+            "/v1/agent/manifest",
+            accept="application/json",
+            if_none_match=if_none_match,
+        )
+        if status == 304:
+            return 304, headers, None
+        text = raw.decode("utf-8", errors="replace")
+        payload = json.loads(text) if text.strip() else {}
+        return status, headers, dict(payload)
+
+    def fetch_agent_bundle(
+        self,
+        *,
+        if_none_match: str | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        return self._open_with_headers(
+            "/v1/agent/bundle",
+            accept="application/zip",
+            if_none_match=if_none_match,
+        )
 
     def fetch_agent_bundle_bytes(self) -> bytes:
         return self._open("/v1/agent/bundle", accept="application/zip")

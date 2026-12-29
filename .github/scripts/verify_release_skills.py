@@ -6,9 +6,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import tarfile
 import zipfile
 from pathlib import Path
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 SKILLS_PREFIX = ".agents/skills/"
 MACOS_SKILL_NAMES = frozenset(
@@ -154,6 +157,39 @@ def verify_release_skills(directory: Path, repo_root: Path) -> list[str]:
         if zip_manifest.get("includes_tool_contract") is not True or zip_manifest.get("transport") != "http":
             raise ValueError(
                 f"Agent Skills manifest invalid for {zip_path.name}: expected transport='http' and includes_tool_contract=true"
+            )
+        content_sha = str(zip_manifest.get("content_sha256") or "")
+        bundle_digest = str(zip_manifest.get("bundle_digest") or "")
+        if not _HEX64_RE.fullmatch(content_sha) or not _HEX64_RE.fullmatch(bundle_digest):
+            raise ValueError(
+                f"Agent Skills manifest invalid for {zip_path.name}: missing or invalid content_sha256/bundle_digest"
+            )
+        files_sha = zip_manifest.get("files_sha256")
+        if not isinstance(files_sha, dict) or not files_sha:
+            raise ValueError(f"Agent Skills manifest invalid for {zip_path.name}: missing files_sha256")
+        norm_files = {str(k): str(files_sha[k]) for k in sorted(files_sha)}
+        recomputed_content = _sha256(
+            json.dumps(norm_files, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        )
+        if recomputed_content != content_sha:
+            raise ValueError(
+                f"Agent Skills manifest invalid for {zip_path.name}: content_sha256 mismatch with files_sha256"
+            )
+        recomputed_bundle = _sha256(
+            json.dumps(
+                {
+                    "version": str(zip_manifest.get("version") or ""),
+                    "protocol_version": str(zip_manifest.get("protocol_version") or ""),
+                    "content_sha256": content_sha,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode("utf-8")
+        )
+        if recomputed_bundle != bundle_digest:
+            raise ValueError(
+                f"Agent Skills manifest invalid for {zip_path.name}: bundle_digest mismatch"
             )
         verified.append(zip_path.name)
     return sorted(verified)

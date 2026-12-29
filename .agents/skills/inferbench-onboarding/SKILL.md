@@ -35,8 +35,10 @@ description: InferBench 新用户零 CLI 首次接入：解压纯文本 Skills �
    按 `/v1/me` 返回的 `role` / `is_admin` 进入对应技能：
    - **普通用户（`role == "user"`，`is_admin == false`）**：可进入 `$inferbench-operator`（单次/配方实验闭环）、`$inferbench-study`（创建/聚合与操作自己创建的 Study）、`$inferbench-observability` / `$inferbench-topology`（只读查询、`POST /v1/services/sync` 同步服务、导出 `/v1/mirrors/export`、Upload-Once 导入与隔离镜像对比分析）或 `$inferbench-analysis`（本地离线分析）；节点/平台管理与手工服务登记变更需联系管理员。
    - **管理员（`role == "admin"`，`is_admin == true`）**：若 `GET /v1/nodes` 无远程算力节点，优先进入 `$inferbench-fleet` 完成节点纳管；用户与 Token 管理转 `$inferbench-admin`，控制面升级转 `$inferbench-init`。
-4. **版本漂移校验与按需 CLI 引导**：
-   - 保留 `.agents/skills/` 下的 `tool_contract.json` 与 `manifest.json`；首次连接时比对 `manifest.json`（`version` / `protocol_version`）与 `GET /v1/agent/manifest`，不一致时提示更新 `inferbench-agent-skills-<version>.zip`。
+4. **版本感知与自动同步（含热重载）**：
+   - 保留 `.agents/skills/` 下的 `tool_contract.json`、`manifest.json` 与 `.inferbench-skills-state.json`；连接控制面时对比本地 `manifest.json`（`version` / `protocol_version` / `content_sha256`）与服务端响应头（`X-InferBench-Version` / `X-InferBench-Protocol-Version` / `X-InferBench-Skills-Digest`）或 `GET /v1/agent/manifest`（支持 `If-None-Match` → `304`）。
+   - **不匹配时自动同步**：零 CLI 环境执行 `python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync`（仅检查加 `--check-only`）；已装 CLI 可执行 `inferbench skills status` / `inferbench skills sync`。若为纯 Shell 无 Python 环境，按 [references/onboarding-guide.md](references/onboarding-guide.md) 用 `curl` + `unzip` 在临时目录校验后替换。
+   - **热重载约束**：同步返回 `reload_required=true` 后，先重读 `reload_files` 中的 `AGENTS.md`、目标 `SKILL.md` 与 `tool_contract.json`，简报版本变化后再执行业务操作。InferBench 源码仓库内默认拒绝覆盖，仅告警。
    - **控制面操作一律走 HTTP API**，不要要求用户为观测、压测、Study、导出/导入或管理任务安装本地 CLI。
    - 仅当命中本地专属场景（`inferbench.mirror.v2` / 旧 `handback_v2` 离线证据仓分析、宿主机 `doctor --strict`/`inferbench-service`、服务端部署或打包）时，才执行只读环境探测并按 [references/onboarding-guide.md](references/onboarding-guide.md) 引导下载匹配发行包（优先内网镜像/管理员分发，其次 GitHub Release 并校验 `SHA256SUMS`）。
 

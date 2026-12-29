@@ -40,11 +40,17 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 | 端点 | 说明 |
 |---|---|
-| `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
+| `GET /v1/agent/manifest` | 服务版本、协议、`content_sha256`/`bundle_digest`/`etag`、skills 索引（含每技能 `sha256`）、`files_sha256` 与 `sync` 元信息（支持 `If-None-Match` → `304`） |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的运行时 AGENTS.md 内容（源 `.agents/AGENTS.md`） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
 | `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 116 工具契约 |
-| `GET /v1/agent/bundle` | 运行时 `AGENTS.md`、全部 11 个 skills、`tool_contract.json` 与 `manifest.json` 的纯文本 zip 包 |
+| `GET /v1/agent/bundle` | 运行时 `AGENTS.md`、全部 11 个 skills、`tool_contract.json` 与 `manifest.json` 的纯文本 zip 包（带版本号文件名、`ETag`/`If-None-Match` → `304`） |
+
+### 2.0 版本感知与自动同步协议
+
+- **服务端真源（零新增路由）**：`routes_agent.py` 对 `AGENTS.md`、`inferbench-*/**` 与 `tool_contract.json` 计算确定性 `content_sha256` 与 `bundle_digest`（含 `version` + `protocol_version` + `content_sha256`），基于 `stat_key`（路径 + `mtime_ns` + `size`）做线程安全内存快照缓存，并对高频 `/v1/*` 中间件响应头维护 2s TTL 缓存（`/v1/agent/manifest|bundle` 刷新时联动更新，另导出 `invalidate_skills_snapshot_cache()`）；全部 `/v1/*` 响应头统一附带 `X-InferBench-Version`、`X-InferBench-Protocol-Version` 与 `X-InferBench-Skills-Digest`（及 `X-InferBench-Bundle-Digest`）。
+- **零 CLI 自更新与 CLI 对齐**：随 Skills 包分发的纯标准库脚本 `.agents/skills/inferbench-onboarding/scripts/sync_skills.py`（兼容 Python 3.8+、零 `inferbench` 依赖、禁止命令行 `--token`）与本地 CLI `inferbench skills status|sync`（拆分为 `skills_inspect.py` + `skills_sync.py`）提供一致的版本/指纹比较、SemVer 升降级判定、`If-None-Match` `304` 零流量跳过、跨进程 `fcntl.flock` 排他锁、流式 ZIP 配额（≤512 文件 / 单文件 ≤4 MiB / 总量 ≤32 MiB）、SHA-256 验签、外部 symlink 保护、废弃 `inferbench-*` 清理、工作区托管 `AGENTS.md` 漂移检测与非托管防覆盖、源码仓库防覆盖、`--best-effort` 断网跳过（不吞掉鉴权/验签错误）及异常原子回滚。
+- **启动门禁与热重载**：Agent 在会话启动或控制面原地升级后比对本地 `manifest.json` 与服务端响应头/`/v1/agent/manifest`；不匹配时自动同步并重读更新后的 `AGENTS.md`、目标 `SKILL.md` 与 `tool_contract.json`。
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
 
