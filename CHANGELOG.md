@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 新增
+- **工作负载真实度增强——ISL/OSL 分布方差、零依赖 `/tokenize` 自动校准与真雪球多轮 Agent 会话（#215）**：在 `ExecutionPolicy`、`StudySuiteSpec`（默认值不写校验载荷，完整保留历史 `suite_checksum`）、阶段 `extra_params` 与 Web UI 调参弹窗新增 `input_range_ratio` / `output_range_ratio`（`0.0..0.95` 确定性随机种子采样），并向 `vllm_bench` / `sglang_bench` 透传标量 `--random-range-ratio`（非对称方差自动取极大并写 `extra.warnings`）、向 `evalscope` `random` 数据集透传 `--min-prompt-length` / `--max-prompt-length` 与输出长度区间；新增零外部依赖预发压校准模块 `token_calibration.py`（`prompt_length_calibration=auto` 与 `chars_per_token_override`，在 `HttpxAsyncLoadGen.run()` 构建纯内存 Profile 前以 `2.0s` 超时调用 `POST /tokenize` 动态反算 `chars_per_token`，`404`/超时自动无感降级至 `code=3.0` / `cjk=1.8` / `prose=4.0` 启发式并记录 `extra.token_calibration`），`ComparabilityGuard` 新增 `COMPARABILITY_CALIBRATION_MISMATCH` 跨臂校准漂移告警；`coding_long_horizon` 新增 `context_growth_mode="snowball"`（默认 `fixed_budget` 兼容不变）构造前缀严格递增的多轮 `messages` 历史，新增信号量解耦因果会话调度器 `causal_scheduler.py` 使虚拟 `sessions` 在 `tool_pause_ms` 思考停顿期立即释放活跃 HTTP 并发槽位，并将多进程预热前置至主进程独立客户端且引入方差感知 LPT 分片 `partition_requests_lpt`。
+
 ### 修复
 - **实验与阶段名称全视图中文化与前端单一真源收敛**：在 `app-blueprint.js` 抽离统一的 `InferBenchStageDisplay`（含全局目录缓存、`onCatalogReady` 订阅与声明式 `DYNAMIC_STAGE_RULES` 动态后缀解析），统一 Study 实时任务横幅、方案臂/记分卡/阶段过滤、聚合向导、离线 Study、运行列表、观测、缓存清理条与活动流中的中文实验与阶段展示（原始 `stage_name` 保留于接口、存储与悬停提示中以便追溯）；后端在 `LiveRunTracker`、阶段 SSE 事件与 Study 记分卡中保留真实 `atom_id`，并将组合实验、预设及 Study S4 复核的默认实验名称中文化。
 

@@ -532,6 +532,11 @@ def compose_experiment_spec(
                 "open_loop_cap_by_concurrency",
                 "open_loop_unbounded",
                 "enable_soak_checkpoint",
+                "input_range_ratio",
+                "output_range_ratio",
+                "prompt_length_calibration",
+                "chars_per_token_override",
+                "context_growth_mode",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])

@@ -9,14 +9,16 @@ import urllib as urllib  # noqa: F401 - re-exported for test monkeypatching
 import urllib.request as _urllib_request  # noqa: F401 - re-exported for test monkeypatching
 from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError, RoutingExecutor
+from inferbench.adapters.loadgen.dp_routing_executor import RoutingExecutor
 from inferbench.adapters.loadgen.dp_shard_coordinator import (
-    aggregate_aborted_shard_metrics,
-    build_shard_context,
-    pack_shard_context,
+    build_multiprocess_shard_tasks,
+    collect_shard_pool_results,
+    merge_multiprocess_shard_results,
+    run_pre_pool_warmup,
     unpack_shard_context,
 )
 from inferbench.adapters.loadgen.httpx_transport import execute_httpx, send_one_httpx
@@ -29,7 +31,6 @@ from inferbench.adapters.loadgen.resilience import (
 )
 from inferbench.adapters.loadgen.runtime_routing import (
     PreparedRouting,
-    attach_routing_metadata,
     prepare_runtime_executor,
 )
 from inferbench.adapters.loadgen.soak_runtime import prepare_soak_artifacts
@@ -47,6 +48,7 @@ from inferbench.adapters.loadgen.sse_metrics import usage_completion_tokens as _
 from inferbench.adapters.loadgen.sse_metrics import usage_generation_duration_sec as _usage_generation_duration_sec
 from inferbench.adapters.loadgen.sse_metrics import usage_prompt_tokens as _usage_prompt_tokens
 from inferbench.adapters.loadgen.sse_metrics import usage_reasoning_tokens as _usage_reasoning_tokens
+from inferbench.adapters.loadgen.token_calibration import TokenizePostFn, calibrate_stage_spec
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProfileBuilder,
@@ -54,11 +56,8 @@ from inferbench.adapters.loadgen.transport_common import (
     build_pacer,
     check_open_file_limit,
     crc32_session_route,
-    extract_shard_transport_extra,
-    format_client_saturation_warning,
     parse_optional_bool,
     round_robin_route,
-    should_measure_event_loop_lag,
 )
 from inferbench.adapters.loadgen.transport_common import build_causal_queues as _build_causal_queues
 from inferbench.adapters.loadgen.transport_common import build_warmup_requests as _build_warmup_requests
@@ -67,6 +66,7 @@ from inferbench.adapters.loadgen.transport_common import has_causal_groups as _h
 from inferbench.adapters.loadgen.transport_common import is_stream_options_rejection as _is_stream_options_rejection
 from inferbench.adapters.loadgen.transport_common import normalize_chat_url as _normalize_chat_url
 from inferbench.adapters.loadgen.transport_common import partition_requests as _partition_requests
+from inferbench.adapters.loadgen.transport_common import partition_requests_lpt as _partition_requests_lpt
 from inferbench.adapters.loadgen.transport_common import prompt_sha256 as _prompt_sha256
 from inferbench.adapters.loadgen.transport_common import request_body as _request_body
 from inferbench.adapters.loadgen.transport_common import request_body_with_flags as _request_body_with_flags
@@ -84,7 +84,7 @@ from inferbench.domain.models import (
     RequestTraceRecord,
     StageSpec,
 )
-from inferbench.domain.routing_policy import ShardRoutingContext, normalize_entry_urls
+from inferbench.domain.routing_policy import ShardRoutingContext
 from inferbench.ports.loadgen import LoadGenExecutionResult
 
 try:
@@ -144,9 +144,16 @@ def _execute_shard_worker(
 class HttpxAsyncLoadGen:
     """Built-in LoadGenPort implementation covering all custom profiles, gates & 24h soak."""
 
-    def __init__(self, profile_registry: dict[str, ProfileBuilder], *, worker_processes: int = 1) -> None:
+    def __init__(
+        self,
+        profile_registry: dict[str, ProfileBuilder],
+        *,
+        worker_processes: int = 1,
+        tokenize_post_fn: TokenizePostFn | None = None,
+    ) -> None:
         self._registry = dict(profile_registry)
         self._worker_processes = max(1, int(worker_processes))
+        self._tokenize_post_fn = tokenize_post_fn
         self._stop_lock = threading.RLock()
         self._stop_flags: dict[str, threading.Event] = {}
         self._active_pools: dict[str, ProcessPoolExecutor] = {}
@@ -206,8 +213,6 @@ class HttpxAsyncLoadGen:
 
             return run_slo_knee_search(self, spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
         if alias_warning is not None:
-            from dataclasses import replace
-
             spec = replace(spec, profile=resolved_profile)
         work_dir.mkdir(parents=True, exist_ok=True)
         stop_ev = threading.Event()
@@ -215,6 +220,11 @@ class HttpxAsyncLoadGen:
             with self._stop_lock:
                 self._stop_flags[job_id] = stop_ev
         try:
+            spec, token_cal_meta = calibrate_stage_spec(
+                spec,
+                resolved_profile=resolved_profile,
+                post_json_fn=self._tokenize_post_fn,
+            )
             planned = self._registry[resolved_profile](spec)
             capture_eval = should_capture_responses(spec)
             captured_responses: dict[str, str] | None = {} if capture_eval else None
@@ -238,6 +248,8 @@ class HttpxAsyncLoadGen:
                 checkpoint_store=checkpoint_store,
                 prepared_routing=prepared_routing,
             )
+            if token_cal_meta is not None:
+                meta = {**meta, "token_calibration": token_cal_meta}
             measured_wall = meta.pop("_measurement_wall_sec", None)
             wall_sec = max(0.001, float(measured_wall) if measured_wall is not None else time.monotonic() - t0)
             stream_meta = meta.pop("_stream_stats", None)
@@ -271,8 +283,6 @@ class HttpxAsyncLoadGen:
                     meta = dict(meta)
                     meta["eval_archive"] = str(archive)
             if alias_warning is not None:
-                from dataclasses import replace
-
                 dep_info = {"requested": orig_profile, "canonical": resolved_profile, "warning": alias_warning}
                 norm_extra = {**normalized.extra, "deprecated_profile_alias": dep_info}
                 normalized = replace(normalized, profile=orig_profile, extra=norm_extra)
@@ -362,7 +372,6 @@ class HttpxAsyncLoadGen:
             and captured_responses is None
             and duration_sec <= 0
             and request_rate <= 0
-            and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
             and not (
                 parse_optional_bool(spec.extra_params.get("prefix_prime_barrier"), default=True)
                 and any(isinstance(getattr(r, "extra", None), dict) and r.extra.get("prefix_prime_barrier") for r in planned)
@@ -405,7 +414,6 @@ class HttpxAsyncLoadGen:
                     (captured_responses is not None, "capture_responses"),
                     (duration_sec > 0, "duration_sec>0"),
                     (request_rate > 0, "request_rate>0"),
-                    (int(spec.extra_params.get("warmup_requests", 0) or 0) > 0, "warmup_requests>0"),
                     (_has_causal_groups(planned), "causal_groups"),
                 )
                 if cond
@@ -414,6 +422,24 @@ class HttpxAsyncLoadGen:
                 reasons.append("prefix_prime_barrier")
             meta["multiprocess_downgraded_reason"] = reasons
         return traces, meta
+
+    def _run_pre_pool_warmup(
+        self,
+        warmup_reqs: list[PlannedRequest],
+        *,
+        spec: StageSpec,
+        stop_ev: threading.Event,
+        prepared: PreparedRouting,
+    ) -> float:
+        return run_pre_pool_warmup(
+            warmup_reqs,
+            spec=spec,
+            stop_ev=stop_ev,
+            prepared=prepared,
+            httpx2_mod=httpx2,
+            send_one_httpx_fn=send_one_httpx,
+            execute_urllib_fn=execute_urllib,
+        )
 
     def _execute_multiprocess(
         self,
@@ -429,41 +455,38 @@ class HttpxAsyncLoadGen:
         checkpoint_store: SoakCheckpointStore | None,
         prepared: PreparedRouting,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        chunks = _partition_requests(planned, workers)
-        base_conc, rem_conc = divmod(max(1, spec.concurrency), len(chunks))
-        shard_concs = [base_conc + (1 if i < rem_conc else 0) for i in range(len(chunks))]
-        timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0 if httpx2 is not None else 120.0))
-        api_key = str(spec.extra_params.get("api_key") or "").strip()
-        measure_lag = should_measure_event_loop_lag(spec)
-        entry_urls = normalize_entry_urls([str(u) for u in (spec.target_urls or ())])
-        num_shards = len(chunks)
-        tasks = [
-            (
-                chunk,
-                shard_concs[shard_idx],
-                timeout_sec,
-                api_key,
-                measure_lag,
-                {
-                    "shard_context": pack_shard_context(
-                        build_shard_context(
-                            prepared.policy,
-                            shard_id=shard_idx,
-                            num_shards=num_shards,
-                            entry_urls=entry_urls,
-                        )
-                    ),
-                    "routing_sensitivity": prepared.routing_sensitivity,
-                    "routing_resolution_source": prepared.resolution_source,
-                    "routing_warnings": list(prepared.warnings),
-                    "routing_legacy": bool(prepared.legacy),
-                    "transport_extra": extract_shard_transport_extra(spec.extra_params),
-                },
+        warmup_n = max(0, int(spec.extra_params.get("warmup_requests", 0) or 0))
+        profile_name = str(getattr(spec, "profile", "") or "")
+        warmup_reqs = (
+            _build_warmup_requests(
+                planned,
+                min(warmup_n, len(planned)),
+                use_cache_salt=bool(spec.extra_params.get("warmup_use_cache_salt", False)),
             )
-            for shard_idx, chunk in enumerate(chunks)
-        ]
+            if warmup_n > 0 and profile_name not in ("env_probe", "intel") and planned
+            else []
+        )
+        warmup_sec = (
+            self._run_pre_pool_warmup(
+                warmup_reqs,
+                spec=spec,
+                stop_ev=stop_ev,
+                prepared=prepared,
+            )
+            if warmup_reqs and not stop_ev.is_set()
+            else 0.0
+        )
+
+        chunks, partition_strategy = _partition_requests_lpt(planned, workers)
+        tasks = build_multiprocess_shard_tasks(
+            chunks,
+            spec=spec,
+            prepared=prepared,
+            default_timeout_sec=300.0 if httpx2 is not None else 120.0,
+        )
         transport = "httpx_multiprocess" if httpx2 is not None else "urllib_multiprocess"
         try:
+            mp_t0 = time.monotonic()
             with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
                 if job_id:
                     with self._stop_lock:
@@ -475,37 +498,33 @@ class HttpxAsyncLoadGen:
                         [self._aborted_trace(r) for r in planned],
                         {"transport": transport, "worker_processes": len(chunks), "aborted": True},
                     )
-                results = self._collect_pool_results(pool, tasks, prepared=prepared)
-            traces: list[RequestTraceRecord] = []
-            lag_metas: list[dict[str, Any]] = []
-            for shard_traces, shard_meta in results:
-                traces.extend(shard_traces)
-                if isinstance(shard_meta, dict) and isinstance(shard_meta.get("event_loop_lag"), dict):
-                    lag_metas.append(shard_meta["event_loop_lag"])
-            mp_meta: dict[str, Any] = {"transport": transport, "worker_processes": len(chunks)}
-            if lag_metas:
-                mp_meta["event_loop_lag"] = {
-                    "samples": sum(int(m.get("samples", 0) or 0) for m in lag_metas),
-                    "lag_p50_ms": round(max(float(m.get("lag_p50_ms", 0.0) or 0.0) for m in lag_metas), 3),
-                    "lag_p95_ms": round(max(float(m.get("lag_p95_ms", 0.0) or 0.0) for m in lag_metas), 3),
-                    "lag_max_ms": round(max(float(m.get("lag_max_ms", 0.0) or 0.0) for m in lag_metas), 3),
-                    "saturated": any(bool(m.get("saturated", False)) for m in lag_metas),
-                    "shards_measured": len(lag_metas),
-                }
-                if mp_meta["event_loop_lag"]["saturated"]:
-                    mp_meta["client_saturation_warning"] = format_client_saturation_warning(mp_meta["event_loop_lag"])
-            shard_metrics = [
-                m.get("routing_shard_metrics")
-                for _t, m in results
-                if isinstance(m, dict) and isinstance(m.get("routing_shard_metrics"), dict)
-            ]
-            if shard_metrics:
-                mp_meta = attach_routing_metadata(mp_meta, prepared, shard_metas=shard_metrics)
-            return traces, mp_meta
+                results = collect_shard_pool_results(
+                    pool,
+                    tasks,
+                    prepared=prepared,
+                    worker_fn=_execute_shard_worker,
+                    terminate_pool_fn=self._terminate_pool_processes,
+                    as_completed_fn=as_completed,
+                )
+            return merge_multiprocess_shard_results(
+                results,
+                transport=transport,
+                worker_count=len(chunks),
+                partition_strategy=partition_strategy,
+                wall_sec=max(0.001, time.monotonic() - mp_t0),
+                warmup_count=len(warmup_reqs),
+                warmup_sec=warmup_sec,
+                prepared=prepared,
+            )
         except (PermissionError, OSError) as exc:
+            fallback_spec = (
+                replace(spec, extra_params={**spec.extra_params, "warmup_requests": 0})
+                if warmup_reqs
+                else spec
+            )
             traces, meta = self._execute_single_process(
                 planned,
-                spec=spec,
+                spec=fallback_spec,
                 stop_ev=stop_ev,
                 captured_responses=captured_responses,
                 progress_cb=progress_cb,
@@ -516,6 +535,9 @@ class HttpxAsyncLoadGen:
             meta = dict(meta)
             meta["worker_processes"] = 1
             meta["multiprocess_fallback"] = type(exc).__name__
+            if warmup_reqs:
+                meta["warmup_requests"] = len(warmup_reqs)
+                meta["warmup_sec"] = round(warmup_sec, 4)
             return traces, meta
         except Exception:
             if stop_ev.is_set():
@@ -528,77 +550,6 @@ class HttpxAsyncLoadGen:
             if job_id:
                 with self._stop_lock:
                     self._active_pools.pop(job_id, None)
-
-    def _collect_pool_results(
-        self,
-        pool: ProcessPoolExecutor,
-        tasks: list[tuple[Any, ...]],
-        *,
-        prepared: PreparedRouting,
-    ) -> list[tuple[list[RequestTraceRecord], dict[str, Any]]]:
-        if not hasattr(pool, "submit"):
-            # Minimal test doubles implement only map(); legacy tuple shape.
-            return list(pool.map(_execute_shard_worker, [task[:4] for task in tasks]))
-        futures = [pool.submit(_execute_shard_worker, task) for task in tasks]
-        results: list[tuple[list[RequestTraceRecord], dict[str, Any]]] = []
-        processed_futures: set[int] = set()
-        for fut in as_completed(futures):
-            try:
-                result = fut.result()
-            except RoutingAbortedError as exc:
-                shard_metrics: list[dict[str, Any]] = []
-                for prior_result in results:
-                    prior_meta = (
-                        prior_result[1]
-                        if isinstance(prior_result, tuple) and len(prior_result) > 1
-                        else {}
-                    )
-                    raw_prior = (
-                        prior_meta.get("routing_shard_metrics") if isinstance(prior_meta, Mapping) else None
-                    )
-                    if isinstance(raw_prior, Mapping):
-                        shard_metrics.append(dict(raw_prior))
-                for other in futures:
-                    if (
-                        other is fut
-                        or id(other) in processed_futures
-                        or other.cancelled()
-                        or not other.done()
-                    ):
-                        continue
-                    try:
-                        other_result = other.result()
-                    except RoutingAbortedError as other_exc:
-                        if isinstance(other_exc.shard_metrics, Mapping) and other_exc.shard_metrics:
-                            shard_metrics.append(dict(other_exc.shard_metrics))
-                        continue
-                    except Exception:
-                        continue
-                    other_meta = (
-                        other_result[1]
-                        if isinstance(other_result, tuple) and len(other_result) > 1
-                        else {}
-                    )
-                    raw_metrics = (
-                        other_meta.get("routing_shard_metrics") if isinstance(other_meta, Mapping) else None
-                    )
-                    if isinstance(raw_metrics, Mapping):
-                        shard_metrics.append(dict(raw_metrics))
-                if isinstance(exc.shard_metrics, Mapping) and exc.shard_metrics:
-                    shard_metrics.append(dict(exc.shard_metrics))
-                for pending in futures:
-                    pending.cancel()
-                self._terminate_pool_processes(pool)
-                if shard_metrics:
-                    merged = aggregate_aborted_shard_metrics(
-                        shard_metrics,
-                        effective_dp_size=prepared.policy.effective_dp_size,
-                    )
-                    raise RoutingAbortedError(str(exc), shard_metrics=merged) from exc
-                raise
-            results.append(result)
-            processed_futures.add(id(fut))
-        return results
 
     def _build_pacer(self, spec: StageSpec) -> Any:
         return build_pacer(spec)
@@ -783,6 +734,7 @@ __all__ = [
     "_normalize_chat_url",
     "_parse_sse_json",
     "_partition_requests",
+    "_partition_requests_lpt",
     "_prompt_sha256",
     "_request_body",
     "_request_body_with_flags",

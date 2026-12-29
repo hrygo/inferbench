@@ -182,6 +182,10 @@ class StudySuiteSpec:
     steady_state_window_mode: str = "off"
     steady_state_trim_pct: float = 0.0
     open_loop_unbounded: bool = False
+    input_range_ratio: float = 0.0
+    output_range_ratio: float = 0.0
+    prompt_length_calibration: str = "off"
+    context_growth_mode: str = "fixed_budget"
     def __post_init__(self) -> None:
         if self.replicates < 1:
             raise ValueError("replicates must be >= 1")
@@ -195,12 +199,29 @@ class StudySuiteSpec:
         )
         ss_mode = v_mode or "off"
         trim_val = 0.0 if v_trim is None else v_trim
+        for fname, raw_r in (("input_range_ratio", self.input_range_ratio), ("output_range_ratio", self.output_range_ratio)):
+            if isinstance(raw_r, bool):
+                raise ValueError(f"{fname} must be a finite float in [0.0, 0.95]")
+            r_val = float(0.0 if raw_r is None else raw_r)
+            if not (0.0 <= r_val <= 0.95):
+                raise ValueError(f"{fname} must be in [0.0, 0.95], got {raw_r!r}")
+            object.__setattr__(self, fname, round(r_val, 4))
+        cal_mode = str(self.prompt_length_calibration or "off").strip().lower()
+        if cal_mode not in ("off", "auto"):
+            raise ValueError(f"prompt_length_calibration must be 'off' or 'auto', got {self.prompt_length_calibration!r}")
+        growth_mode = str(self.context_growth_mode or "fixed_budget").strip().lower()
+        if growth_mode not in ("fixed_budget", "snowball"):
+            raise ValueError(
+                f"context_growth_mode must be 'fixed_budget' or 'snowball', got {self.context_growth_mode!r}"
+            )
         object.__setattr__(self, "atoms", tuple(self.atoms))
         object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
         object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
         object.__setattr__(self, "steady_state_window_mode", ss_mode)
         object.__setattr__(self, "steady_state_trim_pct", trim_val)
         object.__setattr__(self, "open_loop_unbounded", bool(self.open_loop_unbounded))
+        object.__setattr__(self, "prompt_length_calibration", cal_mode)
+        object.__setattr__(self, "context_growth_mode", growth_mode)
     def checksum_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "atoms": list(self.atoms),
@@ -218,6 +239,14 @@ class StudySuiteSpec:
             payload["steady_state_trim_pct"] = self.steady_state_trim_pct
         if self.open_loop_unbounded:
             payload["open_loop_unbounded"] = True
+        if self.input_range_ratio > 0.0:
+            payload["input_range_ratio"] = self.input_range_ratio
+        if self.output_range_ratio > 0.0:
+            payload["output_range_ratio"] = self.output_range_ratio
+        if self.prompt_length_calibration != "off":
+            payload["prompt_length_calibration"] = self.prompt_length_calibration
+        if self.context_growth_mode != "fixed_budget":
+            payload["context_growth_mode"] = self.context_growth_mode
         return payload
     @property
     def suite_checksum(self) -> str:
@@ -244,6 +273,14 @@ class StudySuiteSpec:
             out["steady_state_trim_pct"] = self.steady_state_trim_pct
         if self.open_loop_unbounded:
             out["open_loop_unbounded"] = True
+        if self.input_range_ratio > 0.0:
+            out["input_range_ratio"] = self.input_range_ratio
+        if self.output_range_ratio > 0.0:
+            out["output_range_ratio"] = self.output_range_ratio
+        if self.prompt_length_calibration != "off":
+            out["prompt_length_calibration"] = self.prompt_length_calibration
+        if self.context_growth_mode != "fixed_budget":
+            out["context_growth_mode"] = self.context_growth_mode
         return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
@@ -261,6 +298,10 @@ class StudySuiteSpec:
             steady_state_window_mode=str(src.get("steady_state_window_mode", "off") or "off"),
             steady_state_trim_pct=float(src.get("steady_state_trim_pct", 0.0) or 0.0),
             open_loop_unbounded=bool(src.get("open_loop_unbounded", False)),
+            input_range_ratio=float(src.get("input_range_ratio", 0.0) or 0.0),
+            output_range_ratio=float(src.get("output_range_ratio", 0.0) or 0.0),
+            prompt_length_calibration=str(src.get("prompt_length_calibration", "off") or "off"),
+            context_growth_mode=str(src.get("context_growth_mode", "fixed_budget") or "fixed_budget"),
         )
         declared = src.get("suite_checksum")
         if declared is not None and str(declared) != spec.suite_checksum:

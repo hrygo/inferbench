@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
@@ -19,6 +22,35 @@ from inferbench.adapters.loadgen.external.base import (
     resolve_tokenizer_path,
 )
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
+
+
+def _resolve_scalar_range_ratio(extra: Mapping[str, Any], *, engine_label: str) -> tuple[float, list[str]]:
+    def _coerce(raw: Any) -> float:
+        if raw is None or isinstance(raw, bool):
+            return 0.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+        if not math.isfinite(val):
+            return 0.0
+        return round(min(0.95, max(0.0, val)), 4)
+
+    has_in = "input_range_ratio" in extra and extra.get("input_range_ratio") is not None
+    has_out = "output_range_ratio" in extra and extra.get("output_range_ratio") is not None
+    in_r = _coerce(extra.get("input_range_ratio"))
+    out_r = _coerce(extra.get("output_range_ratio"))
+    legacy_r = _coerce(extra.get("random_range_ratio"))
+    warnings: list[str] = []
+    if has_in or has_out:
+        eff = max(in_r, out_r)
+        if eff > 0.0 and abs(in_r - out_r) > 1e-6:
+            warnings.append(
+                f"{engine_label} accepts a single scalar --random-range-ratio; "
+                f"applied max(input_range_ratio={in_r:g}, output_range_ratio={out_r:g})={eff:g}."
+            )
+        return eff, warnings
+    return legacy_r, warnings
 
 
 class VLLMBenchAdapter(BaseExternalRunnerAdapter):
@@ -62,6 +94,9 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
                 "vllm_bench_result.json",
             ]
         )
+        range_ratio, _ = _resolve_scalar_range_ratio(extra, engine_label=self.engine_name.value)
+        if range_ratio > 0.0:
+            cmd.extend(["--random-range-ratio", f"{range_ratio:g}"])
         if as_bool(extra.get("save_detailed", True)):
             cmd.append("--save-detailed")
         if tokenizer_path:
@@ -138,6 +173,13 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         extra_meta: dict[str, object] = {
             "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
         }
+        range_ratio, range_warnings = _resolve_scalar_range_ratio(
+            spec.extra_params, engine_label=self.engine_name.value
+        )
+        if range_ratio > 0.0:
+            extra_meta["effective_random_range_ratio"] = range_ratio
+        if range_warnings:
+            extra_meta["warnings"] = range_warnings
         if is_open_loop_unbounded(spec.extra_params):
             extra_meta["open_loop_unbounded"] = True
         if out_tps is None and agg_tps is not None:

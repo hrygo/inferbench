@@ -113,13 +113,24 @@ class ExperimentStudyRunner:
             "seed": int(suite.prompt_seed),
         }
         _SUITE_CONTROLLED_KEYS = frozenset(
-            {"steady_state_window_mode", "steady_state_trim_pct", "open_loop_unbounded"}
+            {
+                "steady_state_window_mode",
+                "steady_state_trim_pct",
+                "open_loop_unbounded",
+                "input_range_ratio",
+                "output_range_ratio",
+                "prompt_length_calibration",
+                "context_growth_mode",
+            }
         )
         for k, v in invariants.items():
             sk = str(k)
             if sk in _SUITE_CONTROLLED_KEYS:
                 continue
-            if sk == "enable_soak_checkpoint" or sk.startswith(("cache_cleanup_", "open_loop_")):
+            if (
+                sk in {"enable_soak_checkpoint", "chars_per_token_override"}
+                or sk.startswith(("cache_cleanup_", "open_loop_"))
+            ):
                 exec_policy[sk] = v
         ss_mode = getattr(suite, "steady_state_window_mode", "off")
         if ss_mode != "off":
@@ -128,6 +139,16 @@ class ExperimentStudyRunner:
                 exec_policy["steady_state_trim_pct"] = float(suite.steady_state_trim_pct)
         if bool(getattr(suite, "open_loop_unbounded", False)):
             exec_policy["open_loop_unbounded"] = True
+        if float(getattr(suite, "input_range_ratio", 0.0) or 0.0) > 0.0:
+            exec_policy["input_range_ratio"] = float(suite.input_range_ratio)
+        if float(getattr(suite, "output_range_ratio", 0.0) or 0.0) > 0.0:
+            exec_policy["output_range_ratio"] = float(suite.output_range_ratio)
+        cal_mode = str(getattr(suite, "prompt_length_calibration", "off") or "off")
+        if cal_mode != "off":
+            exec_policy["prompt_length_calibration"] = cal_mode
+        growth_mode = str(getattr(suite, "context_growth_mode", "fixed_budget") or "fixed_budget")
+        if growth_mode != "fixed_budget":
+            exec_policy["context_growth_mode"] = growth_mode
         overrides: dict[str, dict[str, Any]] = {}
         from inferbench.domain.atom_registry import ATOM_DECLARATIONS
 
@@ -284,6 +305,9 @@ class ExperimentStudyRunner:
                 value = stage_extra.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     extra.setdefault(key, value)
+            tok_cal = stage_extra.get("token_calibration")
+            if isinstance(tok_cal, Mapping) and tok_cal:
+                extra.setdefault("token_calibration", dict(tok_cal))
         if extra:
             enriched["extra"] = extra
         if self._arm_metadata is not None:
