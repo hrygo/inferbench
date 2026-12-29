@@ -950,7 +950,7 @@ class ControlPlaneService:
         return self.sse_tickets.redeem(ticket)
 
     def shutdown(self) -> None:
-        """Stop background observability loops cleanly on control-plane exit."""
+        """Stop background observability loops and release pooled mirror DB handles cleanly on exit."""
         self.upgrade_service.shutdown()
         self.study_gate_watcher.stop()
         close_runner = getattr(self.study_runner, "close", None)
@@ -960,6 +960,7 @@ class ControlPlaneService:
         if self._job_terminal_thread.is_alive():
             self._job_terminal_thread.join(timeout=2.0)
         self.fleet_observer.stop()
+        self.mirror_store.close()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
         def sanitize(value: Any) -> Any:
@@ -3307,6 +3308,7 @@ class ControlPlaneService:
         content_length: int | None = None,
     ) -> dict[str, Any]:
         import asyncio
+        import hashlib
 
         max_bytes = 512 * 1024 * 1024
         if content_length is not None and content_length > max_bytes:
@@ -3319,6 +3321,7 @@ class ControlPlaneService:
         tmp_dir = self.artifacts_dir / ".staging"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         spool_path = tmp_dir / f".upload_{generate_id('up')}_{os.getpid()}.part"
+        hasher = hashlib.sha256()
         total = 0
         try:
             with spool_path.open("wb") as fh:
@@ -3330,20 +3333,19 @@ class ControlPlaneService:
                         raise MirrorArchiveTooLargeError(
                             f"Uploaded mirror archive exceeds {max_bytes // (1024 * 1024)} MiB limit"
                         )
+                    hasher.update(chunk)
                     fh.write(chunk)
             if total == 0:
                 raise MirrorValidationError("Uploaded mirror archive is empty")
+            digest = hasher.hexdigest()
 
             def _run_stage() -> dict[str, Any]:
-                def _iter_spool() -> Any:
-                    with spool_path.open("rb") as rf:
-                        while True:
-                            buf = rf.read(256 * 1024)
-                            if not buf:
-                                break
-                            yield buf
-
-                res = self.mirror_importer.stage_stream(_iter_spool(), filename=clean_name)
+                res = self.mirror_importer.stage_file(
+                    spool_path,
+                    filename=clean_name,
+                    precomputed_sha256=digest,
+                    consume_source=True,
+                )
                 return res.to_dict()
 
             return await asyncio.to_thread(_run_stage)
@@ -3363,15 +3365,11 @@ class ControlPlaneService:
             raise KeyError(f"Mirror archive not found on disk: {export_id}")
 
         def _stage() -> dict[str, Any]:
-            def _iter_file() -> Any:
-                with target.open("rb") as rf:
-                    while True:
-                        buf = rf.read(256 * 1024)
-                        if not buf:
-                            break
-                        yield buf
-
-            return self.mirror_importer.stage_stream(_iter_file(), filename=target.name).to_dict()
+            return self.mirror_importer.stage_file(
+                target,
+                filename=target.name,
+                consume_source=False,
+            ).to_dict()
 
         return await asyncio.to_thread(_stage)
 

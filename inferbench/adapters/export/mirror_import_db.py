@@ -213,3 +213,58 @@ def _normalize_member_path(raw_name: str) -> str:
     if normalized in ("", ".", "..") or normalized.startswith("../") or "/../" in f"/{normalized}/":
         raise MirrorValidationError(f"Blocked path traversal in archive member: {raw_name!r}")
     return normalized
+
+
+def _iter_jsonl_gz(path: Any) -> Any:
+    import gzip
+    from pathlib import Path
+
+    p = Path(path)
+    if not p.is_file():
+        return iter(())
+
+    def _gen() -> Any:
+        with gzip.open(p, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        yield obj
+
+    return _gen()
+
+
+def _collect_linked_experiments(extract_dir: Any) -> list[dict[str, Any]]:
+    from pathlib import Path
+
+    linked: list[dict[str, Any]] = []
+    for exp_json in sorted(Path(extract_dir).glob("experiments/*/experiment.json")):
+        try:
+            exp_payload = json.loads(exp_json.read_text(encoding="utf-8"))
+            exp_d = exp_payload.get("experiment") or exp_payload
+            eid = str(exp_d.get("experiment_id") or "")
+        except (OSError, ValueError):
+            continue
+        if not eid:
+            continue
+        runs_dir = exp_json.parent / "runs"
+        if runs_dir.is_dir():
+            for run_json in sorted(runs_dir.glob("*/run.json")):
+                try:
+                    rpayload = json.loads(run_json.read_text(encoding="utf-8"))
+                    run_d = rpayload.get("run") or rpayload
+                    rid = str(run_d.get("run_id") or "")
+                    stage_nodes = sorted(
+                        {
+                            str(s.get("node_id") or "")
+                            for s in (rpayload.get("stages") or [])
+                            if isinstance(s, Mapping) and s.get("node_id")
+                        }
+                    )
+                except (OSError, ValueError):
+                    continue
+                if rid:
+                    linked.append({"experiment_id": eid, "run_id": rid, "node_ids": stage_nodes})
+        else:
+            linked.append({"experiment_id": eid, "run_id": "", "node_ids": []})
+    return linked

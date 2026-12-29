@@ -17,86 +17,97 @@ def _print_json(data: Any) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _new_cli_service(state_dir: str | Path, *, runtime_mode: str = "online") -> ControlPlaneService:
+    return ControlPlaneService(
+        state_dir=Path(state_dir),
+        runtime_mode=runtime_mode,
+        auto_start_upgrade_workers=False,
+    )
+
+
 def _cmd_mirror_export(args: argparse.Namespace) -> int:
-    svc = ControlPlaneService(state_dir=Path(args.state_dir))
-    payload: dict[str, Any] = {
-        "mode": args.mode,
-        "profile": args.profile,
-        "bundle_label": args.bundle_label or "",
-        "experiment_ids": args.experiment_id or [],
-        "study_ids": args.study_id or [],
-        "node_ids": args.node_id or [],
-        "recent_days": args.recent_days,
-        "metrics_window": args.metrics_window,
-        "include_cluster_state": not args.no_cluster_state,
-        "include_metrics": not args.no_metrics,
-        "include_experiments": not args.no_experiments,
-        "include_preflight": not args.no_preflight,
-        "auto_redact": not args.no_auto_redact,
-    }
-    if args.dry_run:
-        res = svc.preview_mirror_export(payload)
+    svc = _new_cli_service(args.state_dir, runtime_mode="online")
+    try:
+        payload: dict[str, Any] = {
+            "mode": args.mode,
+            "profile": args.profile,
+            "bundle_label": args.bundle_label or "",
+            "experiment_ids": args.experiment_id or [],
+            "study_ids": args.study_id or [],
+            "node_ids": args.node_id or [],
+            "recent_days": args.recent_days,
+            "metrics_window": args.metrics_window,
+            "include_cluster_state": not args.no_cluster_state,
+            "include_metrics": not args.no_metrics,
+            "include_experiments": not args.no_experiments,
+            "include_preflight": not args.no_preflight,
+            "auto_redact": not args.no_auto_redact,
+        }
+        if args.dry_run:
+            res = svc.preview_mirror_export(payload)
+            _print_json(res)
+            return 0
+        res = svc.create_mirror_export(payload, actor=ActorKind(args.actor))
+        if args.output:
+            src = Path(str(res["archive_path"]))
+            dst = Path(args.output)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.resolve() != dst.resolve():
+                import shutil
+
+                shutil.copy2(src, dst)
+                res["copied_to"] = str(dst)
         _print_json(res)
         return 0
-    res = svc.create_mirror_export(payload, actor=ActorKind(args.actor))
-    if args.output:
-        src = Path(str(res["archive_path"]))
-        dst = Path(args.output)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.resolve() != dst.resolve():
-            import shutil
-
-            shutil.copy2(src, dst)
-            res["copied_to"] = str(dst)
-    _print_json(res)
-    return 0
+    finally:
+        svc.shutdown()
 
 
 def _cmd_mirror_inspect(args: argparse.Namespace) -> int:
-    svc = ControlPlaneService(state_dir=Path(args.state_dir), runtime_mode="offline")
     archive = Path(args.archive)
     if not archive.is_file():
         print(f"Mirror archive not found: {archive}", file=sys.stderr)
         return 2
-    res = svc.mirror_importer.inspect_archive(archive)
-    _print_json(res.to_dict())
-    return 0
+    svc = _new_cli_service(args.state_dir, runtime_mode="offline")
+    try:
+        res = svc.mirror_importer.inspect_archive(archive)
+        _print_json(res.to_dict())
+        return 0
+    finally:
+        svc.shutdown()
 
 
 def _cmd_mirror_import(args: argparse.Namespace) -> int:
-    svc = ControlPlaneService(state_dir=Path(args.state_dir), runtime_mode="offline")
     archive = Path(args.archive)
     if not archive.is_file():
         print(f"Mirror archive not found: {archive}", file=sys.stderr)
         return 2
-
-    def _file_chunks(path: Path) -> Any:
-        with path.open("rb") as fh:
-            while True:
-                chunk = fh.read(256 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-
-    staged = svc.mirror_importer.stage_stream(_file_chunks(archive), filename=archive.name)
-    if staged.status == "duplicate" and not staged.staged_token:
-        _print_json(staged.to_dict())
+    svc = _new_cli_service(args.state_dir, runtime_mode="offline")
+    try:
+        staged = svc.mirror_importer.stage_file(archive, filename=archive.name, consume_source=False)
+        if staged.status == "duplicate" and not staged.staged_token:
+            _print_json(staged.to_dict())
+            return 0
+        assert staged.staged_token is not None
+        result = svc.commit_mirror_staged(
+            staged.staged_token,
+            conflict_policy=args.conflict_policy,
+            actor=ActorKind(args.actor),
+        )
+        _print_json(result)
         return 0
-    assert staged.staged_token is not None
-    result = svc.commit_mirror_staged(
-        staged.staged_token,
-        conflict_policy=args.conflict_policy,
-        actor=ActorKind(args.actor),
-    )
-    _print_json(result)
-    return 0
+    finally:
+        svc.shutdown()
 
 
 def _cmd_mirror_list(args: argparse.Namespace) -> int:
-    svc = ControlPlaneService(state_dir=Path(args.state_dir), runtime_mode="offline")
-    res = svc.list_mirror_batches(limit=args.limit, offset=args.offset)
-    _print_json(res)
-    return 0
+    svc = _new_cli_service(args.state_dir, runtime_mode="offline")
+    try:
+        res = svc.list_mirror_batches(limit=args.limit, offset=args.offset)
+        _print_json(res)
+        return 0
+    finally:
+        svc.shutdown()
 
 
 def register_mirror_subparsers(sub: Any) -> None:

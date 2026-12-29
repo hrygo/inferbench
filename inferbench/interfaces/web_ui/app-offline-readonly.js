@@ -303,7 +303,9 @@ function _mirrorBatchToSnapshot(b) {
 async function loadOfflineSnapshots() {
   if (!state.connected) return [];
   try {
-    const resp = await fetchJson("/v1/mirrors/batches?limit=200");
+    const resp = typeof fetchMirrorBatchesShared === "function"
+      ? await fetchMirrorBatchesShared()
+      : await fetchJson("/v1/mirrors/batches?limit=200");
     const items = Array.isArray(resp.items) ? resp.items : [];
     state.offline.snapshots = items.map(_mirrorBatchToSnapshot);
     const active = items.find((b) => b.is_active) || items[0];
@@ -318,8 +320,16 @@ async function selectOfflineSnapshot(snapshotId) {
   state.offline.activeSnapshotId = sid;
   state.offline.cache = {};
   if (sid) {
-    try { await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/activate", { method: "POST" }); } catch (_) {}
-    if (typeof refreshAll === "function") { try { await refreshAll(); } catch (_) {} }
+    try {
+      const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/activate", { method: "POST" });
+      if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+      if (typeof syncHealthActiveMirrorBatch === "function" && act && act.batch_id) syncHealthActiveMirrorBatch(act);
+      if (typeof offlineState === "object" && Array.isArray(offlineState.batches)) {
+        offlineState.batches.forEach((b) => { if (b) b.is_active = b.batch_id === sid; });
+      }
+      if (typeof renderMirrorBanner === "function") renderMirrorBanner();
+    } catch (_) {}
+    if (typeof refreshAll === "function") void refreshAll();
   }
   await loadOfflineSnapshots();
   const activeBtn = document.querySelector("[data-offline-detail-tab].is-active");
@@ -507,7 +517,7 @@ function refreshOfflineReadonlyContext() {
     if (state.view !== "offline") return;
     const activeTab = document.querySelector("[data-offline-detail-tab].is-active");
     const tab = activeTab ? activeTab.getAttribute("data-offline-detail-tab") : "";
-    if (tab) showOfflineReadonlyTab(tab);
+    if (tab && tab !== "metrics") showOfflineReadonlyTab(tab);
   });
 }
 function wireOfflineReadonlyUi() {
@@ -570,11 +580,14 @@ async function deleteMirrorBatchById(batchId) {
   offlineState.pendingDeleteBatchId = "";
   try {
     await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
+    if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+    if (offlineState.metrics.batchId === batchId) {
+      Object.assign(offlineState.metrics, { batchId: "", page: 1, expanded: {}, seriesCache: {} });
+    }
     showToast("已删除镜像批次：" + batchId, "ok");
     if (state.offline) { state.offline.cache = {}; }
-    if (typeof refreshAll === "function") await refreshAll();
-    await loadOfflineHistory();
-    if (typeof refreshOfflineReadonlyContext === "function") await refreshOfflineReadonlyContext();
+    await Promise.all([loadOfflineHistory(), typeof refreshOfflineReadonlyContext === "function" ? refreshOfflineReadonlyContext() : null]);
+    if (typeof refreshAll === "function") void refreshAll();
   } catch (err) {
     showToast("删除批次失败：" + friendlyError(err), "error");
   }

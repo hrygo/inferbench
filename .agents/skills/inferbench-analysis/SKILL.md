@@ -95,7 +95,7 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
   集群态势/遥测进入每批次独立只读 `mirror.db`，实验/Study 以 `origin=imported` 只读入台账并关联批次；生产运行态表不被写入。
 - **本技能归属的 2 个控制面 HTTP 工具（分实例指标查询）**：
   - `GET /v1/mirrors/batches/{batch_id}/metrics/instances`（`query_mirror_instance_metrics`）：支持 `service_id`、`role`、`node_id`、`q`、`sort`（组合排序如 `output_tok_s_avg:desc`）、`sort_by`、`sort_dir`、`page`、`page_size` 与 `format=json|csv`。
-  - `GET /v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series`（`query_mirror_instance_series`）：支持 LTTB 降采样时序查询（`from_ns`/`to_ns`/`max_points`）。
+  - `GET /v1/mirrors/batches/{batch_id}/metrics/instances/series?instance_id=...`（`query_mirror_instance_series`）：支持含 `/` 的 K8s 实例 ID 与降采样时序查询（`instance_id`/`service_id`/`node_id`/`role`/`from_ns`/`to_ns`/`max_points`，兼容旧路由 `/{instance_id:path}/series`）。
 - **离线分析路由**：其余只读分析（含离线 Study 对照报告 `/studies*`）、双快照对比与批次管理统一使用 `/v1/mirrors/batches/*` 与 `/v1/mirrors/compare`，详细 HTTP 速查见 `$inferbench-observability` 的 `references/offline-export-import-and-mirrors.md`；离线拓扑与变更历史转 `$inferbench-topology`；本地证据仓入库/判分/发布仍由本技能负责。
 - **导出新镜像**：从源集群打包实验、Study、集群态势与指标，使用 `$inferbench-observability` 的 `POST /v1/mirrors/export`。
 

@@ -156,10 +156,17 @@ function wireOfflineStudiesUi() {
 }
 
 async function handleOfflineCommitSuccess(res) {
+  if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
   if (res && res.batch_id && !res.is_active) {
-    try { await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(res.batch_id) + "/activate", { method: "POST" }); } catch (_) {}
+    try {
+      const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(res.batch_id) + "/activate", { method: "POST" });
+      if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+      if (typeof syncHealthActiveMirrorBatch === "function" && act && act.batch_id) syncHealthActiveMirrorBatch(act);
+    } catch (_) {}
+  } else if (res && res.is_active && res.batch_id && typeof syncHealthActiveMirrorBatch === "function") {
+    syncHealthActiveMirrorBatch(res);
   }
-  if (typeof refreshAll === "function") await refreshAll();
+  if (typeof refreshAll === "function") void refreshAll();
   if (typeof setOfflineBatchesDrawerOpen === "function") setOfflineBatchesDrawerOpen(false);
   if (typeof setOfflineTab === "function") setOfflineTab("history");
   const hasStudies = Boolean(

@@ -144,7 +144,7 @@ class SqliteMirrorStageRepo:
                     )
                     reverted_stages += max(0, int(cur.rowcount))
         if staging_dir is not None:
-            reaped_files += self.cleanup_staging_dir(staging_dir, now_iso=now_str)
+            reaped_files += self.cleanup_staging_dir(staging_dir, now_iso=now_str, part_max_age_sec=0)
         return {
             "reconciled_exports": reconciled_exports,
             "reverted_stages": reverted_stages,
@@ -152,10 +152,17 @@ class SqliteMirrorStageRepo:
             "reaped_files": reaped_files,
         }
 
-    def cleanup_staging_dir(self, staging_dir: Path, *, now_iso: str | None = None) -> int:
+    def cleanup_staging_dir(
+        self,
+        staging_dir: Path,
+        *,
+        now_iso: str | None = None,
+        part_max_age_sec: int = 1800,
+    ) -> int:
         if not staging_dir.exists() or not staging_dir.is_dir():
             return 0
         now_dt = _parse_iso(now_iso or _utc_now_iso()) or datetime.now(timezone.utc)
+        now_epoch = now_dt.timestamp()
         reaped = 0
         with self._connect() as conn:
             stage_map: dict[str, tuple[str, datetime | None]] = {}
@@ -174,6 +181,14 @@ class SqliteMirrorStageRepo:
                     reaped += 1
                 except OSError:
                     pass
+        for part_path in staging_dir.glob("*.part"):
+            try:
+                age_sec = now_epoch - part_path.stat().st_mtime
+                if part_max_age_sec <= 0 or age_sec >= part_max_age_sec:
+                    part_path.unlink()
+                    reaped += 1
+            except OSError:
+                pass
         return reaped
 
     @staticmethod

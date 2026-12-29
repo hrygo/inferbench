@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import os
@@ -16,12 +15,15 @@ from pathlib import Path
 from typing import Any
 
 from inferbench import MIRROR_SCHEMA_VERSION
+from inferbench.adapters.export.cluster_metrics_io import compute_metrics_coverage
 from inferbench.adapters.export.cluster_metrics_mirror import read_summary_csv
 from inferbench.adapters.export.mirror_import_db import (
+    _collect_linked_experiments,
     _dict_to_import_result,
     _insert_experiment_and_plan,
     _insert_run_and_stages,
     _iso,
+    _iter_jsonl_gz,
     _normalize_member_path,
     _parse_iso,
     _utc_now,
@@ -267,37 +269,49 @@ class MirrorImporter:
 
         return header_obj, manifest_obj
 
-    def stage_stream(self, chunks: Iterable[bytes], *, filename: str) -> MirrorStageResult:
-        """Upload-Once Step A: stream to disk, check duplicate short-circuit, single-pass verify."""
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            while True:
+                buf = fh.read(_STREAM_CHUNK)
+                if not buf:
+                    break
+                h.update(buf)
+        return h.hexdigest()
+
+    def stage_file(
+        self,
+        source_path: Path,
+        *,
+        filename: str = "",
+        precomputed_sha256: str = "",
+        consume_source: bool = False,
+    ) -> MirrorStageResult:
+        """Upload-Once Step A from an existing disk file (zero double-spooling via atomic rename/hardlink)."""
         self._check_same_device()
+        src = Path(source_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Mirror archive not found: {src}")
+        clean_name = filename or src.name
         token = f"stg-{uuid.uuid4().hex[:16]}"
         staged_path = self._staging_dir / f"{token}.tar.gz"
-        hasher = hashlib.sha256()
-        total_bytes = 0
         keep_file = False
-
         try:
-            with staged_path.open("wb") as fh:
-                for chunk in chunks:
-                    if not chunk:
-                        continue
-                    total_bytes += len(chunk)
-                    if total_bytes > self._max_compressed_bytes:
-                        raise MirrorArchiveTooLargeError(
-                            f"Uploaded archive exceeds MAX_ARCHIVE_COMPRESSED_BYTES ({self._max_compressed_bytes})"
-                        )
-                    hasher.update(chunk)
-                    fh.write(chunk)
-
-            archive_sha256 = hasher.hexdigest()
-
-            # Duplicate short-circuit BEFORE full scan
+            total_bytes = src.stat().st_size
+            if total_bytes <= 0:
+                raise MirrorValidationError("Uploaded mirror archive is empty")
+            if total_bytes > self._max_compressed_bytes:
+                raise MirrorArchiveTooLargeError(
+                    f"Uploaded archive exceeds MAX_ARCHIVE_COMPRESSED_BYTES ({self._max_compressed_bytes})"
+                )
+            archive_sha256 = str(precomputed_sha256 or "").strip().lower() or self._sha256_file(src)
             dup = self._mirror_store.find_by_archive_sha256(archive_sha256)
             if dup is not None:
                 return MirrorStageResult(
                     status="duplicate",
                     archive_sha256=archive_sha256,
-                    filename=filename,
+                    filename=clean_name,
                     size_bytes=total_bytes,
                     staged_token=None,
                     expires_at=None,
@@ -308,15 +322,22 @@ class MirrorImporter:
                     counts=dict(dup.get("summary") or {}),
                 )
 
-            header_obj, _manifest = self._scan_and_verify_archive(staged_path, total_bytes)
+            header_obj, _manifest = self._scan_and_verify_archive(src, total_bytes)
             self._enforce_staging_lru_quota(total_bytes)
+            if consume_source:
+                os.replace(src, staged_path)
+            else:
+                try:
+                    os.link(src, staged_path)
+                except OSError:
+                    shutil.copy2(src, staged_path)
 
             now = _utc_now()
             expires_at = _iso(now + timedelta(seconds=STAGE_TTL_SEC))
             self._mirror_repo.create_stage(
                 staged_token=token,
                 archive_sha256=archive_sha256,
-                filename=filename,
+                filename=clean_name,
                 file_path=str(staged_path),
                 size_bytes=total_bytes,
                 expires_at=expires_at,
@@ -326,7 +347,7 @@ class MirrorImporter:
             return MirrorStageResult(
                 status="staged",
                 archive_sha256=archive_sha256,
-                filename=filename,
+                filename=clean_name,
                 size_bytes=total_bytes,
                 staged_token=token,
                 expires_at=expires_at,
@@ -337,11 +358,37 @@ class MirrorImporter:
                 counts=dict(header_obj.get("counts") or {}),
             )
         finally:
-            if not keep_file and staged_path.exists():
-                try:
-                    staged_path.unlink()
-                except OSError:
-                    pass
+            if not keep_file:
+                staged_path.unlink(missing_ok=True)
+                if consume_source:
+                    src.unlink(missing_ok=True)
+
+    def stage_stream(self, chunks: Iterable[bytes], *, filename: str) -> MirrorStageResult:
+        """Upload-Once Step A: stream to .part file with inline SHA-256, then delegate to stage_file."""
+        self._check_same_device()
+        part_path = self._staging_dir / f".stream_{uuid.uuid4().hex[:16]}.part"
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        try:
+            with part_path.open("wb") as fh:
+                for chunk in chunks:
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > self._max_compressed_bytes:
+                        raise MirrorArchiveTooLargeError(
+                            f"Uploaded archive exceeds MAX_ARCHIVE_COMPRESSED_BYTES ({self._max_compressed_bytes})"
+                        )
+                    hasher.update(chunk)
+                    fh.write(chunk)
+            return self.stage_file(
+                part_path,
+                filename=filename,
+                precomputed_sha256=hasher.hexdigest(),
+                consume_source=True,
+            )
+        finally:
+            part_path.unlink(missing_ok=True)
 
     def inspect_archive(self, archive_path: Path) -> MirrorStageResult:
         """Read-only single-pass validation & preview for CLI `inferbench mirror inspect`."""
@@ -351,14 +398,7 @@ class MirrorImporter:
         size = path.stat().st_size
         if size > self._max_compressed_bytes:
             raise MirrorArchiveTooLargeError(f"Archive exceeds {self._max_compressed_bytes} bytes")
-        h = hashlib.sha256()
-        with path.open("rb") as fh:
-            while True:
-                buf = fh.read(_STREAM_CHUNK)
-                if not buf:
-                    break
-                h.update(buf)
-        sha = h.hexdigest()
+        sha = self._sha256_file(path)
         header_obj, _manifest = self._scan_and_verify_archive(path, size)
         dup = self._mirror_store.find_by_archive_sha256(sha)
         return MirrorStageResult(
@@ -499,19 +539,6 @@ class MirrorImporter:
                 with target.open("wb") as out:
                     shutil.copyfileobj(src, out, length=_STREAM_CHUNK)
 
-    @staticmethod
-    def _iter_jsonl_gz(path: Path) -> Iterable[dict[str, Any]]:
-        if not path.is_file():
-            return iter(())
-        def _gen() -> Iterable[dict[str, Any]]:
-            with gzip.open(path, "rt", encoding="utf-8") as fh:
-                for line in fh:
-                    if line.strip():
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            yield obj
-        return _gen()
-
     def _commit_mirror(
         self,
         *,
@@ -550,40 +577,21 @@ class MirrorImporter:
 
         summary_csv_path = extract_dir / "metrics" / "instance_metrics_summary.csv"
         summary_rows = read_summary_csv(summary_csv_path.read_bytes()) if summary_csv_path.is_file() else []
-        raw_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_raw.jsonl.gz")
-        rollup_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_rollup.jsonl.gz")
-        event_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "observability_events.jsonl.gz")
-
-        # Build read-only linked experiments list for the isolated mirror.
-        linked_experiments: list[dict[str, Any]] = []
-        for exp_json in sorted(extract_dir.glob("experiments/*/experiment.json")):
-            try:
-                exp_payload = json.loads(exp_json.read_text(encoding="utf-8"))
-                exp_d = exp_payload.get("experiment") or exp_payload
-                eid = str(exp_d.get("experiment_id") or "")
-            except (OSError, ValueError):
-                continue
-            if not eid:
-                continue
-            runs_dir = exp_json.parent / "runs"
-            if runs_dir.is_dir():
-                for run_json in sorted(runs_dir.glob("*/run.json")):
-                    try:
-                        rpayload = json.loads(run_json.read_text(encoding="utf-8"))
-                        run_d = rpayload.get("run") or rpayload
-                        rid = str(run_d.get("run_id") or "")
-                        stage_nodes = sorted({str(s.get("node_id") or "") for s in (rpayload.get("stages") or []) if isinstance(s, Mapping) and s.get("node_id")})
-                    except (OSError, ValueError):
-                        continue
-                    if rid:
-                        linked_experiments.append({"experiment_id": eid, "run_id": rid, "node_ids": stage_nodes})
-            else:
-                linked_experiments.append({"experiment_id": eid, "run_id": "", "node_ids": []})
+        wide_gz_candidate = extract_dir / "metrics" / "instance_metrics_wide.jsonl.gz"
+        wide_gz_path = wide_gz_candidate if wide_gz_candidate.is_file() else None
+        profile_str = str(header.get("profile") or "standard")
+        metrics_coverage = compute_metrics_coverage(
+            summary_rows, has_wide_series=wide_gz_path is not None, profile=profile_str
+        )
+        raw_iter = _iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_raw.jsonl.gz")
+        rollup_iter = _iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_rollup.jsonl.gz")
+        event_iter = _iter_jsonl_gz(extract_dir / "metrics" / "observability_events.jsonl.gz")
+        linked_experiments = _collect_linked_experiments(extract_dir)
 
         activate_batch = (str(runtime_mode or "").strip().lower() == "offline") or (self._mirror_store.get_active_snapshot() is None)
         manifest = {
             "schema_version": str(header.get("schema_version") or MIRROR_SCHEMA_VERSION),
-            "profile": str(header.get("profile") or "standard"),
+            "profile": profile_str,
             "generated_at": str(header.get("generated_at") or ""),
             "source_cluster": str(scope_doc.get("source_cluster") or header.get("source_cluster") or "production"),
             "display_name": str(header.get("bundle_label") or filename),
@@ -599,6 +607,8 @@ class MirrorImporter:
             "data_min_ts_ns": since_ns,
             "data_max_ts_ns": until_ns,
             "filter_stats": {},
+            "scope": dict(scope_doc),
+            "metrics_coverage": metrics_coverage,
         }
 
         # Pre-read study bundles + optional scorecard snapshots so they live isolated in mirror.db.
@@ -640,8 +650,9 @@ class MirrorImporter:
                 highlight_windows=[],
                 events=list(event_iter),
                 linked_experiments=linked_experiments,
-                analysis_summary={"counts": dict(header.get("counts") or {})},
+                analysis_summary={"counts": dict(header.get("counts") or {}), "metrics_coverage": metrics_coverage},
                 instance_metrics_rows=summary_rows,
+                wide_gz_path=wide_gz_path,
                 studies=mirror_study_records,
                 make_active=activate_batch,
             )
@@ -754,7 +765,7 @@ class MirrorImporter:
                     skipped_studies=tuple(skipped_studies),
                     restored_cluster_state=bool(cluster_state_payload),
                     restored_metrics=bool(summary_rows),
-                    analysis_summary={},
+                    analysis_summary={"metrics_coverage": metrics_coverage},
                     warnings=tuple(),
                 )
                 self._mirror_repo.update_stage_status(

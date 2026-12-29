@@ -48,9 +48,10 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/agent/skills/{name}"),
     ("GET", "/v1/agent/tool-contract"),
     ("GET", "/v1/agent/bundle"),
-    # Singular compatibility aliases for /v1/mirrors/exports/{export_id}*.
+    # Singular & legacy path compatibility aliases for /v1/mirrors/*.
     ("GET", "/v1/mirrors/export/{export_id}"),
     ("GET", "/v1/mirrors/export/{export_id}/download"),
+    ("GET", "/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id:path}/series"),
     # Design-doc compatibility alias for the /v1 rediscover tool.
     ("POST", "/api/v1/services/{service_id}/rediscover"),
     # Node enrollment handshake & binary package download routes (used by bootstrap/OTA agents).
