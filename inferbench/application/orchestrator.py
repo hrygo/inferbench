@@ -1793,11 +1793,7 @@ class AutonomousRunUseCase:
             tripped_reasons: list[str] = []
             stop_reasons: list[str] = []
             lease_abort_cb: Callable[[str], None] | None = None
-            stage_job_id = (
-                f"{run_id}_{spec.seq_no}_{attempt}"
-                if spec.load_mode == LoadMode.LOCAL_AGENT
-                else f"{run_id}_{spec.seq_no}"
-            )
+            stage_job_id = f"{run_id}_{spec.seq_no}_{attempt}"
             last_failure_metrics = {}
             peak_state: dict[str, float] = {}
             hbm_baseline_by_node: dict[str, float | None] = {}
