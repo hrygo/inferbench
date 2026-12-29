@@ -252,8 +252,10 @@ class FleetObservabilityService:
         has_cached_sampler = bool(
             isinstance((snap or {}).get("sampler_status"), Mapping) and (snap or {}).get("sampler_status")
         )
+        # Anchor freshness strictly to node.last_seen_at (actual heartbeat arrival) rather than
+        # snap["updated_at"], which sync_once() refreshes on every pull round.
         heartbeat_fresh = is_recent_iso(
-            (snap or {}).get("updated_at") or node.last_seen_at,
+            node.last_seen_at or (snap or {}).get("updated_at"),
             now_epoch_s=now_epoch_s,
             max_age_sec=2.0 * self._sync_interval_sec,
         )
@@ -354,7 +356,7 @@ class FleetObservabilityService:
             for res in pulled_results:
                 synced_nodes += 1
                 if res.refreshed_metadata:
-                    self._last_metadata_mono[res.node_id] = now_mono
+                    self._mark_metadata_refreshed(res.node_id, now_mono)
                 active_run_id = active_run_by_node.get(res.node_id, "")
                 source_mode = "experiment" if active_run_id else "idle"
 
@@ -403,8 +405,7 @@ class FleetObservabilityService:
                 self._emit(payload)
 
         maintenance: dict[str, int] = {}
-        if now_mono - self._last_maintenance_mono >= self._maintenance_interval_sec:
-            self._last_maintenance_mono = now_mono
+        if self._claim_maintenance_due(now_mono):
             maintenance = self._telemetry_repo.run_rollup_and_retention()
 
         return {
@@ -433,7 +434,7 @@ class FleetObservabilityService:
             node, snap=snap, refresh_metadata=refresh_metadata, now_ns=now_ns, now_epoch_s=now_ns / _NS_PER_SEC
         )
         if res.refreshed_metadata:
-            self._last_metadata_mono[node_id] = time.monotonic()
+            self._mark_metadata_refreshed(node_id, time.monotonic())
 
         lease = self._lease_repo.get_lease(node_id)
         active_run_id = lease.run_id if lease is not None else ""
@@ -621,8 +622,22 @@ class FleetObservabilityService:
     # --- Internal Helpers ---
 
     def _metadata_due(self, node_id: str, now_mono: float) -> bool:
-        prev = self._last_metadata_mono.get(node_id, 0.0)
-        return prev <= 0.0 or (now_mono - prev) >= self._metadata_interval_sec
+        with self._lock:
+            prev = self._last_metadata_mono.get(node_id, 0.0)
+            return prev <= 0.0 or (now_mono - prev) >= self._metadata_interval_sec
+
+    def _mark_metadata_refreshed(self, node_id: str, now_mono: float) -> None:
+        with self._lock:
+            prev = self._last_metadata_mono.get(node_id, 0.0)
+            if now_mono > prev:
+                self._last_metadata_mono[node_id] = now_mono
+
+    def _claim_maintenance_due(self, now_mono: float) -> bool:
+        with self._lock:
+            if now_mono - self._last_maintenance_mono >= self._maintenance_interval_sec:
+                self._last_maintenance_mono = now_mono
+                return True
+            return False
 
     def _build_status_transition_event(self, node: Node) -> ObservabilityEvent | None:
         with self._lock:
@@ -663,10 +678,26 @@ class FleetObservabilityService:
         run_id: str,
         now_mono: float,
     ) -> tuple[list[ObservabilityEvent], list[ObservabilityEvent]]:
+        cur_ts = int(sample.ts_ns or 0)
         with self._lock:
             prev = self._last_samples.get(node_id)
-            self._last_samples[node_id] = sample
-        raw_alerts = evaluate_telemetry_alerts(sample, prev_sample=prev, node_id=node_id, run_id=run_id)
+            prev_ts = int(prev.ts_ns or 0) if prev is not None else 0
+            if prev is not None and cur_ts > 0 and prev_ts > 0:
+                if cur_ts == prev_ts:
+                    # Exact frame already evaluated via heartbeat piggyback; preserve static health level
+                    # without re-emitting duplicate events or computing zero-delta regressions.
+                    return evaluate_telemetry_alerts(sample, prev_sample=None, node_id=node_id, run_id=run_id), []
+                if cur_ts < prev_ts:
+                    # Out-of-order historical frame pulled after a newer heartbeat: keep newer _last_samples
+                    # and evaluate without backward time delta.
+                    eff_prev = None
+                else:
+                    self._last_samples[node_id] = sample
+                    eff_prev = prev
+            else:
+                self._last_samples[node_id] = sample
+                eff_prev = prev
+        raw_alerts = evaluate_telemetry_alerts(sample, prev_sample=eff_prev, node_id=node_id, run_id=run_id)
         if not raw_alerts:
             return [], []
         emitted: list[ObservabilityEvent] = []

@@ -233,8 +233,10 @@ function blueprintAtomControls(view, opts) {
 
 function blueprintTunedTag(view, opts) {
   const overrides = opts.atomOverrides;
-  return (view.atomId && overrides && overrides[view.atomId])
-    ? '<span class="bp-tuned-tag">已调参</span>' : "";
+  if (!view.atomId || !overrides) return "";
+  const prefix = view.atomId + ".";
+  const hasOverride = Boolean(overrides[view.atomId]) || Object.keys(overrides).some((k) => k.startsWith(prefix));
+  return hasOverride ? '<span class="bp-tuned-tag">已调参</span>' : "";
 }
 
 function blueprintUrlMeta(urlInfo) {
@@ -360,11 +362,14 @@ function renderBlueprintGroupCard(group, opts) {
     const divider = idx > 0 && shouldShowBlueprintCleanup(opts.cleanupPolicy, entries[idx - 1].stage, entry.stage)
       ? renderBlueprintCleanupDivider(opts.cleanupPolicy)
       : "";
+    const childTuneBtn = (opts.editable && atomId)
+      ? '<button type="button" class="bp-child-tune-btn" data-bp-tune-stage="' + esc(atomId) + '" data-bp-stage-idx="' + idx + '" title="调整该阶段参数" aria-label="调整该阶段参数">' + iconSvg("ic-tune", "ui-icon--xs") + '</button>'
+      : "";
     return divider + '<li class="bp-child">' +
       '<span class="bp-seq bp-seq--sub">' + pad2(entry.seq) + '</span>' +
       '<div class="bp-body">' +
         '<div class="bp-child-row"><strong tabindex="0" title="' + esc(childTooltip) + '">' + esc(label) + '</strong>' +
-        '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></div>' +
+        '<span class="bp-head-right">' + childTuneBtn + '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></span></div>' +
         '<div class="bp-meta" title="' + esc(childTooltip) + '">' + esc(childMeta.filter(Boolean).join(" · ")) + '</div>' +
       '</div></li>';
   }).join("");

@@ -8,11 +8,17 @@
 
 ## Unreleased
 
+### 修复
+- **100 节点规模遥测存储热路径重构与 Study 空闲探测修复（#209）**：拆分 `telemetry_sqlite.py` 为单写常驻连接 + `query_only=ON` 只读连接池（`_telemetry_conn_pool.py`）、按桶对齐且带 5 小时回溯下界保护的增量水位线 `1m`/`15m` Rollup 与部分索引 TTL 淘汰（`telemetry_maintenance.py`）及存储门面（均 `<= 800` LOC），确定性命中 `WITHOUT ROWID` 复合主键范围检索并修正 `engine_output_tok_s_max` 峰值口径；将 `FleetObservabilityService.sync_once()` 改造为有界并发拉取 + 单事务批量落库、单调样本时间戳告警防倒退并跳过新鲜心跳周期内的冗余 `telemetry_status` RPC；修复 `ControlPlaneService._check_study_node_idle()` 方法名漂移与设备卡遥测缺失假空闲盲区（失败关闭），并在 `shutdown()` 优雅释放遥测连接池。
+
+## 2.3.0 — 2026-12-29
+
 ### 新增
+- **执行蓝图多阶段独立调参与阶段数自定义（#208、#216）**：后端 `compose_experiment_spec` 新增 `overrides[atom_id]["stages"]`（`1..32` 阶段，工具类原子上限 `1` 阶段）支持逐阶段独立配置并发、请求数、Prompt/Max Tokens、标签与 `extra_params`；Web UI 调参界面升级为居中模态弹窗，分离公共参数与逐行阶段表，支持区间/步长快捷生成阶梯（如 `1-10`、`2-20:2`）、多模板正交展开、子阶段直达入口及复刻实验完整还原。
 - **中文 `CHANGELOG.md` 双层校验门禁（#212）**：新增 `.github/scripts/verify_changelog.py`（支持结构校验、版本核验与 `--extract` 正文提取），并同时接入 PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions`（`Validate release` job），防止发版遗漏版本章节、重复/乱序或提交空章节。
 
 ### 修复
-- **100 节点规模遥测存储热路径重构与 Study 空闲探测修复（#209）**：拆分 `telemetry_sqlite.py` 为单写常驻连接 + `query_only=ON` 只读连接池（`_telemetry_conn_pool.py`）、按桶对齐且支持 5 小时断网补传的增量水位线 `1m`/`15m` Rollup 与部分索引 TTL 淘汰（`telemetry_maintenance.py`）及存储门面（均 `<= 800` LOC），确定性命中 `WITHOUT ROWID` 复合主键范围检索并修正 `engine_output_tok_s_max` 峰值口径；将 `FleetObservabilityService.sync_once()` 改造为有界并发拉取 + 单事务批量落库并跳过新鲜心跳周期内的冗余 `telemetry_status` RPC；修复 `ControlPlaneService._check_study_node_idle()` 方法名漂移导致 Study 切臂空闲门槛静默失效的问题，并在 `shutdown()` 优雅释放遥测连接池。
+- **原子实验参数执行精度修复（#213、#217）**：改进 LoadGen、原子实验目录与 Web UI 的原子实验参数传递与执行精度。
 - **外部发压器输出目录隔离（#205、#204）**：按阶段（stage）与重试次数（attempt）隔离外部发压器输出目录，消除重试与多阶段产物冲突。
 - **离线镜像二轮加固（#206）**：采样缺口大于 `max_rate_gap_sec` 时保留 TTFT/TPOT 累计直方图步进增量（避免丢失整窗请求），仅抑制单点宽表 P95 尖峰；`DELETE /v1/mirrors/batches/{id}` 返回权威 `active_batch_id`；实例曲线接口拒绝空 `instance_id` 与倒置时间范围（`from_ns > to_ns`，返回 HTTP `400`）；本地导出转暂存复用 `precomputed_sha256`；统一 `query_series_from_wide_gz` 的点投影逻辑；同步离线 Web UI 各 Tab 与抽屉中的激活批次状态。
 - **Web UI 换行与原子元素挤压修复（#207）**：系统性消除不优雅换行与原子元素挤压折行，补充动态文本令牌边界截断与终态回归校验。

@@ -1453,7 +1453,7 @@ context.readAcceptanceCriteriaOverrides = () => ({});
 context.syncPolicyUi = () => {};
 vm.createContext(context);
 vm.runInContext(
-  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, getIntensity: () => composeIntensity, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel, renderStageCard, renderInsightsSection, syncJourneyStrategyNote, cloneExperimentToCompose };",
+  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, getIntensity: () => composeIntensity, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; tuneDraftState = null; }, getDraft: () => tuneDraftState, renderAtomOverridePanel, renderStageCard, renderInsightsSection, syncJourneyStrategyNote, cloneExperimentToCompose };",
   context,
 );
 context.__t.setIntensity("single_stream");
@@ -1469,120 +1469,101 @@ if (!bpPreview.innerHTML.includes("01_goodput_c1") || !bpPreview.innerHTML.inclu
   throw new Error("expected folded c=1 blueprint preview: " + bpPreview.innerHTML);
 }
 
-// Verify override panel in standard mode omits untouched tool_pause_ms default.
+// Verify modal tuning panel in standard mode: generate 1, 4 ladder for coding_multiturn_session
+// while preserving sessions=2 and omitting untouched default tool_pause_ms.
 context.__t.setIntensity("standard");
 elements.clear();
 for (const [id, val] of [
-  ["ov-conc", 6], ["ov-reqs", 24], ["ov-ptok", 12288], ["ov-mtok", 384], ["ov-rate", ""],
-  ["ov-conc-steps", "1, 4"], ["ov-sessions", 2], ["ov-tool-pause", 250],
+  ["ov-rate", ""], ["ov-ladder-input", "1, 4"], ["ov-sessions", 2], ["ov-tool-pause", 250],
   ["ov-prefix-mode", "shared_root"], ["ov-prefix-ratio", 0.65], ["ov-sys-tokens", 0], ["ov-turns", 4],
 ]) {
   makeEl(id, val);
 }
+elements.set("ov-ladder-auto-reqs", { id: "ov-ladder-auto-reqs", checked: true, addEventListener() {} });
 makeEl("btn-ov-close");
+makeEl("btn-ov-cancel");
 makeEl("btn-ov-reset");
+const btnGen = makeEl("btn-ov-gen-ladder");
 const btnSS = makeEl("btn-ov-single-stream");
 const btnApply = makeEl("btn-ov-apply");
 context.__t.setEditing("coding_multiturn_session");
 context.__t.renderAtomOverridePanel();
-if (!panel.innerHTML.includes("并发阶梯") || !panel.innerHTML.includes("设为单路 (c=1)") || !panel.innerHTML.includes("工具停顿")) {
+if (!panel.innerHTML.includes("快捷生成并发阶梯") || !panel.innerHTML.includes("设为单路 (c=1)") || !panel.innerHTML.includes("工具停顿")) {
   throw new Error("missing single-stream override controls: " + panel.innerHTML);
 }
+btnGen.click();
 btnApply.click();
 const ov = context.state.atomOverrides.coding_multiturn_session;
-if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.concurrency !== undefined || ov.num_requests !== undefined || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== undefined) {
+if (!ov || !Array.isArray(ov.stages) || JSON.stringify(ov.stages.map((s) => s.concurrency)) !== "[1,4]" || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== undefined) {
   throw new Error("unexpected override payload: " + JSON.stringify(ov));
 }
+context.__t.setEditing("coding_multiturn_session");
+context.__t.renderAtomOverridePanel();
 btnSS.click();
-if (elements.get("ov-conc").value !== "1" || elements.get("ov-conc-steps").value !== "" || elements.get("ov-reqs").value !== "8" || elements.get("ov-tool-pause").value !== "0") {
-  throw new Error("single-stream button did not reset fields: reqs=" + elements.get("ov-reqs").value);
+const codingDraftAfterSs = context.__t.getDraft();
+if (!codingDraftAfterSs || codingDraftAfterSs.stages.length !== 1 || codingDraftAfterSs.stages[0].concurrency !== 1 || codingDraftAfterSs.stages[0].num_requests !== 8 || codingDraftAfterSs.extra.tool_pause_ms !== 0) {
+  throw new Error("single-stream button did not reset coding draft: " + JSON.stringify(codingDraftAfterSs));
 }
 
-// [R2-4] Pure concurrency ladder single-stream button sets concurrency_steps="1" (not concurrency=1).
+// [R2-4] Pure concurrency ladder single-stream button folds goodput into single c=1 stage.
 elements.clear();
-for (const [id, val] of [
-  ["ov-conc", 4], ["ov-reqs", 12], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
-  ["ov-conc-steps", ""],
-]) {
+for (const [id, val] of [["ov-rate", ""], ["ov-slo-ttft", 2000], ["ov-slo-tpot", 50]]) {
   makeEl(id, val);
 }
 makeEl("btn-ov-close");
+makeEl("btn-ov-cancel");
 makeEl("btn-ov-reset");
 const btnGpSS = makeEl("btn-ov-single-stream");
 const btnGpApply = makeEl("btn-ov-apply");
 context.__t.setEditing("goodput_concurrency_sweep");
 context.__t.renderAtomOverridePanel();
 btnGpSS.click();
-if (elements.get("ov-conc-steps").value !== "1") {
-  throw new Error("goodput single-stream button did not set concurrency_steps=1");
-}
 btnGpApply.click();
 const gpOv = context.state.atomOverrides.goodput_concurrency_sweep;
-if (!gpOv || JSON.stringify(gpOv.concurrency_steps) !== "[1]" || gpOv.concurrency !== undefined) {
+if (!gpOv || !Array.isArray(gpOv.stages) || gpOv.stages.length !== 1 || gpOv.stages[0].concurrency !== 1) {
   throw new Error("goodput single-stream override invalid: " + JSON.stringify(gpOv));
 }
 
-// [1] Multi-template context_length_ladder override must omit unchanged prompt_tokens / concurrency.
+// [1] Multi-template context_length_ladder preserves distinct prompt_tokens per stage when tuning concurrency.
 elements.clear();
-for (const [id, val] of [
-  ["ov-conc", 4], ["ov-reqs", 8], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
-  ["ov-conc-steps", "1, 4"],
-]) {
-  makeEl(id, val);
-}
+makeEl("ov-rate", "");
 makeEl("btn-ov-close");
+makeEl("btn-ov-cancel");
 makeEl("btn-ov-reset");
 makeEl("btn-ov-single-stream");
 const btnApplyCtx = makeEl("btn-ov-apply");
 context.__t.setEditing("context_length_ladder");
 context.__t.renderAtomOverridePanel();
+const ctxDraft = context.__t.getDraft();
+const orig4 = ctxDraft.stages.map((s) => Object.assign({}, s));
+ctxDraft.stages = orig4.map((s) => Object.assign({}, s, { concurrency: 1 })).concat(orig4.map((s) => Object.assign({}, s, { concurrency: 4 })));
 btnApplyCtx.click();
 const ctxOv = context.state.atomOverrides.context_length_ladder;
-if (!ctxOv || JSON.stringify(ctxOv.concurrency_steps) !== "[1,4]" || ctxOv.prompt_tokens !== undefined || ctxOv.concurrency !== undefined) {
+if (!ctxOv || !Array.isArray(ctxOv.stages) || ctxOv.stages.length !== 8 || ctxOv.prompt_tokens !== undefined || ctxOv.concurrency !== undefined) {
   throw new Error("context_length_ladder override clobbered multi-template fields: " + JSON.stringify(ctxOv));
 }
 
-// [R2-4] Re-opening override panel after a prior concurrency=1 override must not keep sticky concurrency when reset to default 4.
-context.state.atomOverrides.context_length_ladder = { concurrency: 1 };
-elements.clear();
-for (const [id, val] of [
-  ["ov-conc", 4], ["ov-reqs", 8], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
-  ["ov-conc-steps", ""],
-]) {
-  makeEl(id, val);
-}
-makeEl("btn-ov-close");
-makeEl("btn-ov-reset");
-makeEl("btn-ov-single-stream");
-const btnApplyCtx2 = makeEl("btn-ov-apply");
-context.__t.setEditing("context_length_ladder");
-context.__t.renderAtomOverridePanel();
-btnApplyCtx2.click();
-const ctxOv2 = context.state.atomOverrides.context_length_ladder;
-if (!ctxOv2 || ctxOv2.concurrency !== undefined) {
-  throw new Error("sticky concurrency leaked on second override apply: " + JSON.stringify(ctxOv2));
-}
-
-// [R3-2] In single_stream mode, editing unrelated fields must preserve concurrency=1 and tool_pause_ms=0.
+// [R3-2] In single_stream mode, editing unrelated fields on single-stage atom preserves concurrency=1 and tool_pause_ms=0.
 context.__t.setIntensity("single_stream");
 delete context.state.atomOverrides.coding_multiturn_session;
 elements.clear();
 for (const [id, val] of [
-  ["ov-conc", 1], ["ov-reqs", 12], ["ov-ptok", 12288], ["ov-mtok", 512], ["ov-rate", ""],
-  ["ov-conc-steps", ""], ["ov-sessions", ""], ["ov-tool-pause", 0],
+  ["ov-rate", ""], ["ov-sessions", ""], ["ov-tool-pause", 0],
   ["ov-prefix-mode", "shared_root"], ["ov-prefix-ratio", 0.65], ["ov-sys-tokens", 0], ["ov-turns", 4],
 ]) {
   makeEl(id, val);
 }
 makeEl("btn-ov-close");
+makeEl("btn-ov-cancel");
 makeEl("btn-ov-reset");
 makeEl("btn-ov-single-stream");
 const btnApplyCodingSs = makeEl("btn-ov-apply");
 context.__t.setEditing("coding_multiturn_session");
 context.__t.renderAtomOverridePanel();
-if (!panel.innerHTML.includes('id="ov-conc" type="number" min="1" max="512" value="1"') || !panel.innerHTML.includes('id="ov-reqs" type="number" min="1" max="50000" value="12"') || !panel.innerHTML.includes('id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="0"')) {
+if (!panel.innerHTML.includes('data-field="concurrency" value="1"') || !panel.innerHTML.includes('data-field="num_requests" value="12"') || !panel.innerHTML.includes('id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="0"')) {
   throw new Error("single_stream coding panel did not prefill effective defaults: " + panel.innerHTML);
 }
+context.__t.getDraft().stages[0].max_tokens = 512;
 btnApplyCodingSs.click();
 const codingSsOv = context.state.atomOverrides.coding_multiturn_session;
 if (!codingSsOv || codingSsOv.concurrency !== undefined || codingSsOv.num_requests !== undefined || codingSsOv.extra_params.tool_pause_ms !== undefined || codingSsOv.max_tokens !== 512) {
@@ -1601,22 +1582,19 @@ if (!codingSsExplicitTp || codingSsExplicitTp.extra_params.tool_pause_ms !== 250
 
 delete context.state.atomOverrides.prefix_cold_warm_pair;
 elements.clear();
-for (const [id, val] of [
-  ["ov-conc", 1], ["ov-reqs", 8], ["ov-ptok", 8192], ["ov-mtok", 128], ["ov-rate", ""],
-  ["ov-conc-steps", ""],
-]) {
-  makeEl(id, val);
-}
+makeEl("ov-rate", "");
 makeEl("btn-ov-close");
+makeEl("btn-ov-cancel");
 makeEl("btn-ov-reset");
 makeEl("btn-ov-single-stream");
 const btnApplyCwSs = makeEl("btn-ov-apply");
 context.__t.setEditing("prefix_cold_warm_pair");
 context.__t.renderAtomOverridePanel();
+for (const row of context.__t.getDraft().stages) row.prompt_tokens = 8192;
 btnApplyCwSs.click();
 const cwSsOv = context.state.atomOverrides.prefix_cold_warm_pair;
-if (!cwSsOv || cwSsOv.concurrency !== undefined || cwSsOv.num_requests !== undefined || cwSsOv.prompt_tokens !== 8192) {
-  throw new Error("single_stream prefix_cold_warm_pair unrelated edit clobbered defaults: " + JSON.stringify(cwSsOv));
+if (!cwSsOv || !Array.isArray(cwSsOv.stages) || cwSsOv.stages.length !== 2 || cwSsOv.stages.some((s) => s.concurrency !== 1 || s.prompt_tokens !== 8192)) {
+  throw new Error("single_stream prefix_cold_warm_pair edit invalid: " + JSON.stringify(cwSsOv));
 }
 
 // [6] & [R2-5] cloneExperimentToCompose restores single_stream / heavy from plan.notes without metadata.
@@ -1694,6 +1672,7 @@ process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv, gpOv, cwSsOv }));
                     str(script),
                     str(_WEB_UI / "app-blueprint.js"),
                     str(_WEB_UI / "app-compose-helpers.js"),
+                    str(_WEB_UI / "app-compose-tune.js"),
                     str(_WEB_UI / "app-compose.js"),
                     str(_WEB_UI / "app-runs-helpers.js"),
                 ],

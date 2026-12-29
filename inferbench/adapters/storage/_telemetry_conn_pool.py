@@ -25,6 +25,7 @@ class TelemetryReadOnlyConnPool:
         self._idle: list[sqlite3.Connection] = []
         self._generation = 0
         self._opened_total = 0
+        self._closed = False
 
     @property
     def max_conns(self) -> int:
@@ -44,11 +45,15 @@ class TelemetryReadOnlyConnPool:
         resolved = self._db_path.resolve()
         uri = f"file:{_url_quote(resolved.as_posix(), safe='/:')}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=15.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA query_only = ON;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        conn.execute("PRAGMA temp_store = MEMORY;")
-        conn.execute("PRAGMA cache_size = -16384;")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            conn.execute("PRAGMA cache_size = -16384;")
+        except BaseException:
+            self._safe_close(conn)
+            raise
         with self._lock:
             self._opened_total += 1
         return conn
@@ -65,7 +70,8 @@ class TelemetryReadOnlyConnPool:
         conn: sqlite3.Connection | None = None
         with self._lock:
             gen = self._generation
-            if self._idle:
+            closed_at_checkout = self._closed
+            if not closed_at_checkout and self._idle:
                 conn = self._idle.pop()
         if conn is None:
             conn = self._open_ro_connection()
@@ -77,7 +83,7 @@ class TelemetryReadOnlyConnPool:
             healthy = False
             raise
         finally:
-            discard = not healthy
+            discard = not healthy or closed_at_checkout
             if not discard and conn.in_transaction:
                 try:
                     conn.rollback()
@@ -85,7 +91,11 @@ class TelemetryReadOnlyConnPool:
                     discard = True
             if not discard:
                 with self._lock:
-                    if self._generation == gen and len(self._idle) < self._max_conns:
+                    if (
+                        not self._closed
+                        and self._generation == gen
+                        and len(self._idle) < self._max_conns
+                    ):
                         self._idle.append(conn)
                     else:
                         discard = True
@@ -94,6 +104,7 @@ class TelemetryReadOnlyConnPool:
 
     def close_all(self) -> None:
         with self._lock:
+            self._closed = True
             self._generation += 1
             to_close = list(self._idle)
             self._idle.clear()
@@ -131,13 +142,17 @@ class TelemetryConnManager:
             check_same_thread=False,
             isolation_level=None,
         )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        conn.execute("PRAGMA temp_store = MEMORY;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA cache_size = -16384;")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA cache_size = -16384;")
+        except BaseException:
+            TelemetryReadOnlyConnPool._safe_close(conn)
+            raise
         self._writer_conn = conn
         self._writer_opened_total += 1
         return conn

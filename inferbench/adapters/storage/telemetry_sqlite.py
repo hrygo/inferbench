@@ -206,20 +206,22 @@ class SqliteTelemetryStore:
             return 0
         batch_min_ts = min(int(r[1]) for r in rows)
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with self._pool.write_tx() as conn:
-            conn.executemany(
-                "INSERT OR IGNORE INTO telemetry_known_nodes(node_id) VALUES (?)",
-                [(nid,) for nid in sorted(node_ids)],
-            )
-            conn.executemany(_UPSERT_RAW_SQL, rows)
+        with self._write_lock:
+            with self._pool.write_tx() as conn:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO telemetry_known_nodes(node_id) VALUES (?)",
+                    [(nid,) for nid in sorted(node_ids)],
+                )
+                conn.executemany(_UPSERT_RAW_SQL, rows)
+                persist_min_dirty_ts_if_behind(
+                    conn,
+                    batch_min_ts_ns=batch_min_ts,
+                    watermark_ns=self._last_watermark_ns,
+                    updated_at=now_iso,
+                )
+            # Mutate in-memory dirty floor only after COMMIT succeeds inside write_tx().
             self._min_dirty_ts_ns = (
                 batch_min_ts if self._min_dirty_ts_ns is None else min(self._min_dirty_ts_ns, batch_min_ts)
-            )
-            persist_min_dirty_ts_if_behind(
-                conn,
-                batch_min_ts_ns=batch_min_ts,
-                watermark_ns=self._last_watermark_ns,
-                updated_at=now_iso,
             )
         return len(rows)
 

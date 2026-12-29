@@ -10,6 +10,9 @@ from inferbench.adapters.storage._telemetry_conn_pool import TelemetryConnManage
 NS_PER_SEC = 1_000_000_000
 NS_PER_MIN = 60 * NS_PER_SEC
 NS_PER_15M = 15 * NS_PER_MIN
+# Bounds out-of-order dirty floor rewinds to the 5-hour Node Agent ring-buffer window (3600 x 5s)
+# so a single corrupt/1970 clock sample cannot trigger a multi-GB full-table scan under write_tx.
+MAX_BACKFILL_WINDOW_NS = 5 * 3600 * NS_PER_SEC
 
 META_KEY_ROLLUP_WATERMARK = "rollup_watermark_ns"
 META_KEY_MIN_DIRTY_TS = "min_dirty_ts_ns"
@@ -133,6 +136,18 @@ WITH target_nodes(node_id) AS (
     SELECT node_id FROM telemetry_known_nodes
     UNION
     SELECT node_id FROM node_runtime_snapshot
+),
+raw_15m AS (
+    SELECT
+        node_id, ts_ns, (ts_ns / ?) * ? AS bucket_ts_ns,
+        hbm_peak_pct, hbm_used_gib, card_util_avg_pct, card_util_imbalance_pct,
+        card_temp_max_c, card_power_total_w, host_ram_pct, cpu_util_pct,
+        engine_kv_cache_usage_pct, engine_cache_hit_rate, engine_queue_depth,
+        engine_running_requests, engine_retracted_total, engine_prompt_tokens_total,
+        engine_generation_tokens_total, collector_status
+    FROM node_telemetry_raw
+    WHERE node_id IN (SELECT node_id FROM target_nodes)
+      AND ts_ns >= ?
 )
 INSERT INTO node_telemetry_rollup (
     granularity, node_id, bucket_ts_ns, sample_count,
@@ -151,7 +166,7 @@ INSERT INTO node_telemetry_rollup (
     engine_output_tok_s_max, error_samples
 )
 SELECT
-    '15m', node_id, (ts_ns / ?) * ? AS bucket_ts_ns, COUNT(*) AS sample_count,
+    '15m', raw_15m.node_id, raw_15m.bucket_ts_ns, COUNT(*) AS sample_count,
     AVG(hbm_peak_pct), MAX(hbm_peak_pct), MIN(hbm_peak_pct),
     AVG(hbm_used_gib), MAX(hbm_used_gib),
     AVG(card_util_avg_pct), MAX(card_util_avg_pct),
@@ -178,9 +193,9 @@ SELECT
                  (SELECT MAX(r1m.engine_output_tok_s_max)
                   FROM node_telemetry_rollup AS r1m
                   WHERE r1m.granularity = '1m'
-                    AND r1m.node_id = node_telemetry_raw.node_id
-                    AND r1m.bucket_ts_ns >= ((node_telemetry_raw.ts_ns / ?) * ?)
-                    AND r1m.bucket_ts_ns < ((node_telemetry_raw.ts_ns / ?) * ? + ?)),
+                    AND r1m.node_id = raw_15m.node_id
+                    AND r1m.bucket_ts_ns >= raw_15m.bucket_ts_ns
+                    AND r1m.bucket_ts_ns < (raw_15m.bucket_ts_ns + ?)),
                  0.0
              ),
              ROUND((MAX(MAX(engine_generation_tokens_total) - MIN(engine_generation_tokens_total), 0) * 1e9) / (MAX(ts_ns) - MIN(ts_ns)), 3)
@@ -189,15 +204,13 @@ SELECT
              SELECT MAX(r1m.engine_output_tok_s_max)
              FROM node_telemetry_rollup AS r1m
              WHERE r1m.granularity = '1m'
-               AND r1m.node_id = node_telemetry_raw.node_id
-               AND r1m.bucket_ts_ns >= ((node_telemetry_raw.ts_ns / ?) * ?)
-               AND r1m.bucket_ts_ns < ((node_telemetry_raw.ts_ns / ?) * ? + ?)
+               AND r1m.node_id = raw_15m.node_id
+               AND r1m.bucket_ts_ns >= raw_15m.bucket_ts_ns
+               AND r1m.bucket_ts_ns < (raw_15m.bucket_ts_ns + ?)
          ) END,
     SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END)
-FROM node_telemetry_raw
-WHERE node_id IN (SELECT node_id FROM target_nodes)
-  AND ts_ns >= ?
-GROUP BY node_id, bucket_ts_ns
+FROM raw_15m
+GROUP BY raw_15m.node_id, raw_15m.bucket_ts_ns
 ON CONFLICT(granularity, node_id, bucket_ts_ns) DO UPDATE SET
     sample_count = excluded.sample_count,
     hbm_peak_pct_avg = excluded.hbm_peak_pct_avg,
@@ -232,6 +245,15 @@ WHERE excluded.sample_count >= node_telemetry_rollup.sample_count
 
 DELETE_IDLE_RAW_SQL = "DELETE FROM node_telemetry_raw WHERE run_id IS NULL AND ts_ns < ?"
 DELETE_EXP_RAW_SQL = "DELETE FROM node_telemetry_raw WHERE run_id IS NOT NULL AND ts_ns < ?"
+PRUNE_KNOWN_NODES_SQL = """
+DELETE FROM telemetry_known_nodes
+WHERE NOT EXISTS (
+    SELECT 1 FROM node_runtime_snapshot AS s WHERE s.node_id = telemetry_known_nodes.node_id
+)
+AND NOT EXISTS (
+    SELECT 1 FROM node_telemetry_raw AS r WHERE r.node_id = telemetry_known_nodes.node_id
+)
+"""
 
 
 def rollup_1m_params(since_1m_ns: int) -> tuple[int, ...]:
@@ -239,21 +261,7 @@ def rollup_1m_params(since_1m_ns: int) -> tuple[int, ...]:
 
 
 def rollup_15m_params(since_15m_ns: int) -> tuple[int, ...]:
-    return (
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        NS_PER_15M,
-        since_15m_ns,
-    )
+    return (NS_PER_15M, NS_PER_15M, since_15m_ns, NS_PER_15M, NS_PER_15M)
 
 
 def _last_changes(conn: sqlite3.Connection) -> int:
@@ -275,6 +283,7 @@ def persist_min_dirty_ts_if_behind(
 ) -> None:
     if watermark_ns <= 0 or batch_min_ts_ns >= watermark_ns:
         return
+    clamped_dirty = max(max(0, watermark_ns - MAX_BACKFILL_WINDOW_NS), int(batch_min_ts_ns))
     conn.execute(
         """
         INSERT INTO telemetry_meta(key, int_val, updated_at)
@@ -286,7 +295,7 @@ def persist_min_dirty_ts_if_behind(
             END,
             updated_at = excluded.updated_at
         """,
-        (META_KEY_MIN_DIRTY_TS, int(batch_min_ts_ns), updated_at),
+        (META_KEY_MIN_DIRTY_TS, clamped_dirty, updated_at),
     )
 
 
@@ -310,14 +319,15 @@ def execute_rollup_and_retention(
         watermark_ns = read_telemetry_meta_int(conn, META_KEY_ROLLUP_WATERMARK, 0)
         persisted_dirty = read_telemetry_meta_int(conn, META_KEY_MIN_DIRTY_TS, 0)
         dirty_candidates = [
-            ts for ts in (persisted_dirty, mem_min_dirty_ts_ns) if ts is not None and int(ts) > 0
+            int(ts) for ts in (persisted_dirty, mem_min_dirty_ts_ns) if ts is not None and int(ts) > 0
         ]
 
         if watermark_ns <= 0:
             raw_since_ns = 0
         else:
+            backfill_floor = max(0, watermark_ns - MAX_BACKFILL_WINDOW_NS)
             overlap_floor = max(0, watermark_ns - NS_PER_MIN)
-            raw_since_ns = min([*dirty_candidates, overlap_floor])
+            raw_since_ns = max(backfill_floor, min([*dirty_candidates, overlap_floor]))
 
         since_1m_ns = (raw_since_ns // NS_PER_MIN) * NS_PER_MIN
         since_15m_ns = (raw_since_ns // NS_PER_15M) * NS_PER_15M
@@ -328,6 +338,8 @@ def execute_rollup_and_retention(
         conn.execute(ROLLUP_15M_SQL, rollup_15m_params(since_15m_ns))
         counts["rollup_15m_rows"] = _last_changes(conn)
 
+        # Hit covering idx_node_telemetry_raw_ts; clamp watermark at eff_now so a forward-skewed
+        # node clock cannot pull the watermark ahead of normal nodes.
         max_row = conn.execute("SELECT MAX(ts_ns) AS max_ts FROM node_telemetry_raw").fetchone()
         max_raw_ts_ns = int(max_row["max_ts"] or 0) if max_row is not None else 0
         new_watermark_ns = watermark_ns
@@ -356,6 +368,8 @@ def execute_rollup_and_retention(
         counts["pruned_raw_idle"] = _last_changes(conn)
         conn.execute(DELETE_EXP_RAW_SQL, (exp_cutoff,))
         counts["pruned_raw_exp"] = _last_changes(conn)
+        conn.execute(PRUNE_KNOWN_NODES_SQL)
+        counts["pruned_known_nodes"] = _last_changes(conn)
         conn.execute(
             "DELETE FROM node_telemetry_rollup WHERE granularity = '1m' AND bucket_ts_ns < ?",
             (r1m_cutoff,),

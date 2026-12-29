@@ -12,6 +12,8 @@ from inferbench.domain.memory_policy import attribute_memory_pct
 from inferbench.domain.models import TelemetrySample
 from inferbench.domain.observability import ObservabilityEvent, ObservabilitySeverity
 
+_MAX_FUTURE_SKEW_SEC = 5.0
+
 
 @dataclass(frozen=True)
 class NodePullResult:
@@ -38,7 +40,8 @@ def is_recent_iso(raw_iso: Any, *, now_epoch_s: float, max_age_sec: float) -> bo
         dt = datetime.fromisoformat(raw_iso.strip().replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return (now_epoch_s - dt.timestamp()) <= max_age_sec
+        age_sec = now_epoch_s - dt.timestamp()
+        return -_MAX_FUTURE_SKEW_SEC <= age_sec <= max_age_sec
     except ValueError:
         return False
 

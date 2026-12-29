@@ -568,6 +568,7 @@ class ControlPlaneService:
             dev_tuple = tuple(sorted(set(dev_list)))
             hbm_pct = float(latest.get("hbm_peak_pct") or latest.get("hbm_used_pct") or 0.0)
             if dev_tuple and isinstance(latest.get("cards"), list) and latest.get("cards"):
+                scoped_hbm: float | None = None
                 try:
                     parsed = TelemetrySample.from_dict(
                         latest,
@@ -577,9 +578,35 @@ class ControlPlaneService:
                         parsed,
                         device_indices=dev_tuple,
                     )
-                    hbm_pct = float(scoped_hbm) if scoped_hbm is not None else 0.0
                 except (TypeError, ValueError):
-                    pass
+                    scoped_hbm = None
+                if scoped_hbm is None:
+                    if running > 0 or queued > 0:
+                        return {
+                            "idle": False,
+                            "stale": False,
+                            "lease_busy": False,
+                            "source": "telemetry",
+                            "node_id": node_id,
+                            "device_indices": list(dev_tuple),
+                            "engine_running_requests": running,
+                            "engine_queue_depth": queued,
+                            "hbm_peak_pct": None,
+                            "reason": "engine_busy",
+                        }
+                    return {
+                        "idle": False,
+                        "stale": True,
+                        "lease_busy": False,
+                        "source": "telemetry",
+                        "node_id": node_id,
+                        "device_indices": list(dev_tuple),
+                        "engine_running_requests": running,
+                        "engine_queue_depth": queued,
+                        "hbm_peak_pct": None,
+                        "reason": "device_telemetry_missing",
+                    }
+                hbm_pct = float(scoped_hbm)
             idle = running <= 0 and queued <= 0 and hbm_pct < 95.0
             return {
                 "idle": idle,

@@ -112,7 +112,11 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     )
     p_comp.add_argument("--concurrency-scale", type=float, default=None)
     p_comp.add_argument("--sample-scale", type=float, default=None)
-    p_comp.add_argument("--overrides-json", default="", help="JSON mapping of atom_id or atom_id.stage_suffix overrides")
+    p_comp.add_argument(
+        "--overrides-json",
+        default="",
+        help="JSON mapping of atom_id, atom_id.stage_suffix, dynamic grids, or overrides.<atom_id>.stages (1..32 per-stage specs)",
+    )
     p_comp.add_argument("--execution-policy-json", default="", help="JSON ExecutionPolicy object")
     p_comp.add_argument("--strict-policy", action="store_true", help="Fail fast on unknown execution_policy or override keys")
     p_comp.add_argument("--output", default="")

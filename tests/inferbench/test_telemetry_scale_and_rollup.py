@@ -797,6 +797,19 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                 self.assertFalse(scoped_hot["idle"])
                 self.assertEqual(scoped_hot["reason"], "hbm_high")
 
+                # 4b. Device-scoped missing card metrics fail closed (never coerce None -> 0.0 idle)
+                scoped_missing = svc._check_study_node_idle("node-study-1", device_indices=(3,))
+                self.assertFalse(scoped_missing["idle"])
+                self.assertTrue(scoped_missing["stale"])
+                self.assertEqual(scoped_missing["reason"], "device_telemetry_missing")
+                self.assertIsNone(scoped_missing["hbm_peak_pct"])
+                pf_missing = svc.study_orchestrator.preflight.check_online_idle(
+                    ["node-study-1"],
+                    device_indices=(3,),
+                )
+                self.assertFalse(pf_missing.passed)
+                self.assertEqual(pf_missing.code, "COOLDOWN_UNKNOWN")
+
                 # 5. Missing snapshot falls back to query_node_telemetry(granularity="raw")
                 svc.telemetry_store.delete_node_snapshot("node-study-1")
                 svc.telemetry_store.insert_node_samples(
@@ -818,6 +831,147 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                 self.assertFalse(raw_fallback["idle"])
                 self.assertEqual(raw_fallback["reason"], "engine_busy")
                 self.assertEqual(raw_fallback["engine_queue_depth"], 3)
+            finally:
+                svc.shutdown()
+
+    def test_egm_review_hardening_guards(self) -> None:
+        from inferbench.adapters.storage.telemetry_maintenance import (
+            MAX_BACKFILL_WINDOW_NS,
+            META_KEY_MIN_DIRTY_TS,
+            read_telemetry_meta_int,
+        )
+        from inferbench.application.fleet_observer_helpers import is_recent_iso
+
+        # 1. is_recent_iso rejects far-future timestamps (> 5s clock skew) while accepting fresh past timestamps.
+        now_epoch = 1_766_995_200.0  # 2025-12-29T08:00:00Z
+        self.assertTrue(is_recent_iso("2025-12-29T07:59:45+00:00", now_epoch_s=now_epoch, max_age_sec=30.0))
+        self.assertFalse(is_recent_iso("2025-12-29T09:00:00+00:00", now_epoch_s=now_epoch, max_age_sec=30.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "telemetry_hardening.db"
+            store = SqliteTelemetryStore(db_path, max_ro_conns=4)
+            try:
+                t_now = (1_700_000_000 * NS_PER_SEC // NS_PER_15M) * NS_PER_15M
+                store.insert_node_samples(
+                    [
+                        (
+                            TelemetrySample(ts_ns=t_now, node_id="node-live", vendor=Vendor.HYGON, hbm_peak_pct=42.0),
+                            {"node_id": "node-live", "source_mode": "idle"},
+                        ),
+                        (
+                            TelemetrySample(
+                                ts_ns=t_now - 2 * 86400 * NS_PER_SEC,
+                                node_id="node-dead",
+                                vendor=Vendor.HYGON,
+                                hbm_peak_pct=30.0,
+                            ),
+                            {"node_id": "node-dead", "source_mode": "idle"},
+                        ),
+                    ]
+                )
+                store.upsert_node_snapshot("node-live", ts_ns=t_now)
+                store.run_rollup_and_retention(now_ns=t_now)
+
+                # 2. Failed write_tx rolls back cleanly without polluting in-memory _min_dirty_ts_ns.
+                self.assertIsNone(store._min_dirty_ts_ns)
+                with (
+                    mock.patch(
+                        "inferbench.adapters.storage.telemetry_sqlite.persist_min_dirty_ts_if_behind",
+                        side_effect=sqlite3.OperationalError("simulated disk error"),
+                    ),
+                    self.assertRaises(sqlite3.OperationalError),
+                ):
+                    store.insert_node_samples(
+                        [
+                            (
+                                TelemetrySample(
+                                    ts_ns=t_now - 10 * NS_PER_MIN,
+                                    node_id="node-live",
+                                    vendor=Vendor.HYGON,
+                                    hbm_peak_pct=50.0,
+                                ),
+                                {"node_id": "node-live", "source_mode": "idle"},
+                            )
+                        ]
+                    )
+                self.assertIsNone(store._min_dirty_ts_ns)
+
+                # 3. Ancient/1970 sample (ts_ns = 1_000) is clamped to 5h MAX_BACKFILL_WINDOW_NS in telemetry_meta.
+                store.insert_node_samples(
+                    [
+                        (
+                            TelemetrySample(ts_ns=1_000, node_id="node-live", vendor=Vendor.HYGON, hbm_peak_pct=50.0),
+                            {"node_id": "node-live", "source_mode": "idle"},
+                        )
+                    ]
+                )
+                with store._pool.read_conn() as ro_conn:
+                    persisted_dirty = read_telemetry_meta_int(ro_conn, META_KEY_MIN_DIRTY_TS, 0)
+                self.assertEqual(persisted_dirty, t_now - MAX_BACKFILL_WINDOW_NS)
+
+                # 4. Deleted orphan node is pruned from telemetry_known_nodes once its raw rows age out.
+                stats = store.run_rollup_and_retention(now_ns=t_now + NS_PER_MIN, raw_idle_ttl_sec=3600)
+                self.assertGreaterEqual(stats["pruned_known_nodes"], 1)
+                with store._pool.read_conn() as ro_conn:
+                    known = {
+                        str(r["node_id"])
+                        for r in ro_conn.execute("SELECT node_id FROM telemetry_known_nodes").fetchall()
+                    }
+                self.assertIn("node-live", known)
+                self.assertNotIn("node-dead", known)
+            finally:
+                store.close()
+
+            # 5. Post-close read does not resurrect pooled idle connections.
+            store.list_node_snapshots()
+            self.assertEqual(store._pool.ro_pool.idle_count, 0)
+
+            # 6. Out-of-order historical pull after a newer heartbeat never regresses _last_samples[node_id].
+            samples_by_node = {
+                "node-order": [
+                    {
+                        "ts_ns": t_now - 10 * NS_PER_SEC,
+                        "node_id": "node-order",
+                        "vendor": "hygon",
+                        "hbm_peak_pct": 40.0,
+                    },
+                    {
+                        "ts_ns": t_now - 5 * NS_PER_SEC,
+                        "node_id": "node-order",
+                        "vendor": "hygon",
+                        "hbm_peak_pct": 45.0,
+                    },
+                ]
+            }
+            transport = _ParallelBenchmarkTransport(samples_by_node=samples_by_node)
+            svc = ControlPlaneService(
+                state_dir=Path(td) / "cp_order",
+                cluster_token="tok_order",
+                transport=transport,  # type: ignore[arg-type]
+            )
+            try:
+                svc.register_node(
+                    {
+                        "node_id": "node-order",
+                        "host_ip": "198.51.100.88",
+                        "vendor": "hygon",
+                        "arch": "x86_64",
+                    }
+                )
+                newer_hb_ts = t_now + 5 * NS_PER_SEC
+                svc.heartbeat_node(
+                    "node-order",
+                    {
+                        "latest_telemetry": {
+                            "ts_ns": newer_hb_ts,
+                            "node_id": "node-order",
+                            "vendor": "hygon",
+                            "hbm_peak_pct": 70.0,
+                        }
+                    },
+                )
+                svc.fleet_observer.sync_once()
+                self.assertEqual(int(svc.fleet_observer._last_samples["node-order"].ts_ns or 0), newer_hb_ts)
             finally:
                 svc.shutdown()
 
