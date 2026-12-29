@@ -28,8 +28,11 @@
 
 | 指标 | 必须核对的分子/分母与边界 |
 |---|---|
-| output TPS | `total_out_tokens` 除以真实测量窗口；确认 token 来自 usage 还是 chunk 估算 |
-| goodput | 合规请求数除以同一测量窗口；合规判据与 `ignore_criteria` 等执行策略分开记录 |
+| output TPS | `total_out_tokens` 除以真实测量窗口；确认 token 来自 usage 还是 chunk 估算；如存在 `extra.traces_truncated_from_ram`，顶层汇总来自 `LiveAccumulator` |
+| goodput | 合规请求数除以同一测量窗口；TTFT 优先按 `scheduled_ttft_ms`（回退 `ttft_ms`）判定并标注 `ttft_slo_basis`；合规判据与 `ignore_criteria` 等执行策略分开记录 |
+| 开环到达与双口径 TTFT | `extra.open_loop_pacing` 核对 `scheduled_arrival_rps`、`achieved_dispatch_rps`、`rate_throttled`（对比调度率与 50ms 抖动裕度）及 `open_loop_max_in_flight` / `in_flight_policy`；`client_queue_delay_ms` 仅计首次派发前排队，失败请求 `server_ttft_ms` / `scheduled_ttft_ms` 为 `null` |
+| 稳态窗口与置信分级 | `extra.steady_state_summary` 核对 `effective_mode`（`full_concurrency` / `trim_pct` / `fallback_full_span` / `skipped_stream_truncated`）、`full_concurrency_duty_ratio` 与 `degraded_reason`（开环 `full_concurrency` 自动回退 `trim_pct`，并发占位含有效非 2xx 请求）；同时核对 `extra.sample_confidence`（`smoke` `<20` / `indicative` `20..99` / `stable` `>=100`） |
+| SLO 拐点搜索 | `extra.slo_knee_search` 区分 `knee_attainment_ci95`（最高通过 RPS）与 `best_step_attainment_ci95`（最高 Goodput 步），留意 `low_resolution_warning`、`client_throttled_warning` 与 `status="client_throttled"`；`open_loop_pacing.scope` 注明 `best_step`/`last_probe` |
 | TTFT / TPOT / ITL | 先看 `timing_basis`、`tpot_basis` 等字段；`chunk_approx` 是近似，`itl_p95_ms=null` 表示未测而不是 0；流式 finish/length 截断需单列 |
 | 质量与可用性 | 阶段 `PASS` 只代表所打印的门禁项通过，不能推出答案完整、工具调用有效或 schema 正确；`ignore_criteria=true` 是显式选择放行，不应误报为质量门禁 bug，但需注明“仅安全检查，质量未门禁”及实际错误计数 |
 

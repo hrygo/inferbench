@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from inferbench.adapters.loadgen.resilience import is_burst_index
+from inferbench.adapters.loadgen.resilience import BoundedReservoir, is_burst_index
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     check_open_file_limit,
@@ -96,18 +96,25 @@ def resolve_open_loop_max_in_flight(
 ) -> tuple[int, str]:
     """Resolve protective max-in-flight ceiling and policy label for open-loop dispatch."""
     extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
-    if parse_optional_bool(extra.get("single_stream"), default=False):
-        return 1, "single_stream"
     raw_explicit = extra.get("open_loop_max_in_flight")
     if raw_explicit is not None and str(raw_explicit).strip() != "":
         return max(1, int(raw_explicit)), "explicit_open_loop_max_in_flight"
+    if parse_optional_bool(extra.get("single_stream"), default=False):
+        return 1, "single_stream"
+    fd_info = (check_fd_fn or check_open_file_limit)()
+    soft_fd = int(fd_info.get("soft", -1) or -1)
+    if soft_fd <= 0:
+        safe_fd_cap = 2048
+    elif soft_fd <= 256:
+        safe_fd_cap = max(16, (soft_fd - 64) // 2)
+    else:
+        safe_fd_cap = max(64, (soft_fd - 128) // 2)
+    if parse_optional_bool(extra.get("open_loop_unbounded"), default=False):
+        return min(safe_fd_cap, 16_384), "unbounded_fd_safe"
     conc = max(1, int(spec.concurrency or 1))
     if parse_optional_bool(extra.get("open_loop_cap_by_concurrency"), default=False):
         return conc, "capped_by_concurrency"
-    fd_info = (check_fd_fn or check_open_file_limit)()
-    soft_fd = int(fd_info.get("soft", -1) or -1)
-    safe_fd_cap = max(64, (soft_fd - 128) // 2) if soft_fd > 256 else 2048
-    return min(max(conc * 8, 256), safe_fd_cap, 16_384), "elastic_fd_safe"
+    return min(max(conc * 8, min(256, safe_fd_cap)), safe_fd_cap, 16_384), "elastic_fd_safe"
 
 
 def _pct_round(values: Sequence[float], q: float) -> float | None:
@@ -115,6 +122,81 @@ def _pct_round(values: Sequence[float], q: float) -> float | None:
         return None
     val = percentile(values, q)
     return round(val, 2) if val is not None else None
+
+
+class OpenLoopPacingCollector:
+    """Thread-safe O(1) dispatch span & bounded-reservoir collector for open-loop pacing."""
+
+    def __init__(self, capacity: int = 10_000) -> None:
+        self._lock = threading.Lock()
+        self.q_delays = BoundedReservoir(capacity=capacity)
+        self.srv_ttfts = BoundedReservoir(capacity=capacity)
+        self.sched_ttfts = BoundedReservoir(capacity=capacity)
+        self.max_q_ms = 0.0
+        self.recorded_count = 0
+        self.dispatched_count = 0
+        self.throttled_request_count = 0
+        self.cur_in_flight = 0
+        self.max_in_flight_observed = 0
+        self._first_sched_mono: float | None = None
+        self._last_sched_mono: float | None = None
+        self._first_disp_mono: float | None = None
+        self._last_disp_mono: float | None = None
+
+    def record_dispatch(self, sched_mono: float, disp_mono: float, *, throttled: bool = False) -> None:
+        with self._lock:
+            if self._first_sched_mono is None or sched_mono < self._first_sched_mono:
+                self._first_sched_mono = sched_mono
+            if self._last_sched_mono is None or sched_mono > self._last_sched_mono:
+                self._last_sched_mono = sched_mono
+            if self._first_disp_mono is None or disp_mono < self._first_disp_mono:
+                self._first_disp_mono = disp_mono
+            if self._last_disp_mono is None or disp_mono > self._last_disp_mono:
+                self._last_disp_mono = disp_mono
+            self.dispatched_count += 1
+            if throttled:
+                self.throttled_request_count += 1
+            self.cur_in_flight += 1
+            if self.cur_in_flight > self.max_in_flight_observed:
+                self.max_in_flight_observed = self.cur_in_flight
+
+    def on_finish(self) -> None:
+        with self._lock:
+            self.cur_in_flight = max(0, self.cur_in_flight - 1)
+
+    @property
+    def scheduled_span_sec(self) -> float:
+        with self._lock:
+            if self._first_sched_mono is None or self._last_sched_mono is None:
+                return 0.0
+            return max(0.0, self._last_sched_mono - self._first_sched_mono)
+
+    @property
+    def dispatch_span_sec(self) -> float:
+        with self._lock:
+            if self._first_disp_mono is None or self._last_disp_mono is None:
+                return 0.0
+            return max(0.0, self._last_disp_mono - self._first_disp_mono)
+
+    def record(self, tr: RequestTraceRecord) -> None:
+        ok = not tr.error_code and 200 <= int(tr.http_status) < 300
+        q_val = (
+            float(tr.client_queue_delay_ms)
+            if (tr.client_queue_delay_ms is not None and tr.client_queue_delay_ms >= 0)
+            else None
+        )
+        srv_val = (tr.server_ttft_ms if tr.server_ttft_ms is not None else tr.ttft_ms) if ok else None
+        sched_val = tr.scheduled_ttft_ms if ok else None
+        with self._lock:
+            self.recorded_count += 1
+            if q_val is not None:
+                self.q_delays.add(q_val)
+                if q_val > self.max_q_ms:
+                    self.max_q_ms = q_val
+            if srv_val is not None:
+                self.srv_ttfts.add(float(srv_val))
+            if sched_val is not None:
+                self.sched_ttfts.add(float(sched_val))
 
 
 def summarize_open_loop_pacing(
@@ -130,6 +212,7 @@ def summarize_open_loop_pacing(
     in_flight_policy: str,
     max_in_flight_observed: int,
     throttled_request_count: int = 0,
+    collector: OpenLoopPacingCollector | None = None,
 ) -> dict[str, Any]:
     """Build standardized open-loop pacing & Coordinated-Omission audit metadata."""
     n_disp = max(0, int(dispatched_count))
@@ -148,28 +231,39 @@ def summarize_open_loop_pacing(
         if (n_disp >= 2 and scheduled_span_sec > 1e-6)
         else target_rps
     )
-    ok_traces = [t for t in traces if not t.error_code and 200 <= int(t.http_status) < 300]
-    q_delays = [
-        float(t.client_queue_delay_ms)
-        for t in traces
-        if t.client_queue_delay_ms is not None and t.client_queue_delay_ms >= 0
-    ]
-    srv_ttfts = [
-        float(t.server_ttft_ms if t.server_ttft_ms is not None else t.ttft_ms)
-        for t in ok_traces
-        if (t.server_ttft_ms if t.server_ttft_ms is not None else t.ttft_ms) is not None
-    ]
-    sched_ttfts = [
-        float(t.scheduled_ttft_ms)
-        for t in ok_traces
-        if t.scheduled_ttft_ms is not None
-    ]
-    max_q_ms = round(max(q_delays), 2) if q_delays else 0.0
-    below_target = target_rps > 0 and achieved_rps < target_rps * 0.95
+    if collector is not None and collector.recorded_count > 0:
+        q_delays = list(collector.q_delays.values)
+        srv_ttfts = list(collector.srv_ttfts.values)
+        sched_ttfts = list(collector.sched_ttfts.values)
+        max_q_ms = round(collector.max_q_ms, 2)
+    else:
+        ok_traces = [t for t in traces if not t.error_code and 200 <= int(t.http_status) < 300]
+        q_delays = [
+            float(t.client_queue_delay_ms)
+            for t in traces
+            if t.client_queue_delay_ms is not None and t.client_queue_delay_ms >= 0
+        ]
+        srv_ttfts = [
+            float(t.server_ttft_ms if t.server_ttft_ms is not None else t.ttft_ms)
+            for t in ok_traces
+            if (t.server_ttft_ms if t.server_ttft_ms is not None else t.ttft_ms) is not None
+        ]
+        sched_ttfts = [
+            float(t.scheduled_ttft_ms)
+            for t in ok_traces
+            if t.scheduled_ttft_ms is not None
+        ]
+        max_q_ms = round(max(q_delays), 2) if q_delays else 0.0
+    p95_q_ms = _pct_round(q_delays, 95.0) or 0.0
+    if duration_sec > 0:
+        below_ref = target_rps > 0 and achieved_rps < target_rps * 0.95
+    else:
+        ref_rps = scheduled_rps if (n_disp >= 2 and scheduled_span_sec > 1e-6) else target_rps
+        below_ref = ref_rps > 0 and achieved_rps < ref_rps * 0.95
     backpressured = (
         throttled_request_count > 0
-        or max_q_ms >= 1.0
-        or (scheduled_rps > 0 and achieved_rps < scheduled_rps * 0.95)
+        or p95_q_ms >= 50.0
+        or max_q_ms >= 50.0
         or (duration_sec > 0 and max_in_flight_observed >= open_loop_max_in_flight)
     )
     return {
@@ -177,7 +271,7 @@ def summarize_open_loop_pacing(
         "target_request_rate_rps": round(target_rps, 4),
         "scheduled_arrival_rps": round(scheduled_rps, 4),
         "achieved_dispatch_rps": round(achieved_rps, 4),
-        "rate_throttled": bool(below_target and backpressured),
+        "rate_throttled": bool(below_ref and backpressured),
         "dispatched_requests": n_disp,
         "throttled_request_count": int(throttled_request_count),
         "open_loop_max_in_flight": int(open_loop_max_in_flight),
@@ -224,6 +318,7 @@ async def execute_open_loop_httpx(
     deadline = (t0_mono + max(0.0, remaining_duration_sec)) if duration_sec > 0 else 0.0
 
     active_tasks: set[asyncio.Task[None]] = set()
+    first_exc: BaseException | None = None
     cur_in_flight = 0
     max_in_flight_obs = 0
     throttled_cnt = 0
@@ -240,9 +335,15 @@ async def execute_open_loop_httpx(
         sched_ns: int,
         sched_m: float,
     ) -> None:
-        nonlocal cur_in_flight
+        nonlocal cur_in_flight, first_exc
         try:
             await dispatch_fn(req_seq, req_obj, sched_ns, sched_m)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if first_exc is None:
+                first_exc = exc
+            local_stop.set()
         finally:
             cur_in_flight = max(0, cur_in_flight - 1)
             in_flight_sem.release()
@@ -258,7 +359,14 @@ async def execute_open_loop_httpx(
                 break
             wait_sec = sched_mono - now_mono()
             if wait_sec > 0:
-                await sleep_fn(wait_sec)
+                if async_sleep is not None or wait_sec <= 0.25:
+                    await sleep_fn(wait_sec)
+                else:
+                    while not stop_ev.is_set() and not local_stop.is_set():
+                        rem_w = sched_mono - now_mono()
+                        if rem_w <= 0:
+                            break
+                        await asyncio.sleep(min(rem_w, 0.25))
             if stop_ev.is_set() or local_stop.is_set():
                 break
             if duration_sec > 0 and now_mono() >= deadline:
@@ -281,6 +389,13 @@ async def execute_open_loop_httpx(
                 in_flight_sem.release()
                 break
 
+            req = (
+                clone_for_cycle(planned[seq % len(planned)], seq // len(planned))
+                if duration_sec > 0
+                else planned[seq]
+            )
+            cur_seq = seq
+            seq += 1
             disp_mono = now_mono()
             if first_sched_mono is None:
                 first_sched_mono = sched_mono
@@ -292,19 +407,19 @@ async def execute_open_loop_httpx(
             cur_in_flight += 1
             if cur_in_flight > max_in_flight_obs:
                 max_in_flight_obs = cur_in_flight
-
-            req = (
-                clone_for_cycle(planned[seq % len(planned)], seq // len(planned))
-                if duration_sec > 0
-                else planned[seq]
-            )
-            seq += 1
-            task = asyncio.create_task(_run_task(seq - 1, req, sched_ns, sched_mono))
+            try:
+                task = asyncio.create_task(_run_task(cur_seq, req, sched_ns, sched_mono))
+            except Exception:
+                cur_in_flight = max(0, cur_in_flight - 1)
+                in_flight_sem.release()
+                raise
             active_tasks.add(task)
             task.add_done_callback(active_tasks.discard)
     finally:
         if active_tasks:
             await asyncio.gather(*list(active_tasks), return_exceptions=True)
+    if first_exc is not None:
+        raise first_exc
 
     sched_span = (
         max(0.0, last_sched_mono - first_sched_mono)
@@ -328,6 +443,7 @@ async def execute_open_loop_httpx(
 
 
 __all__ = [
+    "OpenLoopPacingCollector",
     "OpenLoopSchedule",
     "build_open_loop_schedule",
     "execute_open_loop_httpx",

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from inferbench.domain.steady_state import validate_steady_state_config
 
 KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
     {
@@ -40,14 +43,15 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "steady_state_window_mode",
         "steady_state_trim_pct",
         "open_loop_max_in_flight",
+        "open_loop_cap_by_concurrency",
         "open_loop_unbounded",
+        "enable_soak_checkpoint",
     }
 )
 
 _FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
 _CACHE_CLEANUP_MODES = ("off", "between_stages", "between_atoms", "before_cold_stage")
 _CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
-_STEADY_STATE_WINDOW_MODES = ("off", "trim_pct", "full_concurrency")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -78,7 +82,9 @@ _BOOL_KEYS: tuple[str, ...] = (
     "flush_cache_between_stages",
     "allow_fallback_httpx",
     "cache_cleanup_verify_metrics",
+    "open_loop_cap_by_concurrency",
     "open_loop_unbounded",
+    "enable_soak_checkpoint",
 )
 
 
@@ -122,7 +128,9 @@ class ExecutionPolicy:
     steady_state_window_mode: str | None = None
     steady_state_trim_pct: float | None = None
     open_loop_max_in_flight: int | None = None
+    open_loop_cap_by_concurrency: bool | None = None
     open_loop_unbounded: bool | None = None
+    enable_soak_checkpoint: bool | None = None
 
     @classmethod
     def from_mapping(
@@ -172,7 +180,31 @@ class ExecutionPolicy:
 
         for key, lo, hi in _FLOAT_BOUNDS:
             if _is_present(src.get(key)):
-                kwargs[key] = max(lo, min(hi, float(src[key])))
+                raw_val = src[key]
+                if isinstance(raw_val, bool):
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: bool is not allowed"
+                    if strict:
+                        raise ValueError(msg)
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                try:
+                    fval = float(raw_val)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: must be a finite number"
+                    if strict:
+                        raise ValueError(msg) from exc
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                if not math.isfinite(fval):
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: must be finite"
+                    if strict:
+                        raise ValueError(msg)
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                kwargs[key] = max(lo, min(hi, fval))
 
         raw_hbm_abort = src.get("hbm_abort_pct")
         if _is_present(raw_hbm_abort):
@@ -240,19 +272,24 @@ class ExecutionPolicy:
             else:
                 kwargs["cache_cleanup_on_failure"] = cc_fail
 
-        if _is_present(src.get("steady_state_window_mode")):
-            ss_mode = str(src["steady_state_window_mode"]).strip().lower()
-            if ss_mode not in _STEADY_STATE_WINDOW_MODES:
-                msg = (
-                    f"Invalid execution_policy.steady_state_window_mode {src['steady_state_window_mode']!r}; "
-                    f"supported={list(_STEADY_STATE_WINDOW_MODES)}"
+        if _is_present(src.get("steady_state_window_mode")) or _is_present(src.get("steady_state_trim_pct")):
+            try:
+                v_mode, v_trim = validate_steady_state_config(
+                    kwargs.get("steady_state_window_mode", src.get("steady_state_window_mode")),
+                    kwargs.get("steady_state_trim_pct", src.get("steady_state_trim_pct")),
                 )
+            except ValueError as exc:
                 if strict:
-                    raise ValueError(msg)
+                    raise
                 if warnings_out is not None:
-                    warnings_out.append(msg)
+                    warnings_out.append(str(exc))
+                kwargs.pop("steady_state_window_mode", None)
+                kwargs.pop("steady_state_trim_pct", None)
             else:
-                kwargs["steady_state_window_mode"] = ss_mode
+                if v_mode is not None:
+                    kwargs["steady_state_window_mode"] = v_mode
+                if v_trim is not None:
+                    kwargs["steady_state_trim_pct"] = v_trim
 
         if recipe_id == "soak_24h_unattended":
             kwargs.setdefault("soak_duration_sec", 86400)

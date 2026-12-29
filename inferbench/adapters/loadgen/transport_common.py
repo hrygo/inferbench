@@ -20,6 +20,8 @@ from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, attach_
 from inferbench.adapters.loadgen.soak_runtime import SoakSessionState, should_enable_soak_mode
 from inferbench.domain.models import StageSpec
 
+MAX_IN_MEMORY_TRACES = 50_000
+
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
@@ -534,8 +536,8 @@ class TransportExecutionContext:
     api_key: str
     headers: dict[str, str]
     cb: CircuitBreaker | None
-    pacer: PoissonPacer | None
     soak_state: SoakSessionState
+    pacer: PoissonPacer | None = None
     soak_enabled: bool = False
 
 
@@ -598,7 +600,7 @@ def init_execution_context(
         api_key=api_key,
         headers=headers,
         cb=cb,
-        pacer=build_pacer(spec),
+        pacer=None,
         soak_state=soak_state,
         soak_enabled=soak_enabled,
     )
@@ -621,6 +623,7 @@ def finalize_execution_meta(
     prefix_prime_ok_count: int | None = None,
     aborted: bool = False,
     open_loop_pacing: dict[str, Any] | None = None,
+    collected_count: int | None = None,
 ) -> dict[str, Any]:
     """Assemble standardized transport result metadata shared by httpx2 and urllib paths."""
     meta: dict[str, Any] = {
@@ -655,6 +658,10 @@ def finalize_execution_meta(
         meta["stream_options_fallback_count"] = int(stream_options_fallback_count)
     if total_comp_tokens > 0 and reasoning_tokens > 0:
         meta["reasoning_tokens_ratio"] = round(reasoning_tokens / total_comp_tokens, 4)
+    traces_truncated = collected_count is not None and acc is not None and acc.count > collected_count
+    if traces_truncated and acc is not None and collected_count is not None:
+        meta["_stream_stats"] = acc
+        meta["traces_truncated_from_ram"] = int(acc.count - collected_count)
     if ctx.soak_enabled and ctx.duration_sec > 0 and acc is not None and acc.soak is not None:
         windows, drift = acc.soak.finalize()
         meta["soak_windows"] = windows

@@ -11,6 +11,7 @@ from typing import Any
 from inferbench.adapters.loadgen.client_scaling import EventLoopLagMonitor
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError, RoutingExecutor
 from inferbench.adapters.loadgen.open_loop_scheduler import (
+    OpenLoopPacingCollector,
     build_open_loop_schedule,
     execute_open_loop_httpx,
     resolve_open_loop_max_in_flight,
@@ -35,10 +36,12 @@ from inferbench.adapters.loadgen.sse_metrics import (
     usage_reasoning_tokens,
 )
 from inferbench.adapters.loadgen.transport_common import (
+    MAX_IN_MEMORY_TRACES,
     PlannedRequest,
     ProgressCallback,
     append_logprob_steps,
     build_causal_queues,
+    check_open_file_limit,
     clone_for_cycle,
     finalize_execution_meta,
     has_causal_groups,
@@ -75,11 +78,15 @@ async def send_one_httpx(
     scheduled_mono: float | None = None,
     mono_clock: Any = None,
     wall_ns_clock: Any = None,
+    async_sleep: Any = None,
 ) -> tuple[RequestTraceRecord, int]:
     """Send a single streaming chat/completions request over an httpx2 AsyncClient."""
     backoff_fn = retry_backoff_fn or retry_backoff_sec
     now_mono = mono_clock or time.monotonic
     now_ns = wall_ns_clock or time.time_ns
+    sleep_fn = async_sleep or asyncio.sleep
+    first_dispatch_mono = now_mono()
+    first_dispatch_ns = now_ns()
     psha = prompt_sha256(req.payload)
     so_state = (
         stream_options_state
@@ -256,8 +263,9 @@ async def send_one_httpx(
             tool_calls=final_tool_calls,
             first_token_ts_ns=first_token_ts_ns,
             scheduled_start_ns=scheduled_start_ns,
-            dispatch_start_ns=ts_start,
+            dispatch_start_ns=first_dispatch_ns,
             scheduled_mono=scheduled_mono,
+            first_dispatch_mono=first_dispatch_mono,
             t_end_override=now_mono(),
             ts_end_override=now_ns(),
         )
@@ -267,7 +275,7 @@ async def send_one_httpx(
             reasoning_tokens = reasoning_deltas if usage_tokens is None else 0
         last_res = (tr, reasoning_tokens)
         if attempt < max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
-            await asyncio.sleep(backoff_fn(attempt))
+            await sleep_fn(backoff_fn(attempt))
             continue
         if captured_responses is not None:
             if final_tool_calls:
@@ -317,13 +325,25 @@ async def execute_httpx(
     )
     schedule = build_open_loop_schedule(spec)
     ol_cap, _ = resolve_open_loop_max_in_flight(spec) if schedule is not None else (conc, "closed_loop")
-    conn_target = max(conc, min(ol_cap, 1024))
+    conn_target = max(conc, ol_cap)
+    soft_fd = int(check_open_file_limit().get("soft", -1) or -1)
+    fd_conn_cap = max(32, soft_fd - 64) if soft_fd > 0 else 32_768
+    max_conn = (
+        min(max(conn_target + 64, min(256, fd_conn_cap)), fd_conn_cap)
+        if conn_target <= fd_conn_cap
+        else conn_target
+    )
+    max_keepalive = max(16, min(conn_target, max_conn, 1024))
     measure_lag = should_measure_event_loop_lag(spec)
     timeout = httpx2_mod.Timeout(connect=15.0, read=ctx.read_timeout, write=30.0, pool=30.0)
     limits = httpx2_mod.Limits(
-        max_connections=max(256, conn_target * 2),
-        max_keepalive_connections=max(64, conn_target),
+        max_connections=max_conn,
+        max_keepalive_connections=max_keepalive,
     )
+    raw_slo_ttft = extra.get("slo_ttft_ms")
+    raw_slo_tpot = extra.get("slo_tpot_ms")
+    slo_ttft_opt = float(raw_slo_ttft) if raw_slo_ttft is not None and str(raw_slo_ttft).strip() != "" else None
+    slo_tpot_opt = float(raw_slo_tpot) if raw_slo_tpot is not None and str(raw_slo_tpot).strip() != "" else None
     acc = LiveAccumulator(
         total_est=len(planned),
         duration_sec=ctx.duration_sec,
@@ -331,6 +351,8 @@ async def execute_httpx(
         progress_cb=progress_cb,
         prior_elapsed_sec=0.0,
         enable_soak=ctx.soak_enabled,
+        slo_ttft_ms=slo_ttft_opt,
+        slo_tpot_ms=slo_tpot_opt,
     )
     collected: list[RequestTraceRecord] = []
     reasoning_toks = 0
@@ -343,6 +365,7 @@ async def execute_httpx(
     local_stop = threading.Event()
     lag_summary: dict[str, Any] | None = None
     open_loop_pacing: dict[str, Any] | None = None
+    ol_collector = OpenLoopPacingCollector() if schedule is not None else None
 
     async def _maybe_save_checkpoint(*, force: bool = False, last_req_id: str = "") -> None:
         payload = ctx.soak_state.prepare_checkpoint_payload(acc=acc, force=force, last_req_id=last_req_id)
@@ -459,6 +482,7 @@ async def execute_httpx(
                         scheduled_mono=scheduled_mono,
                         mono_clock=now_mono,
                         wall_ns_clock=now_ns,
+                        async_sleep=sleep_fn,
                     )
                 finally:
                     with acc.lock:
@@ -467,10 +491,12 @@ async def execute_httpx(
                     reasoning_toks += r_tok
                     total_comp_toks += tr.completion_tokens
                 acc.record(tr)
+                if use_true_open_loop and ol_collector is not None:
+                    ol_collector.record(tr)
                 ctx.soak_state.mark_seq_done(seq)
                 if trace_writer is not None:
                     trace_writer.append(tr)
-                elif len(collected) < 50_000:
+                elif len(collected) < MAX_IN_MEMORY_TRACES:
                     collected.append(tr)
                 await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
                 if ctx.cb is not None:
@@ -625,6 +651,7 @@ async def execute_httpx(
                     in_flight_policy=str(ol_stats["in_flight_policy"]),
                     max_in_flight_observed=int(ol_stats["max_in_flight_observed"]),
                     throttled_request_count=int(ol_stats["throttled_request_count"]),
+                    collector=ol_collector,
                 )
 
         await _maybe_save_checkpoint(force=True)
@@ -645,6 +672,7 @@ async def execute_httpx(
         prefix_prime_ok_count=prefix_prime_ok if ctx.prefix_prime_reqs else None,
         aborted=stop_ev.is_set(),
         open_loop_pacing=open_loop_pacing,
+        collected_count=len(collected) if trace_writer is None else None,
     )
     if stop_ev.is_set() and not (ctx.cb and ctx.cb.tripped) and ctx.duration_sec <= 0:
         seen_ids = {t.req_id for t in collected}

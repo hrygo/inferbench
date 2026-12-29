@@ -394,6 +394,25 @@ class HttpxAsyncLoadGen:
         )
         meta = dict(meta)
         meta.setdefault("worker_processes", 1)
+        if raw_workers > 1:
+            reasons = [
+                label
+                for cond, label in (
+                    (conc_val <= 1, "concurrency<=1"),
+                    (bool(spec.extra_params.get("single_stream")), "single_stream"),
+                    (len(planned) <= 1, "single_request"),
+                    (stop_ev.is_set(), "aborted"),
+                    (captured_responses is not None, "capture_responses"),
+                    (duration_sec > 0, "duration_sec>0"),
+                    (request_rate > 0, "request_rate>0"),
+                    (int(spec.extra_params.get("warmup_requests", 0) or 0) > 0, "warmup_requests>0"),
+                    (_has_causal_groups(planned), "causal_groups"),
+                )
+                if cond
+            ]
+            if not reasons:
+                reasons.append("prefix_prime_barrier")
+            meta["multiprocess_downgraded_reason"] = reasons
         return traces, meta
 
     def _execute_multiprocess(

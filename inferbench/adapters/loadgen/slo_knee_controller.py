@@ -85,9 +85,15 @@ def run_slo_knee_search(
     """Binary/bracket search over open-loop Poisson arrival rates to locate max SLO goodput."""
     extra = dict(spec.extra_params or {})
     min_rps, max_rps = _parse_rate_bounds(extra)
-    slo_ttft_ms = float(extra.get("slo_ttft_ms", 2000.0) or 2000.0)
-    slo_tpot_ms = float(extra.get("slo_tpot_ms", 50.0) or 50.0)
-    slo_attainment_min = max(0.0, min(1.0, float(extra.get("slo_attainment_min", 0.95) or 0.95)))
+    raw_ttft = extra.get("slo_ttft_ms")
+    slo_ttft_ms = float(raw_ttft) if raw_ttft is not None and str(raw_ttft).strip() != "" else 2000.0
+    raw_tpot = extra.get("slo_tpot_ms")
+    slo_tpot_ms = float(raw_tpot) if raw_tpot is not None and str(raw_tpot).strip() != "" else 50.0
+    raw_att = extra.get("slo_attainment_min")
+    slo_attainment_min = max(
+        0.0,
+        min(1.0, float(raw_att) if raw_att is not None and str(raw_att).strip() != "" else 0.95),
+    )
     max_iterations = max(1, min(10, int(extra.get("max_iterations", 5) or 5)))
     min_resolution_n = _min_resolution_sample_size(slo_attainment_min)
     if "probe_requests_per_step" in extra and extra.get("probe_requests_per_step") is not None:
@@ -112,6 +118,7 @@ def run_slo_knee_search(
     lowest_failing_rps: float | None = None
     probe_wall_sec = 0.0
     last_result: LoadGenExecutionResult | None = None
+    step_results: dict[int, LoadGenExecutionResult] = {}
     observed_basis = "server_ttft_ms"
 
     def _run_probe(iteration: int, rps: float) -> tuple[LoadGenExecutionResult, bool, float, float, int]:
@@ -123,6 +130,7 @@ def run_slo_knee_search(
             "slo_ttft_ms": slo_ttft_ms,
             "slo_tpot_ms": slo_tpot_ms,
         }
+        step_extra.pop("duration_sec", None)
         if iteration > 0:
             step_extra["warmup_requests"] = 0
         step_spec = replace(
@@ -141,26 +149,36 @@ def run_slo_knee_search(
         )
         if step_basis == "scheduled_ttft_ms":
             observed_basis = "scheduled_ttft_ms"
-        step_total = res.normalized.total_requests
+        step_total = len(res.traces)
+        norm_total = int(res.normalized.total_requests or 0)
         pacing_meta = res.normalized.extra.get("open_loop_pacing")
         sched_p95 = pacing_meta.get("scheduled_ttft_p95_ms") if isinstance(pacing_meta, dict) else None
-        trajectory.append(
-            {
-                "iteration": iteration,
-                "request_rate_rps": round(rps, 4),
-                "attainment_rate": round(attainment, 4),
-                "attainment_ci95": _wilson_interval_95(compliant, step_total),
-                "goodput_rps": round(goodput_rps, 3),
-                "slo_compliant_count": compliant,
-                "ttft_p95_ms": res.normalized.ttft_p95_ms,
-                "scheduled_ttft_p95_ms": sched_p95,
-                "tpot_p95_ms": res.normalized.tpot_p95_ms,
-                "ttft_slo_basis": step_basis,
-                "ok_count": res.normalized.ok_count,
-                "total_requests": step_total,
-                "passed_slo": passed,
-            }
-        )
+        step_rate_throttled = bool(pacing_meta.get("rate_throttled")) if isinstance(pacing_meta, dict) else False
+        step_achieved_rps = pacing_meta.get("achieved_dispatch_rps") if isinstance(pacing_meta, dict) else None
+        step_results[iteration] = res
+        row: dict[str, Any] = {
+            "iteration": iteration,
+            "request_rate_rps": round(rps, 4),
+            "attainment_rate": round(attainment, 4),
+            "attainment_ci95": _wilson_interval_95(compliant, step_total),
+            "goodput_rps": round(goodput_rps, 3),
+            "slo_compliant_count": compliant,
+            "ttft_p95_ms": res.normalized.ttft_p95_ms,
+            "scheduled_ttft_p95_ms": sched_p95,
+            "tpot_p95_ms": res.normalized.tpot_p95_ms,
+            "ttft_slo_basis": step_basis,
+            "ok_count": res.normalized.ok_count,
+            "total_requests": norm_total if norm_total > 0 else step_total,
+            "evaluated_trace_count": step_total,
+            "passed_slo": passed,
+        }
+        if step_rate_throttled:
+            row["rate_throttled"] = True
+        if step_achieved_rps is not None:
+            row["achieved_dispatch_rps"] = step_achieved_rps
+        if norm_total > step_total:
+            row["sample_truncated"] = True
+        trajectory.append(row)
         probe_wall_sec += res.normalized.wall_sec
         all_traces.extend(res.traces)
         return res, passed, attainment, goodput_rps, compliant
@@ -210,7 +228,15 @@ def run_slo_knee_search(
         if best_passing_rps is not None and lowest_failing_rps is not None
         else None
     )
-    if not pass0:
+    lowest_failing_row = min(
+        (row for row in trajectory if not row["passed_slo"]),
+        key=lambda row: row["request_rate_rps"],
+        default=None,
+    )
+    failing_bound_throttled = bool(lowest_failing_row and lowest_failing_row.get("rate_throttled"))
+    if failing_bound_throttled:
+        status = "client_throttled"
+    elif not pass0:
         status = "lower_bound_failed"
     elif best_passing_rps is not None and lowest_failing_rps is None and best_passing_rps >= high:
         status = "upper_bound_saturated"
@@ -226,8 +252,20 @@ def run_slo_knee_search(
         key=lambda row: (row["goodput_rps"], row["request_rate_rps"]),
         default=None,
     )
+    knee_row = max(
+        passed_rows,
+        key=lambda row: (row["request_rate_rps"], row["goodput_rps"]),
+        default=None,
+    )
     best_goodput_rps = float(best_row["goodput_rps"]) if best_row is not None else 0.0
     knee_rps = round(best_passing_rps, 4) if best_passing_rps is not None else 0.0
+    any_throttled = any(bool(row.get("rate_throttled")) for row in trajectory)
+    throttled_warning = (
+        "One or more SLO knee probe steps reported client-side open_loop_pacing.rate_throttled=true; "
+        "raise open_loop_max_in_flight or client capacity before treating the knee as server saturation."
+        if any_throttled
+        else None
+    )
     search_summary: dict[str, Any] = {
         "rate_bounds": [round(min_rps, 4), round(max_rps, 4)],
         "tolerance_rps": round(tolerance_rps, 4),
@@ -239,9 +277,11 @@ def run_slo_knee_search(
         "probe_requests_per_step": probe_n,
         "min_resolution_n": min_resolution_n,
         "low_resolution": low_resolution,
+        "any_step_rate_throttled": any_throttled,
         "status": status,
         "knee_request_rate_rps": knee_rps,
-        "knee_attainment_ci95": best_row["attainment_ci95"] if best_row is not None else [0.0, 0.0],
+        "knee_attainment_ci95": knee_row["attainment_ci95"] if knee_row is not None else [0.0, 0.0],
+        "best_step_attainment_ci95": best_row["attainment_ci95"] if best_row is not None else [0.0, 0.0],
         "max_goodput_rps": round(best_goodput_rps, 3),
         "lowest_failing_rps": round(lowest_failing_rps, 4) if lowest_failing_rps is not None else None,
         "converged": converged,
@@ -251,8 +291,10 @@ def run_slo_knee_search(
     }
     if low_resolution_warning is not None:
         search_summary["low_resolution_warning"] = low_resolution_warning
-    goodput_summary = {
-        "total_requests": best_row["total_requests"] if best_row is not None else 0,
+    if throttled_warning is not None:
+        search_summary["client_throttled_warning"] = throttled_warning
+    goodput_summary: dict[str, Any] = {
+        "total_requests": best_row["evaluated_trace_count"] if best_row is not None else 0,
         "slo_compliant_count": best_row["slo_compliant_count"] if best_row is not None else 0,
         "slo_attainment_rate": best_row["attainment_rate"] if best_row is not None else 0.0,
         "attainment_ci95": best_row["attainment_ci95"] if best_row is not None else [0.0, 0.0],
@@ -262,13 +304,29 @@ def run_slo_knee_search(
         "ttft_slo_basis": observed_basis,
         "step_request_rate_rps": best_row["request_rate_rps"] if best_row is not None else None,
     }
+    if best_row is not None and best_row.get("sample_truncated"):
+        goodput_summary["sample_truncated"] = True
 
     from inferbench.adapters.loadgen.sse_metrics import aggregate_bench_result
 
     assert last_result is not None
-    agg_meta = dict(last_result.extra_metadata)
+    ref_result = step_results.get(int(best_row["iteration"])) if best_row is not None else last_result
+    ref_scope = "best_step" if best_row is not None else "last_probe"
+    agg_meta = dict((ref_result or last_result).extra_metadata)
+    agg_meta.pop("steady_state_summary", None)
+    agg_meta.pop("goodput", None)
+    if isinstance(agg_meta.get("open_loop_pacing"), dict):
+        agg_meta["open_loop_pacing"] = {**agg_meta["open_loop_pacing"], "scope": ref_scope}
+    agg_spec = replace(
+        spec,
+        extra_params={
+            **extra,
+            "steady_state_window_mode": "off",
+            "steady_state_trim_pct": 0.0,
+        },
+    )
     normalized = aggregate_bench_result(
-        spec=spec,
+        spec=agg_spec,
         traces=all_traces,
         wall_sec=max(0.001, probe_wall_sec),
         meta=agg_meta,
@@ -278,12 +336,16 @@ def run_slo_knee_search(
     extra_out["goodput"] = goodput_summary
     if low_resolution_warning is not None:
         extra_out["low_resolution_warning"] = low_resolution_warning
+    if throttled_warning is not None:
+        extra_out["client_throttled_warning"] = throttled_warning
     updated_norm = replace(normalized, extra=extra_out)
     updated_meta = dict(agg_meta)
     updated_meta["slo_knee_search"] = search_summary
     updated_meta["goodput"] = goodput_summary
     if low_resolution_warning is not None:
         updated_meta["low_resolution_warning"] = low_resolution_warning
+    if throttled_warning is not None:
+        updated_meta["client_throttled_warning"] = throttled_warning
     return LoadGenExecutionResult(
         normalized=updated_norm,
         traces=tuple(all_traces),

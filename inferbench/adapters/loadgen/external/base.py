@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, ToolAvailability
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
 from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
+from inferbench.domain.steady_state import classify_sample_confidence
 from inferbench.ports.loadgen import LoadGenExecutionResult
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -387,6 +388,23 @@ def load_first_json(
     raise ExternalRunnerParseError("No JSON summary found in external runner output")
 
 
+def parse_positive_request_rate(extra: Mapping[str, Any]) -> float:
+    """Safely parse ``extra_params.request_rate`` treating None/blank as 0.0."""
+    raw = extra.get("request_rate")
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    s = str(raw).strip()
+    if not s:
+        return 0.0
+    val = float(s)
+    return val if math.isfinite(val) and val > 0 else 0.0
+
+
+def is_open_loop_unbounded(extra: Mapping[str, Any]) -> bool:
+    """Return True only when ``open_loop_unbounded`` is truthy and ``request_rate > 0``."""
+    return as_bool(extra.get("open_loop_unbounded")) and parse_positive_request_rate(extra) > 0
+
+
 def as_bool(value: Any) -> bool:
     """Parse boolean stage parameters without treating the string ``"false"`` as true."""
 
@@ -559,6 +577,7 @@ def _apply_external_evidence_lineage(
             for k in sorted(per_req_keys)
         }
         extra["telemetry_level"] = "per_request"
+        extra["sample_confidence"] = classify_sample_confidence(normalized.ok_count)
         extra["trace_source"] = trace_source or f"{normalized.engine.value}_detailed"
         extra["semantic_scope"] = str(spec.extra_params.get("semantic_scope") or "full")
         extra["unsupported_metrics"] = per_req_unsup
@@ -613,6 +632,7 @@ def _apply_external_evidence_lineage(
     )
     unsupported = {k: {"status": "unsupported", "reason": reason} for k in AGGREGATE_ONLY_UNSUPPORTED_METRICS}
     extra["telemetry_level"] = "aggregate"
+    extra["sample_confidence"] = classify_sample_confidence(normalized.ok_count)
     extra["trace_source"] = "none"
     extra["semantic_scope"] = "generic"
     extra["unsupported_metrics"] = unsupported

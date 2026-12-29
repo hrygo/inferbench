@@ -276,45 +276,7 @@ def compute_embedding_rerank_summary(
 
 
 def compute_template_breakdown(traces: Sequence[RequestTraceRecord]) -> dict[str, Any]:
-    """Compute per-template latency breakdown and dual-stream prefill/decode overlap ratio."""
-    tmpl_buckets: dict[str, list[RequestTraceRecord]] = {}
-    for t in traces:
-        tmpl_buckets.setdefault(t.template_id or "default", []).append(t)
-    if len(tmpl_buckets) < 2:
-        return {}
-    breakdown: dict[str, dict[str, Any]] = {}
-    for tid, rows in sorted(tmpl_buckets.items()):
-        ok_r = [r for r in rows if not r.error_code and 200 <= r.http_status < 300]
-        r_ttft = [r.ttft_ms for r in ok_r if r.ttft_ms is not None]
-        r_tpot = [r.tpot_ms for r in ok_r if r.tpot_ms is not None]
-        r_itl = [r.itl_ms for r in ok_r if r.itl_ms is not None]
-        breakdown[tid] = {
-            "count": len(rows),
-            "ok_count": len(ok_r),
-            "ttft_p50_ms": round(percentile(r_ttft, 50.0), 2) if r_ttft else None,
-            "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
-            "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
-            "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
-            "itl_p99_ms": round(percentile(r_itl, 99.0), 2) if r_itl else None,
-        }
-    out: dict[str, Any] = {"template_breakdown": breakdown}
-    if "bg_decode" in tmpl_buckets and "burst_prefill" in tmpl_buckets:
-        burst_intervals = [
-            (int(r.ts_start_ns), int(r.ts_end_ns))
-            for r in tmpl_buckets["burst_prefill"]
-            if not r.error_code and 200 <= r.http_status < 300
-        ]
-        bg_ok = [r for r in tmpl_buckets["bg_decode"] if not r.error_code and 200 <= r.http_status < 300]
-        if bg_ok and burst_intervals:
-            overlapped = sum(
-                1
-                for r in bg_ok
-                if any(
-                    int(r.ts_start_ns) <= b_end and int(r.ts_end_ns) >= b_start
-                    for b_start, b_end in burst_intervals
-                )
-            )
-            out["interference_overlap_ratio"] = round(overlapped / len(bg_ok), 4)
-        else:
-            out["interference_overlap_ratio"] = 0.0
-    return out
+    """Re-export ``compute_template_breakdown`` from ``sse_aggregation`` for compatibility."""
+    from inferbench.adapters.loadgen.sse_aggregation import compute_template_breakdown as _impl
+
+    return _impl(traces)

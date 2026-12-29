@@ -140,6 +140,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "adapters" / "loadgen" / "urllib_transport.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "transport_common.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "sse_metrics.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "sse_aggregation.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "token_audit.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "soak_runtime.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "validators.py",

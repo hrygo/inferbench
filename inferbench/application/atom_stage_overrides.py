@@ -121,22 +121,20 @@ def _coerce_shared_prefix_ratio(raw: Any, *, ov_key: str, idx: int) -> float:
     return round(min(0.95, max(0.0, val)), 4)
 
 
-def _coerce_duration_sec(raw: Any, *, ov_key: str, idx: int) -> float:
+def coerce_duration_sec(raw: Any, *, ov_key: str, idx: int | None = None) -> float:
+    label = f"{ov_key}.stages[{idx}].duration_sec" if idx is not None else f"duration_sec for {ov_key!r}"
     if isinstance(raw, bool):
-        raise ValueError(
-            f"{ov_key}.stages[{idx}].duration_sec must be a finite number >= 0, got bool"
-        )
+        raise ValueError(f"{label} must be a finite number >= 0, got bool")
     try:
         val = float(raw)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            f"{ov_key}.stages[{idx}].duration_sec must be a finite number >= 0, got {raw!r}"
-        ) from exc
+        raise ValueError(f"{label} must be a finite number >= 0, got {raw!r}") from exc
     if not math.isfinite(val) or val < 0.0:
-        raise ValueError(
-            f"{ov_key}.stages[{idx}].duration_sec must be a finite number >= 0, got {raw!r}"
-        )
+        raise ValueError(f"{label} must be a finite number >= 0, got {raw!r}")
     return round(val, 4)
+
+
+_coerce_duration_sec = coerce_duration_sec
 
 
 def validate_custom_stages_override(
@@ -327,14 +325,13 @@ def expand_custom_stage_templates(
 
         stage_extra = dict(item.get("extra_params") or {})
         if item.get("duration_sec") is not None:
-            dur_val = _coerce_duration_sec(item["duration_sec"], ov_key=atom.atom_id, idx=idx)
+            dur_val = coerce_duration_sec(item["duration_sec"], ov_key=atom.atom_id, idx=idx)
             if (
-                dur_val > 0
-                and atom.atom_id not in UTILITY_SINGLE_STAGE_ATOMS
+                atom.atom_id not in UTILITY_SINGLE_STAGE_ATOMS
                 and atom.atom_id != "slo_knee_point_finder"
             ):
-                stage_extra.setdefault("duration_sec", dur_val)
-                if item.get("estimated_duration_sec") is None:
+                stage_extra["duration_sec"] = int(dur_val) if dur_val.is_integer() else dur_val
+                if dur_val > 0 and item.get("estimated_duration_sec") is None:
                     est_dur = max(est_dur, max(1, int(round(dur_val))))
         if "shared_prefix_ratio" in stage_extra and stage_extra["shared_prefix_ratio"] is not None:
             stage_extra["shared_prefix_ratio"] = _coerce_shared_prefix_ratio(

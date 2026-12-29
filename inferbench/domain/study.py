@@ -187,17 +187,19 @@ class StudySuiteSpec:
             raise ValueError("replicates must be >= 1")
         if self.warmup_requests < 0:
             raise ValueError("warmup_requests must be >= 0")
-        ss_mode = str(self.steady_state_window_mode or "off").strip().lower()
-        if ss_mode not in ("off", "trim_pct", "full_concurrency"):
-            raise ValueError(f"invalid steady_state_window_mode: {self.steady_state_window_mode!r}")
-        trim_val = float(self.steady_state_trim_pct or 0.0)
-        if not (0.0 <= trim_val <= 0.35):
-            raise ValueError("steady_state_trim_pct must be between 0.0 and 0.35")
+        from inferbench.domain.steady_state import validate_steady_state_config
+
+        v_mode, v_trim = validate_steady_state_config(
+            self.steady_state_window_mode if self.steady_state_window_mode is not None else "off",
+            self.steady_state_trim_pct if self.steady_state_trim_pct is not None else 0.0,
+        )
+        ss_mode = v_mode or "off"
+        trim_val = 0.0 if v_trim is None else v_trim
         object.__setattr__(self, "atoms", tuple(self.atoms))
         object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
         object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
         object.__setattr__(self, "steady_state_window_mode", ss_mode)
-        object.__setattr__(self, "steady_state_trim_pct", round(trim_val, 4))
+        object.__setattr__(self, "steady_state_trim_pct", trim_val)
         object.__setattr__(self, "open_loop_unbounded", bool(self.open_loop_unbounded))
     def checksum_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

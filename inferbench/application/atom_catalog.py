@@ -15,15 +15,20 @@ from dataclasses import replace as _replace
 from typing import Any, Collection, Mapping, Sequence
 
 from inferbench.application.atom_catalog_extended import EXTENDED_SCENARIO_RECIPES
-from inferbench.application.atom_catalog_validation import collect_stage_semantic_warnings
+from inferbench.application.atom_catalog_validation import (
+    apply_stage_duration_override,
+    collect_external_prerequisite_errors,
+    collect_stage_semantic_warnings,
+)
 from inferbench.application.atom_definitions import ATOM_CATALOG
 from inferbench.application.atom_definitions import ATOM_CATEGORIES as ATOM_CATEGORIES
 from inferbench.application.atom_stage_overrides import MAX_CUSTOM_STAGES_PER_ATOM as MAX_CUSTOM_STAGES_PER_ATOM
-from inferbench.application.atom_stage_overrides import expand_atom_stage_templates as _expand_atom_stage_templates_impl
 from inferbench.application.atom_stage_overrides import (
+    coerce_duration_sec,
     expand_custom_stage_templates,
     validate_custom_stages_override,
 )
+from inferbench.application.atom_stage_overrides import expand_atom_stage_templates as _expand_atom_stage_templates_impl
 from inferbench.application.atom_stage_overrides import parse_positive_int_steps as _parse_positive_int_steps
 from inferbench.application.engine_capabilities import ENGINE_CAPABILITY_MATRIX as ENGINE_CAPABILITY_MATRIX
 from inferbench.application.engine_capabilities import AtomEngineCapability as AtomEngineCapability
@@ -401,6 +406,7 @@ def compose_experiment_spec(
                 "num_requests",
                 "prompt_tokens",
                 "max_tokens",
+                "duration_sec",
                 "estimated_duration_sec",
                 "concurrency_steps",
                 "context_lengths",
@@ -439,28 +445,25 @@ def compose_experiment_spec(
                         strict=strict_policy,
                         warnings_out=compose_warnings,
                     )
-        prerequisite_errors: dict[str, str] = {}
-        for candidate_engine in (LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value):
-            for tmpl_idx, tmpl in enumerate(effective_templates):
-                stage_ov_peek = ov_map.get(f"{atom.atom_id}.{tmpl.stage_suffix}") or {}
-                extra_for_prereq = dict(tmpl.extra_params)
-                extra_for_prereq.update(atom_extra_ov)
-                extra_for_prereq.update(custom_stage_extras[tmpl_idx])
-                if isinstance(stage_ov_peek.get("extra_params"), Mapping):
-                    extra_for_prereq.update(stage_ov_peek["extra_params"])
-                detail = tokenizer_prerequisite_error(
-                    candidate_engine,
-                    extra_for_prereq,
-                    model=str(
-                        stage_ov_peek.get(
-                            "model",
-                            custom_stage_models[tmpl_idx] or atom_ov.get("model", model),
-                        )
-                    ),
-                )
-                if detail:
-                    prerequisite_errors[candidate_engine] = detail
-                    break
+        prerequisite_errors = collect_external_prerequisite_errors(
+            atom_id=atom.atom_id,
+            capture_responses=bool(atom.capture_responses),
+            effective_templates=effective_templates,
+            ov_map=ov_map,
+            atom_ov=atom_ov,
+            atom_extra_ov=atom_extra_ov,
+            custom_stage_extras=custom_stage_extras,
+            custom_stage_models=custom_stage_models,
+            has_custom_stages=has_custom_stages,
+            model=model,
+            policy=policy,
+            tokenizer_error_fn=tokenizer_prerequisite_error,
+            external_engines=(
+                LoadGenEngine.EVALSCOPE.value,
+                LoadGenEngine.SGLANG_BENCH.value,
+                LoadGenEngine.VLLM_BENCH.value,
+            ),
+        )
         decision = resolve_atom_engine_decision(
             atom,
             requested_engine=requested_atom_engine,
@@ -516,7 +519,9 @@ def compose_experiment_spec(
                 "steady_state_window_mode",
                 "steady_state_trim_pct",
                 "open_loop_max_in_flight",
+                "open_loop_cap_by_concurrency",
                 "open_loop_unbounded",
+                "enable_soak_checkpoint",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
@@ -555,19 +560,17 @@ def compose_experiment_spec(
                 eff_ttft = int(round(float(extra.get("slo_ttft_ms", 2000.0))))
                 eff_tpot = int(round(float(extra.get("slo_tpot_ms", 50.0))))
                 extra["goodput"] = f"ttft:{eff_ttft} tpot:{eff_tpot}"
-            if "duration_sec" in merged_ov and merged_ov["duration_sec"] is not None:
-                try:
-                    raw_dur_ov = float(merged_ov["duration_sec"])
-                except (TypeError, ValueError):
-                    raw_dur_ov = -1.0
-                if raw_dur_ov < 0 or isinstance(merged_ov["duration_sec"], bool):
-                    _record_override_issue(
-                        f"duration_sec for {stage_ov_key!r} must be >= 0, got {merged_ov['duration_sec']!r}",
-                        strict=strict_policy,
-                        warnings_out=compose_warnings,
-                    )
-                elif raw_dur_ov > 0 and not is_utility and tmpl.profile != "slo_knee_point_finder":
-                    extra["duration_sec"] = int(raw_dur_ov) if raw_dur_ov.is_integer() else raw_dur_ov
+            apply_stage_duration_override(
+                extra=extra,
+                merged_ov=merged_ov,
+                stage_ov_key=stage_ov_key,
+                profile=tmpl.profile,
+                capture_responses=bool(atom.capture_responses),
+                strict=strict_policy,
+                warnings_out=compose_warnings,
+                record_issue_fn=_record_override_issue,
+                coerce_fn=coerce_duration_sec,
+            )
             if tmpl.profile == "soak_endurance":
                 if (
                     "duration_sec" not in atom_extra_ov
@@ -630,7 +633,8 @@ def compose_experiment_spec(
                 )
             )
             effective_concurrency = max(1, int(merged_ov.get("concurrency", def_conc)))
-            if not is_probe and effective_concurrency == 1:
+            has_open_loop_rate = float(extra.get("request_rate", 0.0) or 0.0) > 0
+            if not is_probe and effective_concurrency == 1 and (is_single_stream_mode or not has_open_loop_rate):
                 extra["single_stream"] = True
                 if (
                     tmpl.profile == "coding_long_horizon"

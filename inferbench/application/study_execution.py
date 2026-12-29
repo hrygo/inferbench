@@ -112,16 +112,22 @@ class ExperimentStudyRunner:
             "warmup_requests": int(suite.warmup_requests),
             "seed": int(suite.prompt_seed),
         }
-        if getattr(suite, "steady_state_window_mode", "off") != "off":
-            exec_policy["steady_state_window_mode"] = suite.steady_state_window_mode
-        if float(getattr(suite, "steady_state_trim_pct", 0.0) or 0.0) > 0.0:
-            exec_policy["steady_state_trim_pct"] = float(suite.steady_state_trim_pct)
-        if bool(getattr(suite, "open_loop_unbounded", False)):
-            exec_policy["open_loop_unbounded"] = True
+        _SUITE_CONTROLLED_KEYS = frozenset(
+            {"steady_state_window_mode", "steady_state_trim_pct", "open_loop_unbounded"}
+        )
         for k, v in invariants.items():
             sk = str(k)
-            if sk.startswith(("cache_cleanup_", "steady_state_", "open_loop_")):
+            if sk in _SUITE_CONTROLLED_KEYS:
+                continue
+            if sk == "enable_soak_checkpoint" or sk.startswith(("cache_cleanup_", "open_loop_")):
                 exec_policy[sk] = v
+        ss_mode = getattr(suite, "steady_state_window_mode", "off")
+        if ss_mode != "off":
+            exec_policy["steady_state_window_mode"] = ss_mode
+            if float(getattr(suite, "steady_state_trim_pct", 0.0) or 0.0) > 0.0:
+                exec_policy["steady_state_trim_pct"] = float(suite.steady_state_trim_pct)
+        if bool(getattr(suite, "open_loop_unbounded", False)):
+            exec_policy["open_loop_unbounded"] = True
         overrides: dict[str, dict[str, Any]] = {}
         from inferbench.domain.atom_registry import ATOM_DECLARATIONS
 

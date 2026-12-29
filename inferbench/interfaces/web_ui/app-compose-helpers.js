@@ -539,10 +539,15 @@ function resolveClientAtomStages(atom, ov, options) {
       const reqs = Math.max(1, Number(src.num_requests ?? baseTmpl.num_requests ?? 1));
       const ptok = Math.max(0, Number(src.prompt_tokens ?? baseTmpl.prompt_tokens ?? 0));
       const mtok = Math.max(0, Number(src.max_tokens ?? baseTmpl.max_tokens ?? 0));
-      const ovDur = Number((src.extra_params && src.extra_params.duration_sec) || atomExtra.duration_sec || 0);
+      const rawTopDur = src.duration_sec !== undefined ? src.duration_sec : (src.extra_params && src.extra_params.duration_sec !== undefined ? src.extra_params.duration_sec : atomExtra.duration_sec);
+      const ovDur = rawTopDur !== undefined && rawTopDur !== null && String(rawTopDur).trim() !== "" ? Number(rawTopDur) : NaN;
+      const isDurBlocked = baseTmpl.profile === "env_probe" || baseTmpl.profile === "cache_cleanup" || baseTmpl.profile === "slo_knee_point_finder";
       const defDur = (baseTmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(src.estimated_duration_sec ?? baseTmpl.estimated_duration_sec ?? 60);
-      const dur = (ovDur > 0 ? ovDur : defDur) + (baseTmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
-      if (baseTmpl.profile === "soak_endurance") rowExtra.duration_sec = dur;
+      const hasOvDur = Number.isFinite(ovDur) && ovDur >= 0;
+      if (hasOvDur && ovDur === 0) delete rowExtra.duration_sec;
+      else if (hasOvDur && ovDur > 0 && !isDurBlocked) rowExtra.duration_sec = ovDur;
+      const dur = ((hasOvDur && ovDur > 0 && !isDurBlocked) ? ovDur : defDur) + (baseTmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+      if (baseTmpl.profile === "soak_endurance" && !(hasOvDur && ovDur === 0)) rowExtra.duration_sec = dur;
       const row = { template_suffix: String(baseTmpl.stage_suffix || ""), concurrency: conc, num_requests: reqs, prompt_tokens: ptok, max_tokens: mtok, stage_label: String(src.stage_label || ""), extra_params: rowExtra };
       return {
         template_suffix: row.template_suffix, stage_suffix: deriveClientStageSuffix(atom, baseTmpl, row, total, used),
@@ -595,10 +600,15 @@ function resolveClientAtomStages(atom, ov, options) {
     const rawReqs = isProbe || hasSteps ? tmpl.num_requests : (isSingleStream ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale)) : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
     const n = mergedOv.num_requests ?? rawReqs;
     const mergedExtra = Object.assign({}, tmpl.extra_params || {}, atomExtra, stageOv.extra_params || {});
-    const ovDur = Number((stageOv.extra_params && stageOv.extra_params.duration_sec) || atomExtra.duration_sec || 0);
+    const rawMergedDur = stageOv.duration_sec !== undefined ? stageOv.duration_sec : (atomOv.duration_sec !== undefined ? atomOv.duration_sec : ((stageOv.extra_params && stageOv.extra_params.duration_sec !== undefined) ? stageOv.extra_params.duration_sec : atomExtra.duration_sec));
+    const ovDur = rawMergedDur !== undefined && rawMergedDur !== null && String(rawMergedDur).trim() !== "" ? Number(rawMergedDur) : NaN;
+    const isDurBlocked = isProbe || tmpl.profile === "slo_knee_point_finder";
     const defDur = (tmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(tmpl.estimated_duration_sec || 0);
-    const dur = (ovDur > 0 ? ovDur : defDur) + (tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
-    if (tmpl.profile === "soak_endurance") mergedExtra.duration_sec = dur;
+    const hasOvDur = Number.isFinite(ovDur) && ovDur >= 0;
+    if (hasOvDur && ovDur === 0) delete mergedExtra.duration_sec;
+    else if (hasOvDur && ovDur > 0 && !isDurBlocked) mergedExtra.duration_sec = ovDur;
+    const dur = ((hasOvDur && ovDur > 0 && !isDurBlocked) ? ovDur : defDur) + (tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+    if (tmpl.profile === "soak_endurance" && !(hasOvDur && ovDur === 0)) mergedExtra.duration_sec = dur;
     const suffixRaw = String(tmpl.stage_suffix || aid);
     return {
       template_suffix: suffixRaw, stage_suffix: /_c\d+$/.test(suffixRaw) ? (suffixRaw.replace(/_c\d+$/, "") + "_c" + c) : suffixRaw,

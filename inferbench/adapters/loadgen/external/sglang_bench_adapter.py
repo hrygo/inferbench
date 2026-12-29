@@ -8,9 +8,11 @@ from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
     as_bool,
     build_traces_from_detailed_arrays,
+    is_open_loop_unbounded,
     load_first_json,
     normalize_base_url,
     offline_model_env,
+    parse_positive_request_rate,
     pick_float,
     pick_int,
     require_bench_tokenizer,
@@ -49,7 +51,8 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             raise ValueError("extra_params.ready_check_timeout_sec must be a number") from exc
 
         out_file = out_dir / "sglang_bench_result.jsonl"
-        unbounded = as_bool(extra.get("open_loop_unbounded"))
+        rate_val = parse_positive_request_rate(extra)
+        unbounded = is_open_loop_unbounded(extra)
         cmd = [
             "--backend",
             "sglang-oai-chat",
@@ -81,11 +84,8 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             cmd.extend(["--tokenizer", tokenizer_path])
         if dataset_path:
             cmd.extend(["--dataset-path", dataset_path])
-        request_rate = extra.get("request_rate")
-        if request_rate is not None:
-            rate_val = float(request_rate)
-            if rate_val > 0:
-                cmd.extend(["--request-rate", str(rate_val)])
+        if rate_val > 0:
+            cmd.extend(["--request-rate", str(rate_val)])
         seed = extra.get("seed")
         if seed is not None:
             cmd.extend(["--seed", str(int(seed))])
@@ -150,7 +150,7 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             extra_meta["ignore_eos_note"] = (
                 "sglang_bench defaults to ignore_eos=True unless execution_policy.ignore_eos=False"
             )
-        if as_bool(spec.extra_params.get("open_loop_unbounded")):
+        if is_open_loop_unbounded(spec.extra_params):
             extra_meta["open_loop_unbounded"] = True
         return NormalizedBenchResult(
             engine=LoadGenEngine.SGLANG_BENCH,
