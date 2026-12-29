@@ -22,6 +22,7 @@ COPY deploy/k8s/mock_llm_server.py /app/mock_llm_server.py
 COPY deploy/k8s/mock_hy_smi.py /opt/inferbench/mock-tools/hy-smi
 COPY deploy/k8s/mock_npu_smi.py /opt/inferbench/mock-tools/npu-smi
 RUN chmod 0555 /opt/inferbench/mock-tools/hy-smi /opt/inferbench/mock-tools/npu-smi
+COPY .agents/AGENTS.md /opt/inferbench/AGENTS.md
 COPY .agents/skills /opt/inferbench/skills
 
 ENV PYTHONUNBUFFERED=1
