@@ -1,71 +1,184 @@
-# Changelog
+# 更新日志（Changelog）
+
+本文件记录 InferBench 的所有重要变更。
+
+格式参考 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/) 原则（沿用本仓库 `## X.Y.Z — YYYY-MM-DD` 章节标题风格），版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
+
+> **维护约定**：进行中的变更记入 `## Unreleased`。升级 `inferbench.__version__` 准备发版时，将 `Unreleased` 条目迁移到带日期的 `## <version> — YYYY-MM-DD` 章节（可用 `python .github/scripts/verify_changelog.py --version <version> --extract` 提取正文作为 Release Notes 初稿）。PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions` workflow（`Validate release` job）均会运行 `.github/scripts/verify_changelog.py`，对缺失、空章节、重复、乱序或非 UTF-8 LF 格式直接阻断。
 
 ## Unreleased
 
-- Review follow-up for load generation: compute parity top-5 KL on the shared token union with a relative missing-token floor, publish overlap/coverage/step-gap diagnostics, and return `None` when no comparable request pair exists instead of fabricated zero drift.
-- SLO knee search now distinguishes `bracketed`, `lower_bound_failed`, `upper_bound_saturated`, and `budget_exhausted`, reserves `converged=true` for a tolerance-sized bracket, aggregates returned stats across all probe traces, and takes the goodput summary from the same best passing step.
-- Engine capability resolution is the single enforcement point for explicit standalone-engine prerequisites and fixed-engine atoms: `env_probe_and_liveness` accepts only `auto`/`httpx`, rejecting explicit external engines globally and through per-atom overrides.
-- Atom metadata derives eval-archive profiles from declarations, removes the unregistered `intel` response validator, and tests lock the exact five preset stage shapes (including the intentional `tp_quality_probe` → `tool_call_gate` shape), validator/insight registries, and primary-profile consistency; docs and the loadgen Skill describe the corrected semantics.
+### 新增
+- **中文 `CHANGELOG.md` 双层校验门禁（#212）**：新增 `.github/scripts/verify_changelog.py`（支持结构校验、版本核验与 `--extract` 正文提取），并同时接入 PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions`（`Validate release` job），防止发版遗漏版本章节、重复/乱序或提交空章节。
+
+### 修复
+- **外部发压器输出目录隔离（#205、#204）**：按阶段（stage）与重试次数（attempt）隔离外部发压器输出目录，消除重试与多阶段产物冲突。
+- **离线镜像二轮加固（#206）**：采样缺口大于 `max_rate_gap_sec` 时保留 TTFT/TPOT 累计直方图步进增量（避免丢失整窗请求），仅抑制单点宽表 P95 尖峰；`DELETE /v1/mirrors/batches/{id}` 返回权威 `active_batch_id`；实例曲线接口拒绝空 `instance_id` 与倒置时间范围（`from_ns > to_ns`，返回 HTTP `400`）；本地导出转暂存复用 `precomputed_sha256`；统一 `query_series_from_wide_gz` 的点投影逻辑；同步离线 Web UI 各 Tab 与抽屉中的激活批次状态。
+- **Web UI 换行与原子元素挤压修复（#207）**：系统性消除不优雅换行与原子元素挤压折行，补充动态文本令牌边界截断与终态回归校验。
+
+## 2.2.0 — 2026-12-29
+
+### 新增
+- **A/B/N 对照实验全自动闭环与离线镜像隔离（#199、#188）**：完善 Study 自动调度、双图联动报告，以及物理隔离的离线镜像只读 Study 视图。
+- **Agent Skills 版本感知与自动同步闭环（#201）**：在控制面响应头、manifest、CLI、Web UI 与 `sync_skills.py` 中建立统一版本与内容摘要感知及自动同步机制，防止客户端技能与服务端契约漂移。
+- **推理引擎缓存清理动作与自动策略（#189、#174）**：编排器、节点 Agent 与 Web UI 支持在臂间/阶段间执行推理引擎缓存清理动作及自动清理策略。
+- **编码与基准场景单路性能（`c=1`）测试（#193）**：LoadGen、原子实验目录与 Web UI 支持 `c=1` 测试档位。
+
+### 修复
+- **离线分析曲线、多引擎时延与查询入库性能（#200）**：修复离线分析曲线 404 与多引擎时延缺失；加固冷启动/重启直方图、索引排序、流式曲线与连接池生命周期。
+- **Study 交互与回归（#173、#178、#179、#187、#194）**：修复轨道臂渲染、记分卡回放、JSON 导入 Study 预检回归测试、目标服务下拉可读性与遮挡、以及状态标签挤压未居中问题。
+- **Web UI 可访问性（#191、#181–#186）**：修复对比度、焦点陷阱、键盘可访问性与离线容器换行问题。
+
+### 变更
+- **桌面最小视口边界（#190）**：明确 Web UI 仅面向桌面端，最小支持 13 寸屏（`≥ 1280px`）。
+
+## 2.1.0 — 2026-12-28
+
+### 新增
+- **单文件离线 HTML5 周报生成器（#153、#154）**：新增 `scripts/weekly_report/` 与 `tools/skills/inferbench-weekly-report/`，支持基于 `inferbench.mirror.v2`、`inferbench.weekly_facts.v2` 与 `tuning-evidence-publication/v2` 生成零外部依赖、单文件离线 HTML5 汇报页，包含跨多周耦合趋势图、交互式 A/B/N 四联视图及 `humanize.py` 中文化表达。
+
+### 修复
+- **普通用户 Study 工作流与拓扑服务同步（#169）**：普通用户现可创建并维护自己创建的 Study（他人操作返回 `403`），支持从全局拓扑同步服务；同步对齐归属回归测试、API 与 Web UI 契约。
+- **控制面安装导出本机架构 Agent 包（#167、#168）**：控制面安装时现场导出本机架构 Agent 种子包，修复同架构节点部署找不到匹配包的问题。
+- **执行详情中文阶段标签（#150、#152）**：执行详情、goodput 表、实时态势步骤条与台账备注统一展示中文案例名与阶段档位，原始标识保留在副标题与 tooltip。
+- **v2.0 Agent Skills 与契约对齐（#166）**：对齐 `.agents/skills/`、`tool_contract.json` 与同步门禁测试至 v2.0 API。
+- **发布流水线**：将 Agent 制品下载范围收敛至原生架构 Agent 归档。
+
+## 2.0.0 — 2026-12-28
+
+### 新增
+- **统一离线导出、导入与隔离镜像分析平台（`inferbench.mirror.v2`）（#151、#157、#161）**：合并 PR #155 与 #156，落地端到端离线镜像平台，支持流式导出进度、Upload-Once 暂存/提交、隔离只读 `mirror.db` 分析，并完成 4 轮 EGM Web UI 打磨。
+- **桌面端左侧边栏导航重构（#163）**：重构控制面桌面端左侧导航布局。
+
+### 变更
+- **破坏性变更——纯文本 HTTP-first Skills 与 CLI 精简（#160）**：移除冗余的 `inferbench api` 包装命令，将 Agent Skills 收敛为纯文本 HTTP-first 分发包（`inferbench-agent-skills-<ver>.zip`）。
+- **文档与技能同步（#159）**：同步更新统一离线导出、导入与镜像分析相关的 Agent Skills。
+
+### 修复
+- **旧版离线快照表迁移（#162）**：在 migration 008 之前兼容升级旧版 19 列 `offline_snapshots` 表。
+- **离线镜像体验与本地 K8s 脚本（#164、#165）**：优化镜像表格展示、修复导出体积估算与批次同步、收紧离线拓扑卡片并对齐本地 K8s 脚本至 v2 镜像。
+
+## 1.6.4 — 2026-12-25
+
+### 修复
+- **Parity、SLO 拐点搜索与引擎契约对齐（#148）**：
+  - Parity top-5 KL 改用共享 token 并集与相对缺失下界，输出 overlap/coverage/step-gap 诊断，无有效可比请求对时返回 `None` 而非伪造零漂移。
+  - SLO 拐点搜索区分 `bracketed`、`lower_bound_failed`、`upper_bound_saturated` 与 `budget_exhausted`，仅在容差范围内收敛时置 `converged=true`，汇总全部探测轨迹统计并取自同一最佳通过档位。
+  - 引擎能力解析成为显式外部引擎前置条件与固定引擎原子的唯一门禁：`env_probe_and_liveness` 仅接受 `auto`/`httpx`，全局及单原子覆盖均拒绝显式外部引擎。
+  - 原子元数据直接从声明推导评测归档 Profile，移除未注册的 `intel` 响应校验器，并以测试锁定 5 个预设阶段形态、校验器/洞察注册表及主 Profile 一致性。
+- **K8s 模拟 LLM 契约对齐（#149）**：使本地 Kubernetes `mock_llm_server` 对齐 `v1.6.3` 模型契约。
+
+## 1.6.3 — 2026-12-25
+
+### 新增
+- **控制面原地升级与批量 Agent OTA（#90、#106、#127）**：支持静态备份与 60s 看门狗自动回滚的零摩擦平台升级、金丝雀与受控并发 Agent OTA、代理绕过、异步上传及 Web UI 一体化升级。
+- **MECE 原子目录与可配置编排（#117、#118、#119、#120、#133、#137–#139、#147）**：将 `httpx` 发压拆分为单一真源模块，扩展可配置编排与原子实验最佳实践，实现 100% MECE 目录映射。
+- **每会话长前缀与 Web UI 渐进披露（#89、#91、#92、#99）**：暴露每会话前缀池与调优参数，完善跨视图渐进披露、语义分组、验收标准与 sparkline 体验，以及执行蓝图中文案例名/档位（#97）。
+- **Agent-First 对齐与宣传套件（#107、#115）**：补齐 Agent-First 能力缺口，交付独立运行时指南与宣传视频套件。
+- **文档（#126）**：新增 GLM-5.3 BW100 调优方案。
+
+### 修复
+- **发压、评测与策略保真度（#93、#94、#95、#101、#102、#104、#108–#113、#134、#136、#140–#143、#145、#146）**：修复空遥测处理、失败阶段卡元数据、静态预留之上的显存压力归因、诚实预热窗口与缓存命中证据、`intel_5d_eval` 评分对齐、SGLang/本地 tokenizer 前置条件、实时门禁告警行为、阶段停止归因、K8s mock SMI/模型证据及原子评测引擎契约。
+- **服务发现、遥测与 SSE 刷新范围（#98、#103、#105、#114）**：识别 `sgl-router` 容器并拆分同 Pod 混布路由进程，HTTP 400 时强制刷新过期拓扑缓存并回退自动发现，收敛 SSE 刷新范围以保留实验抽屉状态，并修复 loadgen 运行时指南审计问题。
+
+## 1.6.2 — 2026-12-24
+
+### 新增
+- **自定义验收标准（#86、#88）**：支持可配置验收标准、忽略模式、实验验收标准前置重构及 UI 可读性优化。
+- **文档（#81、#82、#84）**：新增昇腾 2×910B3 W4A8 部署基线与 A/B 调优方案、辅助小模型选型方案（120 条评测集）及 v1.6.0+ 原地升级/OTA 设计。
+
+### 修复
+- **可达目标 URL 与端到端韧性（#83、#87）**：允许独立于节点 `host_ip` 的可达 K8s/网关 target URL，放宽过严校验提升端到端流程韧性。
+- **Web UI 打磨（#85）**：卡片防溢出、拓扑/观测体验优化、均衡 4×2 网格，修复趋势卡指标名称截断。
+
+## 1.6.1 — 2026-12-24
+
+### 新增
+- **24 小时节点注册码与每节点 Token（#79）**：简化节点纳管流程，无需分发集群管理员 Token。
+- **带版本号发行包与 Tag 精确 Skills 校验（#72、#73）**：发行包文件名携带版本号，并在发布时强制校验 Agent Skills 与 tag 完全一致。
+- **Web UI SVG 背景与有界 SSE 窗口（#74）**：优化 8 视图 SVG 背景并在 VDI 环境保持常驻动效；SSE 活动窗口限制为 100 条并按序列号去重。
+- **文档（#63）**：新增 DeepSeek-V4.1-Flash-1214 海光 8×BW1100 部署方案（v3.2）。
+
+### 修复
+- **OpenAI `/v1/models` 校验与发现过滤（#75、#76、#80）**：加强 `/v1/models` 校验、复用共享 `parse_openai_models_payload`、保留非回环主机地址并过滤空模型服务。
+- **Study 预检竞态与服务卡片（#77、#78）**：在 reconciler 竞态后重试 `preflight_arm` 的 `RUNNING` 状态转换，打磨服务卡片与设计 token，保持 `app-studies.js` 在 800 LOC 预算内。
+- **可选 macOS 发行包**：默认将 `BUILD_MACOS_RELEASE` 设为显式开启，避免托管 macOS runner 容量受限阻塞 Linux 发布。
+
+## 1.6.0 — 2026-12-24
+
+### 新增
+- **多臂 A/B/N 对照实验平台（#54、#71）**：实现 `two_arm_ab` / `multi_arm_matrix` / `ofat_orthogonal` / `multi_track_tournament` Study，复用真实 Experiment/Run 执行，支持配对 Bootstrap 置信区间、崩溃可恢复回滚日志、异步 Study 任务、门禁监听、封板修订、带回退晋升的 S4 验证、工作台体验闭环及 `inferbench-study` Skill。
+
+### 修复
+- **失败关闭安全与打包（#54、#61、#62）**：加固 Study 预检与不可达 Agent 租约检查为失败关闭，将 Study adapter 包纳入 wheel，使 Study 契约夹具与工作目录无关，补充解压产物嵌套诊断并在本地 Kubernetes 中验证 canonical 安装器。
+
+## 1.5.0 — 2026-12-23
+
+### 修复
+- **发布流水线**：对齐 canonical 发行资产名称并恢复 ZIP 解压逻辑。
+
+### 变更
+- **CI/发布**：移除慢速 QEMU 跨架构 CI 任务，将 macOS ARM64 发行包改为可选构建。
 
 ## 1.4.1 — 2026-12-23
 
-- Release publishing fix: download release artifacts as raw ZIPs and extract them with Python's `zipfile` instead of unzip-stream, whose false data-descriptor match could drop large stored installer archives before publication verification.
+- **发布修复**：改用原始 ZIP 下载并用 Python `zipfile` 解压，避免流式 unzip 误判数据描述符导致大体积安装器在发布校验前丢失。
 
 ## 1.4.0 — 2026-12-23
 
-- MECE release artifacts: publish exactly two unified installers, two full standalone Linux agents, the macOS ARM64 analysis bundle, wheel, sdist and `SHA256SUMS`; each installer embeds the opposite-architecture complete Agent archive byte-for-byte with an embedded manifest and checksums.
-- Full-platform Control seeding: every canonical installer validates its embedded agent bank and automatically seeds x86_64 and aarch64 complete Agents, so heterogeneous nodes deploy without manual upload; legacy `.run` and role/offline-kit profiles remain local-development only.
-- Packaging and verification: adopt shared payload pruning and explicit `agent`/`installer` profiles, add archive integrity/SHA-256 validators plus native x86_64/ARM64 Docker and mixed-architecture delivery gates, and synchronize release notes, deployment docs and all Agent Skills with the eight-asset contract.
-- Operator experience: add Web UI login/topology polish and publish the DeepSeek-V4-Flash router/Kubernetes validation plan; keep current release/version documentation aligned with the new artifact contract.
+- **MECE 发行制品矩阵**：仅发布 2 个统一安装器、2 个完整独立 Linux Agent、macOS ARM64 分析包、wheel、sdist 与 `SHA256SUMS`；每个安装器逐字节内嵌另一架构完整 Agent 及 manifest/校验和。
+- **控制面双架构预置**：所有 canonical 安装器均校验内嵌 Agent 仓库并自动预置 x86_64 与 aarch64 完整 Agent，异构节点免手工上传；legacy `.run` 与 role/offline-kit 仅保留本地开发用途。
+- **打包与验证**：采用共享载荷裁剪与显式 `agent`/`installer` profile，增加归档完整性/SHA-256 校验器、原生 x86_64/ARM64 Docker 与跨架构交付门禁，同步更新发行说明、部署文档与全部 Agent Skills。
+- **使用体验**：打磨 Web UI 登录/拓扑界面，发布 DeepSeek-V4-Flash 路由/Kubernetes 验证方案。
 
 ## 1.3.0 — 2026-12-23
 
-- Topology-aware atomic routing: add routing policy, classification and metrics models, server-routing metadata with SQLite migration 005, routing-aware discovery and planning, engine capability checks, a shared DP-rank/session/shard executor, a rediscovery API/CLI, and routing summaries with skew warnings in analysis reports.
-- Inference service and topology hardening: stitch service endpoint and host-port mappings into topology graphs, make device-scoped lease conflict checks exact, persist service update validation and topology fingerprints, reserve all multi-node plan targets, and support restore/refresh for discovered services.
-- Onboarding, Web UI and Skills: switch user and admin onboarding to pure remote-API with offline Skills distribution, make experiment controls owner-aware, and polish the sidebar/topbar, icons, anti-flash boot restore, run-drawer metrics and collector alerts.
-- Distribution and installer hardening: emit self-describing per-role `.tar.gz` archives alongside unified offline kits, enforce control-plane completeness in CI and release, ship `web_ui` SVG assets in package data, append personal admin tokens on upgrade, add `/v1/agent/agents-md` discovery and safe `setup` bundle sync, and harden SSH temporary-token filenames.
-- Documentation: publish the v2.0 DeepSeek-V4-Flash two-track A/B plan with TP-only and DP4+EP4 runbooks and SGLang prefix-match / sgl-router affinity specs.
+- **拓扑感知原子路由**：新增路由策略/分类/指标模型、migration 005 路由元数据、感知路由的发现与规划、引擎能力校验、共享 DP-rank/session/shard 执行器、重发现 API/CLI 以及报告中的路由偏斜告警。
+- **推理服务与拓扑加固**：将服务端点与宿主机端口映射缝合进拓扑图，精确化设备级租约冲突检查，持久化服务更新校验与拓扑指纹，预留全部多节点计划目标，并支持已发现服务的恢复与刷新。
+- **接入、Web UI 与 Skills**：用户与管理员接入切换为纯远程 API + 离线 Skills 分发，实验操作按归属鉴权，优化侧边栏/顶栏、图标、防闪屏启动恢复、执行抽屉指标与采集器告警。
+- **分发与安装器加固**：输出自描述分角色 `.tar.gz` 与统一离线包，强制控制面完整性门禁，将 `web_ui` SVG 资源纳入 package data，升级时追加个人管理员 Token，新增 `/v1/agent/agents-md` 发现与安全 `setup` 同步，加固 SSH 临时 Token 文件名。
+- **文档**：发布 v2.0 DeepSeek-V4-Flash 双轨 A/B 方案（含 TP-only 与 DP4+EP4 手册及 SGLang prefix-match / sgl-router 亲和规范）。
 
 ## 1.2.0 — 2026-12-23
 
-- Multi-vendor telemetry and topology: add full Hygon, Ascend 910B3 and NVIDIA GPU telemetry, health and topology collection; harden NUMA, PID, port and Prometheus parsing; add logical InferenceService models, REST API and a Services Web UI, with multi-node atomic leases and device-scoped isolation.
-- Installation, onboarding and RBAC: close the end-to-end install, upgrade, user lifecycle and Skills journeys; add persistent personal admin tokens, `inferbench setup`, user management CLI/Web UI, top-level `AGENTS.md`, and ship all 10 Agent Skills (51 tools) in every offline kit.
-- Evidence and load generation: add per-request external-engine evidence lineage with explicit aggregate downgrades, resumable soak acceptance and resource audits, vLLM native-addon preflight, and an httpx2 client throughput ceiling and worker-process scaling benchmark.
-- Installer and release hardening: report installer progress throughout offline installs, seed both-architecture agent packages from a unified `.run`, avoid admin-token prompts without a controlling terminal, authenticate bootstrap agent health probes, and align release verification with the expanded distribution set.
+- **多厂商遥测与拓扑**：完整支持 Hygon、Ascend 910B3 与 NVIDIA GPU 遥测、健康检查与拓扑采集；加固 NUMA、PID、端口与 Prometheus 解析；新增逻辑 `InferenceService` 模型、REST API 与服务视图，支持多节点原子租约与设备级隔离。
+- **安装、接入与 RBAC**：打通安装、升级、用户生命周期与 Skills 全流程；新增持久化个人管理员 Token、`inferbench setup`、用户管理 CLI/Web UI、顶层 `AGENTS.md`，并在所有离线包内随附 10 个 Agent Skills（51 个工具）。
+- **证据与发压**：新增逐请求外部引擎证据血缘与显式聚合降级、可断点续跑的浸泡验收与资源审计、vLLM 原生扩展预检，以及 `httpx2` 客户端吞吐上限与多进程扩缩容基准。
+- **安装器与发布加固**：离线安装全程输出进度，统一 `.run` 预置双架构 Agent 包，无控制终端时跳过交互式管理员 Token 提示，为自举 Agent 健康探测鉴权，并对齐发行校验逻辑。
 
 ## 1.1.0 — 2026-12-22
 
-- Release and CI hardening: split Python builds from isolated-extra tests, pin all Actions by commit SHA, apply least-privilege workflow permissions and reproducible build timestamps, add native ARM64 offline-kit E2E gates, and generate per-asset platform/purpose release notes from the actual published files.
-- HTTP and offline packaging: migrate control, agent, and dev extras to `httpx2` while preserving the public `httpx` engine ID; add a pinned-version air-gapped ARM64 acceptance harness covering success, faults, timeout, cancellation, and zero-orphan cleanup.
-- Multi-user control plane and benchmark coverage: add per-user tokens, shared experiment planning, owner-aware exclusive leases and lock-safe agent calls; expand the built-in intelligence suite to 500 cases while tightening atomic experiment profiles, warmups, structured-output gates, and the 19×4 engine semantic capability matrix with generic-verdict guards.
-- Load generation fidelity and routing: prefer server SSE usage over chunk counts, fall back when `stream_options.include_usage` is rejected, separate reasoning content from scored output, and add gateway-aware automatic DP-rank routing with deterministic fallback and `ignore_eos` passthrough.
-- Web UI, Skills, and documentation: compact node cards and telemetry, refine the observability drawer, eliminate card-switch jitter with diff-based rendering, close the all-environment Agent Skills installation loop, decouple remote agents from a local CLI, and streamline README/deployment guidance including the PR-merge cleanup rule.
+- **发布与 CI 加固**：拆分 Python 构建与隔离 extra 测试，所有 Actions 锁定 commit SHA，采用最小权限与可复现构建时间戳，新增原生 ARM64 离线包 E2E 门禁，并基于实际发布资产自动生成平台与用途表。
+- **HTTP 与离线打包**：将 `control`/`agent`/`dev` extra 迁移至 `httpx2`（保留公开引擎 ID `httpx`）；新增固定版本的断网 ARM64 验收套件，覆盖成功、故障、超时、取消与零残留清理。
+- **多用户控制面与评测覆盖**：新增个人 Token、共享实验规划、按归属独占租约与锁安全 Agent 调用；内置智能评测集扩展至 500 题，收紧原子实验 Profile、预热、结构化输出门禁与 19×4 引擎语义能力矩阵。
+- **发压保真度与路由**：优先采用服务端 SSE usage 并兼容不支持 `stream_options.include_usage` 的后端，拆分 reasoning content 与计分输出，新增网关感知自动 DP-rank 路由与 `ignore_eos` 透传。
+- **Web UI、Skills 与文档**：紧凑化节点卡片与遥测，优化观测抽屉，以 diff 渲染消除切卡抖动，打通全环境 Agent Skills 安装闭环，解耦远程 Agent 与本地 CLI，并精简 README/部署指引。
 
 ## 1.0.1 — 2026-12-22
 
-- Release distributions: add a `release.published` GitHub Actions workflow that validates the release tag against `inferbench.__version__`, builds the sdist/wheel, both self-contained offline kits with their `.run` installers, and the macOS ARM64 analysis bundle, attaches checksums and provenance attestations from a least-privilege publish job, and never overwrites existing release assets.
-- macOS ARM64 offline-analysis bundle: add `inferbench build-analysis-bundle` and `MacOSAnalysisBundleBuilder`, producing a self-contained `inferbench-analysis-macos-arm64-<date>.tar.gz` with a pinned macOS ARM64 Python 3.14 runtime, analysis dependencies, a relocatable `bin/inferbench` launcher, `deploy/k8s/` simulation assets and the `inferbench-analysis` / `inferbench-qa` skills. macOS remains an offline-analysis and local K8s simulation host only — no native macOS control plane, launchd/systemd units, or `.run` installer.
-- Web UI polish: move the control-plane version badge from the sidebar footer into the topbar brand, turn the sidebar footer into a status card with protocol and last-sync metadata, restyle the node real-time observability dialog with an icon close button and an independently scrolling body, and refresh cache-busting asset versions.
-- Kubernetes simulation: derive catalog assertions in `deploy/k8s/verify-k8s.sh` from `ATOM_CATALOG` / `SCENARIO_RECIPES` instead of stale hard-coded counts.
+- **发行流水线**：新增 `release.published` GitHub Actions workflow，校验 release tag 与 `inferbench.__version__`，构建 sdist/wheel、双架构离线包与 `.run` 安装器及 macOS ARM64 分析包，在最小权限 publish job 中附带校验和与构建溯源，且绝不覆盖已有资产。
+- **macOS ARM64 离线分析包**：新增 `inferbench build-analysis-bundle` 与 `MacOSAnalysisBundleBuilder`，产出自带 Python 3.14 运行时、分析依赖、可重定位 `bin/inferbench`、`deploy/k8s/` 仿真资产及分析/QA Skills 的分析包（仅作离线分析与本地 K8s 仿真，不提供原生 macOS 控制面）。
+- **Web UI 打磨**：将控制面版本徽章移至顶栏品牌区，侧边栏页脚改为含协议与最后同步时间的状态卡，重绘节点实时观测弹窗，并刷新资源 cache-busting 版本号。
+- **Kubernetes 仿真**：`deploy/k8s/verify-k8s.sh` 改由 `ATOM_CATALOG` / `SCENARIO_RECIPES` 动态推导目录断言，消除硬编码计数。
 
 ## 1.0.0 — 2026-12-22
 
-- Version SSOT: package metadata derives from `inferbench.__version__`; CLI, Control API/OpenAPI, node defaults and the Web UI health version now expose `1.0.0` from that single source.
-- Packaging: move `pyproject.toml` to the repository root while keeping the standard `inferbench/` package layout; CI, offline-kit builder, deploy scripts, docs and skills now use root-level install/build paths.
-- Telemetry P0/P1/P2: add hardware sensors, NIC error/drop counters, engine KV/token metrics, redacted process fingerprints, bounded telemetry ring buffer with periodic sampler and history/status control APIs, and the deterministic `conversation_replay` profile.
-- Transport and agent hardening: `HttpNodeClient` preserves all telemetry fields and exposes the P0/P2 routes; sync one-click bootstrap hardening, watchdog/registrar/subprocess reliability, and their regression tests.
-- Public compatibility: make `BackgroundTelemetrySampler.stop()` idempotent before start and keep FastAPI local body models resolvable on Python 3.12 without postponed annotations.
-- P1 domain hydration: add shared `from_dict()` contracts for `TelemetrySample`, `NodeCapabilities`, and `Lease`, replacing three hand-written field mappings; split the wave10 closed-loop tests into focused modules with shared fakes.
-- Agent Skills sync: align the five SKILL.md files and the skills overview with the current surface — SSH one-click node deployment/package upload and node deletion (fleet), 18 profiles including `conversation_replay` (loadgen), v2.1–v2.3 evidence metadata, `warehouse inspect`/`backup` and `evidence verify` (analysis), strict `doctor` checks and 1221 K8s regression gates (operator/qa); `tool_contract.json` gains `node_deploy_tools` and the full 19-entry plan profile enum.
+- **版本单一真源**：包元数据统一派生自 `inferbench.__version__`，CLI、Control API/OpenAPI、节点默认值与 Web UI 健康状态均从此读取 `1.0.0`。
+- **打包结构**：将 `pyproject.toml` 移至仓库根目录并保持标准 `inferbench/` 包布局，同步更新 CI、离线包构建器、部署脚本、文档与 Skills。
+- **遥测 P0/P1/P2**：新增硬件传感器、网卡错误/丢包计数、引擎 KV/token 指标、脱敏进程指纹、有界环形缓冲与周期采样器、历史/状态控制面 API 及确定性 `conversation_replay` Profile。
+- **传输与 Agent 加固**：`HttpNodeClient` 保留全部遥测字段并暴露 P0/P2 路由；同步一键自举加固、看门狗/注册器/子进程可靠性及回归测试。
+- **公共兼容性**：使 `BackgroundTelemetrySampler.stop()` 在启动前可幂等调用，并确保 FastAPI 局部 body 模型在 Python 3.12 下无需延迟注解即可解析。
+- **P1 领域反序列化**：为 `TelemetrySample`、`NodeCapabilities` 与 `Lease` 增加共享 `from_dict()` 契约，替代三处手工字段映射，并将 wave10 闭环测试拆分为职责清晰的模块。
+- **Agent Skills 同步**：对齐 5 个 SKILL.md 与总览文档（SSH 一键部署与节点删除、含 `conversation_replay` 的 18 个 Profile、v2.1–v2.3 证据元数据、严格 `doctor` 与 1221 K8s 回归门禁）；`tool_contract.json` 新增 `node_deploy_tools` 与完整 19 项 Profile 枚举。
 
 ## 0.1.0 — 2026-12-21
 
-Initial standalone public release.
+首个独立公开发布版本。
 
-- Control Plane (HTTP + SSE + static Web UI) and Node Agent with node registry, heartbeats, protocol negotiation, and exclusive leases.
-- Two load modes (`remote`, `local_agent`) and four engines (`httpx`, `evalscope`, `sglang_bench`, `vllm_bench`).
-- 17 built-in profiles, 13 atomic experiments, 5 scenario recipes, 5 `init-spec` presets.
-- Fail-closed safety gates, a six-gate S1 A/B comparator, the 5-dimensional intel scorer, and the TP4 triage engine.
-- `handback_v2` scoped exports with manifest checksums and secret scanning; offline analysis and `tuning-run-ingest/v1` contract export.
-- Offline kit builder for `x86_64` and `aarch64`, systemd installers with health-check rollback, and a local Kubernetes simulation.
-- 5 Agent Skills (operator, fleet, loadgen, analysis, qa).
+- Control Plane（HTTP + SSE + 静态 Web UI）与 Node Agent，支持节点注册、心跳、协议协商与独占租约。
+- 双发压模式（`remote`、`local_agent`）与四引擎（`httpx`、`evalscope`、`sglang_bench`、`vllm_bench`）。
+- 内置 17 个 Profile、13 个原子实验、5 套场景配方与 5 个 `init-spec` 预设。
+- 失败关闭安全门禁、S1 六门禁 A/B 对比器、5 维智能评测评分器与 TP4 分诊引擎。
+- 支持带 manifest 校验和与敏感信息扫描的 `handback_v2` 导出、离线分析及 `tuning-run-ingest/v1` 契约导出。
+- `x86_64` / `aarch64` 离线包构建器、带健康检查回滚的 systemd 安装器与本地 Kubernetes 仿真。
+- 5 个 Agent Skills（operator、fleet、loadgen、analysis、qa）。

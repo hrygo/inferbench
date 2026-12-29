@@ -476,6 +476,12 @@ class SqliteOfflineSnapshotStore:
         to_ns: int | None = None,
         max_points: int = 300,
     ) -> dict[str, Any]:
+        clean_inst = str(instance_id or "").strip()
+        if not clean_inst:
+            raise ValueError("instance_id must not be blank")
+        if from_ns is not None and to_ns is not None and int(from_ns) > int(to_ns):
+            raise ValueError("from_ns must be <= to_ns")
+        instance_id = clean_inst
         from inferbench.adapters.export.cluster_metrics_io import (
             _project_series_point,
             downsample_instance_series_stream,
@@ -636,15 +642,19 @@ class SqliteOfflineSnapshotStore:
         meta = self.get_snapshot(snapshot_id)
         target_dir = (self._mirrors_root / snapshot_id).resolve()
         promoted_id: str | None = None
+        current_active_id: str | None = None
         with self._lock, self._catalog_conn(write=True) as conn:
             conn.execute("DELETE FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,))
             active_left = conn.execute("SELECT snapshot_id FROM offline_snapshots WHERE is_active = 1 LIMIT 1").fetchone()
-            if active_left is None:
+            if active_left is not None:
+                current_active_id = str(active_left["snapshot_id"])
+            else:
                 nxt = conn.execute(
                     "SELECT snapshot_id FROM offline_snapshots ORDER BY imported_at DESC, snapshot_id DESC LIMIT 1"
                 ).fetchone()
                 if nxt is not None:
                     promoted_id = str(nxt["snapshot_id"])
+                    current_active_id = promoted_id
                     conn.execute("UPDATE offline_snapshots SET is_active = 1 WHERE snapshot_id = ?", (promoted_id,))
             self._meta_cache.pop(snapshot_id, None)
             if promoted_id is not None:
@@ -656,7 +666,8 @@ class SqliteOfflineSnapshotStore:
             "deleted": True,
             "snapshot_id": snapshot_id,
             "display_name": meta["display_name"],
-            "active_snapshot_id": promoted_id,
+            "active_snapshot_id": current_active_id,
+            "promoted_snapshot_id": promoted_id,
         }
 
     # --- Atomic Mirror Creation ---

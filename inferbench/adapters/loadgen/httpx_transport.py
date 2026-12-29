@@ -43,6 +43,7 @@ from inferbench.adapters.loadgen.transport_common import (
     prompt_sha256,
     request_body_with_flags,
     resolve_endpoint_url,
+    should_measure_event_loop_lag,
     split_dual_streams,
     split_root_barrier_requests,
 )
@@ -62,6 +63,7 @@ async def send_one_httpx(
     stream_options_state: dict[str, Any] | None = None,
     executor: RoutingExecutor | None = None,
     record_routing: bool = True,
+    probe_seq: int | None = None,
     retry_backoff_fn: Any = None,
 ) -> tuple[RequestTraceRecord, int]:
     """Send a single streaming chat/completions request over an httpx2 AsyncClient."""
@@ -84,7 +86,7 @@ async def send_one_httpx(
         )
         executor = prepare_runtime_executor(single_spec, [req]).executor
     base_headers = dict(headers)
-    logical_seq = executor.allocate_seq()
+    logical_seq = executor.allocate_seq() if record_routing else (int(probe_seq) if probe_seq is not None else 0)
     last_res: tuple[RequestTraceRecord, int] | None = None
     for attempt in range(max_retry + 1):
         routed = executor.prepare(req, seq=logical_seq, headers=base_headers)
@@ -284,8 +286,9 @@ async def execute_httpx(
         spec=spec,
         checkpoint_store=checkpoint_store,
         default_timeout_sec=300.0,
+        routing_policy=prepared.policy,
     )
-    measure_lag = bool(extra.get("measure_event_loop_lag", False))
+    measure_lag = should_measure_event_loop_lag(spec)
     timeout = httpx2_mod.Timeout(connect=15.0, read=ctx.read_timeout, write=30.0, pool=30.0)
     limits = httpx2_mod.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
     acc = LiveAccumulator(
@@ -313,6 +316,8 @@ async def execute_httpx(
                 await asyncio.to_thread(checkpoint_store.save, payload)
 
     warmup_sec = 0.0
+    prefix_prime_sec = 0.0
+    prefix_prime_ok = 0
     measurement_wall_sec: float | None = None
     if not ctx.soak_state.already_completed:
         async with httpx2_mod.AsyncClient(timeout=timeout, limits=limits) as client:
@@ -320,7 +325,7 @@ async def execute_httpx(
                 warmup_started = time.monotonic()
                 warmup_sem = asyncio.Semaphore(conc)
 
-                async def _warmup_one(w: PlannedRequest) -> None:
+                async def _warmup_one(w_idx: int, w: PlannedRequest) -> None:
                     async with warmup_sem:
                         await send_one_httpx(
                             client,
@@ -333,11 +338,35 @@ async def execute_httpx(
                             stream_options_state=stream_options_state,
                             executor=executor,
                             record_routing=False,
+                            probe_seq=w_idx,
                             retry_backoff_fn=retry_backoff_fn,
                         )
 
-                await asyncio.gather(*(_warmup_one(w) for w in ctx.warmup_reqs))
+                await asyncio.gather(*(_warmup_one(i, w) for i, w in enumerate(ctx.warmup_reqs)))
                 warmup_sec = max(0.0, time.monotonic() - warmup_started)
+            if ctx.prefix_prime_reqs and not stop_ev.is_set():
+                prime_started = time.monotonic()
+                for p_idx, p_req in enumerate(ctx.prefix_prime_reqs):
+                    if stop_ev.is_set():
+                        break
+                    p_seq = int(p_req.extra.get("probe_seq", p_idx)) if isinstance(p_req.extra, dict) else p_idx
+                    p_tr, _ = await send_one_httpx(
+                        client,
+                        p_req,
+                        ctx.headers,
+                        stop_ev=stop_ev,
+                        captured_responses=None,
+                        max_retry=0,
+                        extra_params=extra,
+                        stream_options_state=stream_options_state,
+                        executor=executor,
+                        record_routing=False,
+                        probe_seq=p_seq,
+                        retry_backoff_fn=retry_backoff_fn,
+                    )
+                    if not p_tr.error_code and 200 <= p_tr.http_status < 300:
+                        prefix_prime_ok += 1
+                prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
             measurement_started = time.monotonic()
             if ctx.duration_sec > 0:
                 deadline = measurement_started + ctx.soak_state.remaining_duration_sec
@@ -520,6 +549,9 @@ async def execute_httpx(
         acc=acc,
         include_zero_warmup=True,
         lag_summary=lag_summary,
+        prefix_prime_sec=prefix_prime_sec,
+        prefix_prime_ok_count=prefix_prime_ok if ctx.prefix_prime_reqs else None,
+        aborted=stop_ev.is_set(),
     )
     if stop_ev.is_set() and not (ctx.cb and ctx.cb.tripped) and ctx.duration_sec <= 0:
         seen_ids = {t.req_id for t in collected}

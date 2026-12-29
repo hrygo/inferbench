@@ -60,6 +60,8 @@ function resolveBlueprintStageDisplay(stage, atomMap) {
     numRequests: st.num_requests !== undefined ? st.num_requests : (st.n !== undefined ? st.n : "—"),
     promptTokens: st.prompt_tokens,
     maxTokens: st.max_tokens,
+    extra,
+    estimatedDurationSec: st.estimated_duration_sec !== undefined ? st.estimated_duration_sec : st.dur,
     nodeId: String(st.node_id || ""),
     urls: Array.isArray(st.target_urls) ? st.target_urls.map((u) => String(u)).filter(Boolean) : [],
     hasAtomTitle: Boolean(atomTitle),
@@ -120,7 +122,7 @@ function blueprintStageTooltip(view, seq) {
   if (view.rawName) bits.push("标识 " + view.rawName);
   if (view.profile) bits.push("profile " + view.profile);
   if (view.engine) bits.push("引擎 " + view.engine);
-  bits.push("c=" + view.concurrency + " n=" + view.numRequests);
+  bits.push(blueprintParamText(view));
   if (view.promptTokens !== undefined && view.promptTokens !== null) {
     bits.push("prompt " + view.promptTokens + " / max " + (view.maxTokens !== undefined && view.maxTokens !== null ? view.maxTokens : "—"));
   }
@@ -162,8 +164,52 @@ function blueprintFormatUrlList(urls) {
   return { text: list.join(", "), fullText: list.join(", ") };
 }
 
+function blueprintEffectiveConcurrencyCap(view) {
+  const extra = view && view.extra && typeof view.extra === "object" ? view.extra : {};
+  const profile = String((view && view.profile) || "");
+  const numReq = Math.max(1, Number(view && view.numRequests) || 1);
+  if (profile === "coding_branching_tree") {
+    const bf = Math.max(1, Number(extra.branch_factor) || 4);
+    return Math.min(numReq, bf);
+  }
+  if (profile === "coding_long_horizon") {
+    const sessions = Number(extra.sessions);
+    if (Number.isFinite(sessions) && sessions > 0) return Math.min(numReq, Math.floor(sessions));
+    const turns = Math.max(1, Number(extra.turns_per_user || extra.turns) || 4);
+    return Math.min(numReq, Math.ceil(numReq / turns));
+  }
+  if (profile === "conversation_replay") {
+    if (extra.trace_records || String(extra.trace_path || "").trim()) return null;
+    const sessions = Math.max(1, Number(extra.sessions) || 8);
+    return Math.min(numReq, sessions);
+  }
+  return null;
+}
+
 function blueprintParamText(view) {
-  return "c=" + view.concurrency + " n=" + view.numRequests;
+  const profile = String((view && view.profile) || "");
+  const extra = view && view.extra && typeof view.extra === "object" ? view.extra : {};
+  const c = view && view.concurrency !== undefined ? view.concurrency : "—";
+  const n = view && view.numRequests !== undefined ? view.numRequests : "—";
+  if (profile === "soak_endurance") {
+    const dur = Number(extra.duration_sec || (view && view.estimatedDurationSec) || 0);
+    const pool = Math.max(8, Math.min(64, Number(n) || 8));
+    if (dur > 0) return "c=" + c + " · 时长=" + formatDuration(dur) + " (种子池=" + pool + ")";
+  }
+  if (profile === "slo_knee_point_finder") {
+    const iters = Math.max(1, Math.min(10, Number(extra.max_iterations) || 5));
+    const rawProbe = Number(extra.probe_requests_per_step);
+    const nNum = Number(n);
+    const defProbe = Number.isFinite(nNum) && nNum >= 4 ? Math.max(4, Math.floor(nNum / 3)) : Math.max(1, nNum || 6);
+    const probeN = Number.isFinite(rawProbe) && rawProbe > 0 ? Math.floor(rawProbe) : defProbe;
+    return "c=" + c + " · ≤" + iters + "×" + probeN + " req";
+  }
+  const cap = blueprintEffectiveConcurrencyCap(view);
+  const cNum = Number(c);
+  if (cap !== null && Number.isFinite(cNum) && cNum > cap) {
+    return "c=" + c + " (有效≤" + cap + ") n=" + n;
+  }
+  return "c=" + c + " n=" + n;
 }
 
 function blueprintControlsHtml(atomId) {

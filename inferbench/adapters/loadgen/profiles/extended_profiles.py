@@ -16,6 +16,7 @@ from inferbench.adapters.loadgen.profiles.atomic_profiles import (
     _default_urls,
     _pad_prompt_tokens,
 )
+from inferbench.adapters.loadgen.resilience import is_burst_index
 from inferbench.domain.models import StageSpec
 
 
@@ -167,13 +168,14 @@ def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest
     seed = int(spec.extra_params.get("seed", 42))
     rng = random.Random(seed)
     burst_every = max(2, int(spec.extra_params.get("burst_every", 10)))
+    burst_window = max(1, int(spec.extra_params.get("burst_window_requests", 1) or 1))
     burst_multiplier = max(1.0, float(spec.extra_params.get("burst_multiplier", 3.0)))
     length_jitter = max(0.0, min(0.8, float(spec.extra_params.get("length_jitter", 0.0) or 0.0)))
     base_tokens = max(128, int(spec.prompt_tokens))
 
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
-        is_burst = ((i + 1) % burst_every) == 0
+        is_burst = is_burst_index(i, burst_every=burst_every, burst_window=burst_window)
         scale = rng.uniform(1.0 - length_jitter, 1.0 + length_jitter) if length_jitter > 0 else 1.0
         ptok = max(128, int(base_tokens * scale))
         content = _build_repo_context(ptok, seed=seed + i, salt=f"poisson-{'burst' if is_burst else 'steady'}-{i}")
@@ -188,7 +190,12 @@ def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest
                 user_id=f"pois_u{i % max(1, spec.concurrency)}",
                 turn_idx=0,
                 is_cold=True,
-                extra={"is_burst": is_burst, "burst_multiplier": burst_multiplier, "length_jitter": length_jitter},
+                extra={
+                    "is_burst": is_burst,
+                    "burst_multiplier": burst_multiplier,
+                    "burst_window_requests": burst_window,
+                    "length_jitter": length_jitter,
+                },
             )
         )
     return requests

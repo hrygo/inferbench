@@ -3190,6 +3190,134 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_systemic_line_wrapping_and_atomic_token_css_contracts(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        css_no_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+
+        def _last_decl(selector: str, prop: str) -> str | None:
+            target = " ".join(selector.split())
+            value: str | None = None
+            for m in re.finditer(r"([^{}]+)\{([^{}]+)\}", css_no_comments):
+                sel_group = m.group(1).strip()
+                if sel_group.startswith("@"):
+                    continue
+                if any(" ".join(part.split()) == target for part in sel_group.split(",")):
+                    for dm in re.finditer(rf"(?<![\w-]){re.escape(prop)}\s*:\s*([^;}}]+)", m.group(2)):
+                        value = dm.group(1).strip()
+            return value
+
+        # 1. Section 16 container group must not inherit overflow-wrap: anywhere.
+        sec16_marker = "/* 16. Platform-Wide Card Content Anti-Overflow System */"
+        sec16b_marker = "/* 16b. System-Wide Atomic Token & Typography Line-Break Guards */"
+        sec16_idx = css.index(sec16_marker)
+        sec16b_idx = css.index(sec16b_marker)
+        sec16_head = css[sec16_idx:css.index(".node-head,", sec16_idx)]
+        self.assertIn("overflow-wrap: break-word;", sec16_head)
+        self.assertNotIn("overflow-wrap: anywhere;", sec16_head)
+
+        # 2. Text / command rules must not misuse word-break: break-all.
+        for sel in (
+            ".deploy-cmd-box code",
+            ".token-secret-value",
+            ".users-terminal-card pre",
+            ".study-trace-grid dd",
+            ".pu-pkg-name",
+        ):
+            self.assertNotEqual(_last_decl(sel, "word-break"), "break-all", sel)
+
+        # 3. Core atomic tokens & stage disclosure layout contracts (last effective decl).
+        for sel in (".stage-seq", ".badge", ".stage-badges", ".stage-quick-metrics"):
+            if sel == ".stage-badges":
+                self.assertEqual(_last_decl(sel, "flex-wrap"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "0", sel)
+            elif sel == ".stage-quick-metrics":
+                self.assertEqual(_last_decl(sel, "white-space"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "1", sel)
+            else:
+                self.assertEqual(_last_decl(sel, "white-space"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "0", sel)
+
+        self.assertEqual(_last_decl(".stage-disclosure", "grid-template-columns"), "minmax(0, 1fr)")
+        self.assertEqual(_last_decl(".stage-disclosure-main", "flex"), "1 0 auto")
+        self.assertEqual(_last_decl(".stage-disclosure-main", "max-width"), "100%")
+        self.assertEqual(_last_decl(".stage-disclosure-tail", "margin-left"), "auto")
+        self.assertEqual(_last_decl(".stage-disclosure-tail", "min-width"), "0")
+
+        # 3b. Dynamic-content tokens carry max-width / truncation / wrap bounds.
+        for sel in (".svc-tag", ".study-live-chip", ".stage-quick-metrics"):
+            self.assertEqual(_last_decl(sel, "max-width"), "100%", sel)
+            self.assertEqual(_last_decl(sel, "overflow"), "hidden", sel)
+            self.assertEqual(_last_decl(sel, "text-overflow"), "ellipsis", sel)
+
+        self.assertEqual(_last_decl(".detail-copy-id", "max-width"), "100%")
+        self.assertEqual(_last_decl(".detail-copy-id", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "text-overflow"), "ellipsis")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "white-space"), "nowrap")
+
+        self.assertEqual(_last_decl(".study-sel-chip", "max-width"), "100%")
+        self.assertEqual(_last_decl(".study-sel-chip", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".study-sel-chip", "text-overflow"), "ellipsis")
+        self.assertEqual(_last_decl(".study-sel-chip button", "position"), "absolute")
+
+        self.assertEqual(_last_decl(".off-anomaly-chip", "max-width"), "100%")
+        self.assertEqual(_last_decl(".off-anomaly-chip", "white-space"), "normal")
+        self.assertEqual(_last_decl(".off-anomaly-chip", "flex-wrap"), "wrap")
+        self.assertEqual(_last_decl(".off-anomaly-chip b", "white-space"), "nowrap")
+        self.assertEqual(_last_decl(".off-anomaly-chip span", "white-space"), "nowrap")
+
+        # 4. Section 16b atomic guard block and typography balance rules exist.
+        sec16b = css[sec16b_idx:css.index("/* 17. Topology Studio", sec16b_idx)]
+        self.assertIn("white-space: nowrap;", sec16b)
+        self.assertIn("flex-shrink: 0;", sec16b)
+        self.assertIn("text-wrap: balance;", sec16b)
+        self.assertIn("text-wrap: pretty;", sec16b)
+        self.assertNotIn(".service-card-sub-actions", sec16b)
+        self.assertNotIn(".off-anomaly-chip", sec16b)
+
+        # 5. Leaf-node overflow-wrap: anywhere remains present for long unbroken tokens.
+        self.assertIn("overflow-wrap: anywhere;", css)
+
+        # 6. renderStageCard groups quick-metrics + badges inside .stage-disclosure-tail.
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON, RegExp,
+  STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  gateTone: (v) => (v === "PASS" ? "completed" : "failed"),
+  expBadge: (s) => '<span class="badge">' + s + '</span>',
+  formatStageMetric: (_k, v) => String(v ?? "—"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatDuration: (v) => String(v) + "s",
+  parseErrorEnvelope: () => null,
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__runs = { renderStageCard };", context);
+const html = context.__runs.renderStageCard(
+  { seq_no: 3, stage_name: "03_tool_call_gate", status: "COMPLETED", gate_verdict: "PASS",
+    metrics: { ttft_p95_ms: 3, tpot_p95_ms: 13.2, agg_output_tps: 575.4 } },
+  { engine: "httpx", profile: "tool_call_gate" },
+  { ttft: 10, tps: 600 },
+  { collapsible: true },
+);
+const tailIdx = html.indexOf('<div class="stage-disclosure-tail">');
+const qmIdx = html.indexOf('<span class="stage-quick-metrics">');
+const badgesIdx = html.indexOf('<div class="stage-badges">');
+const mainIdx = html.indexOf('<div class="stage-disclosure-main">');
+if (!(mainIdx >= 0 && tailIdx > mainIdx && qmIdx > tailIdx && badgesIdx > qmIdx)) {
+  throw new Error("expected .stage-disclosure-tail wrapping metrics + badges after main: " + html);
+}
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-runs-helpers.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

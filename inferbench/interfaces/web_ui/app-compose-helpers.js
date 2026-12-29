@@ -539,9 +539,10 @@ function resolveClientAtomStages(atom, ov, options) {
       const reqs = Math.max(1, Number(src.num_requests ?? baseTmpl.num_requests ?? 1));
       const ptok = Math.max(0, Number(src.prompt_tokens ?? baseTmpl.prompt_tokens ?? 0));
       const mtok = Math.max(0, Number(src.max_tokens ?? baseTmpl.max_tokens ?? 0));
-      const ovDur = Number(rowExtra.duration_sec || 0);
+      const ovDur = Number((src.extra_params && src.extra_params.duration_sec) || atomExtra.duration_sec || 0);
       const defDur = (baseTmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(src.estimated_duration_sec ?? baseTmpl.estimated_duration_sec ?? 60);
       const dur = (ovDur > 0 ? ovDur : defDur) + (baseTmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+      if (baseTmpl.profile === "soak_endurance") rowExtra.duration_sec = dur;
       const row = { template_suffix: String(baseTmpl.stage_suffix || ""), concurrency: conc, num_requests: reqs, prompt_tokens: ptok, max_tokens: mtok, stage_label: String(src.stage_label || ""), extra_params: rowExtra };
       return {
         template_suffix: row.template_suffix, stage_suffix: deriveClientStageSuffix(atom, baseTmpl, row, total, used),
@@ -594,9 +595,10 @@ function resolveClientAtomStages(atom, ov, options) {
     const rawReqs = isProbe || hasSteps ? tmpl.num_requests : (isSingleStream ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale)) : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
     const n = mergedOv.num_requests ?? rawReqs;
     const mergedExtra = Object.assign({}, tmpl.extra_params || {}, atomExtra, stageOv.extra_params || {});
-    const ovDur = Number(mergedExtra.duration_sec || 0);
+    const ovDur = Number((stageOv.extra_params && stageOv.extra_params.duration_sec) || atomExtra.duration_sec || 0);
     const defDur = (tmpl.profile === "soak_endurance" && recipeId === "soak_24h_unattended") ? 86400 : Number(tmpl.estimated_duration_sec || 0);
     const dur = (ovDur > 0 ? ovDur : defDur) + (tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0);
+    if (tmpl.profile === "soak_endurance") mergedExtra.duration_sec = dur;
     const suffixRaw = String(tmpl.stage_suffix || aid);
     return {
       template_suffix: suffixRaw, stage_suffix: /_c\d+$/.test(suffixRaw) ? (suffixRaw.replace(/_c\d+$/, "") + "_c" + c) : suffixRaw,
@@ -704,7 +706,7 @@ function renderExecutionBlueprint() {
         prompt_tokens: tmpl.prompt_tokens,
         max_tokens: tmpl.max_tokens,
         estimated_duration_sec: dur,
-        extra_params: tmpl.extra_params || {}
+        extra_params: Object.assign({}, tmpl.extra_params || {}, tmpl.profile === "soak_endurance" ? { duration_sec: dur } : {})
       };
       if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
         totalSec += autoCleanCooldown;

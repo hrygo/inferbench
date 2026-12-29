@@ -23,6 +23,7 @@ from inferbench.adapters.loadgen.profiles._common import build_chat_payload as _
 from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
 from inferbench.adapters.loadgen.profiles._common import default_urls as _default_urls
 from inferbench.adapters.loadgen.profiles._common import pad_prompt_tokens as _pad_prompt_tokens
+from inferbench.adapters.loadgen.transport_common import parse_optional_bool
 from inferbench.domain.models import StageSpec
 
 
@@ -33,6 +34,9 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
     phase = str(spec.extra_params.get("phase", "cold")).strip().lower()
     ratio = min(0.95, max(0.0, float(spec.extra_params.get("shared_prefix_ratio", 0.85))))
     seed = int(spec.extra_params.get("seed", 42))
+    prime_enabled = phase == "warm" and parse_optional_bool(
+        spec.extra_params.get("prefix_prime_barrier"), default=True
+    )
     prefix_tokens = max(32, int(spec.prompt_tokens * ratio))
     suffix_tokens = max(16, spec.prompt_tokens - prefix_tokens)
     shared_prefix = _build_repo_context(prefix_tokens, seed=seed, salt="shared-root")
@@ -50,6 +54,10 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
             is_cold = False
         suffix = _build_repo_context(suffix_tokens, seed=seed + i, salt=f"task-{i}")
         content = f"{prefix}\n\n# Task {i}\nReview SchedulerQueue and return a concise patch:\n{suffix}"
+        req_extra: dict[str, Any] = {"phase": phase, "shared_prefix_ratio": ratio}
+        if prime_enabled:
+            req_extra["prefix_prime_barrier"] = True
+            req_extra["prefix_prime_chars"] = len(shared_prefix)
         requests.append(
             PlannedRequest(
                 req_id=f"pcw_{phase}_{i:03d}",
@@ -60,7 +68,7 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
                 user_id=f"pcw_{phase}_{i % max(1, spec.concurrency)}",
                 turn_idx=0 if is_cold else 1,
                 is_cold=is_cold,
-                extra={"phase": phase, "shared_prefix_ratio": ratio},
+                extra=req_extra,
             )
         )
     return requests

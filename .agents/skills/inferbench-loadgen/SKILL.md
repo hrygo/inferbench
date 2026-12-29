@@ -18,10 +18,10 @@ description: InferBench 双模四引擎发压路由与指标口径审计：选�
 
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
-| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、26 原子完整语义、门禁、A/B、长上下文、CoT、P/D 传输、SLO 拐点搜索、多 LoRA、24h 浸泡、臂间缓存清理与真实 `/v1/embeddings` `/v1/rerank`；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
-| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
-| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
-| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、26 原子完整语义、门禁、A/B、长上下文、CoT、P/D 传输、SLO 拐点搜索、多 LoRA、24h 浸泡、臂间缓存清理与真实 `/v1/embeddings` `/v1/rerank`；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`、`prompt_token_source`、`token_length_audit`（偏差 `> ±15%` 告警）与 `timing_basis`；`prefix_warm` 支持共享前缀屏障预热（`prefix_prime_barrier`）；高并发（`c >= 16` 或 `request_rate >= 10`）默认启用 `EventLoopLagMonitor` 并在饱和时输出 `client_saturation_warning`；多进程分片并发按 `divmod` 精确均摊 |
+| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝；`ignore_eos=true` 经 `--extra-args '{"ignore_eos": true}'` 透传 |
+| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝；SGLang 默认忽略 EOS，显式 `ignore_eos=false` 时传 `--disable-ignore-eos`（并在结果 `extra` 标注 `ignore_eos_effective`） |
+| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝；显式 `ignore_eos=true` 时传 `--ignore-eos` |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 

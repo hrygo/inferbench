@@ -740,12 +740,12 @@ def materialize_instance_metrics_stream(
                     st.prev_ttft_buckets is not None
                     and ttft_buckets is not None
                     and ttft_bucket_dt is not None
-                    and 0.0 < ttft_bucket_dt <= max_rate_gap_sec
+                    and ttft_bucket_dt > 0.0
                 ):
                     ttft_step_deltas, ttft_step_status = _compute_bucket_step_deltas(
                         st.prev_ttft_buckets, ttft_buckets
                     )
-                    if ttft_step_status == "ok" and ttft_step_deltas:
+                    if ttft_step_status == "ok" and ttft_step_deltas and ttft_bucket_dt <= max_rate_gap_sec:
                         eng_ttft_p95_ms = _quantile_from_cumulative_deltas_ms(ttft_step_deltas, quantile=0.95)
                 tpot_step_deltas: list[tuple[float | str, float]] | None = None
                 tpot_step_status = "invalid"
@@ -754,12 +754,12 @@ def materialize_instance_metrics_stream(
                     st.prev_tpot_buckets is not None
                     and tpot_buckets is not None
                     and tpot_bucket_dt is not None
-                    and 0.0 < tpot_bucket_dt <= max_rate_gap_sec
+                    and tpot_bucket_dt > 0.0
                 ):
                     tpot_step_deltas, tpot_step_status = _compute_bucket_step_deltas(
                         st.prev_tpot_buckets, tpot_buckets
                     )
-                    if tpot_step_status == "ok" and tpot_step_deltas:
+                    if tpot_step_status == "ok" and tpot_step_deltas and tpot_bucket_dt <= max_rate_gap_sec:
                         eng_tpot_p95_ms = _quantile_from_cumulative_deltas_ms(tpot_step_deltas, quantile=0.95)
                 ret_delta = (
                     max(0, retracted_tot - st.prev_retracted)
