@@ -206,14 +206,6 @@ function renderOfflineExportDone(statusEl, rec, exportId) {
       (eid ? (' <button type="button" class="btn btn--primary btn--small" data-quick-stage-import="' + _offEsc(eid) + '">直接暂存并导入分析</button>') : '') + '</span>';
   }
   if (typeof loadOfflineHistory === "function") void loadOfflineHistory();
-  if (typeof InferBenchStageDisplay !== "undefined") {
-    InferBenchStageDisplay.onCatalogReady(() => {
-      const detailEl = $("offline-study-detail");
-      if (_offStudyLastDetail && detailEl && _offStudyLastDetail.batchId === (state.offline && state.offline.activeSnapshotId)) {
-        _renderOfflineStudyDetailDom(detailEl, _offStudyLastDetail.study, _offStudyLastDetail.card, _offStudyLastDetail.studyId);
-      }
-    });
-  }
   void loadRecentLocalExportsForStage();
 }
 

@@ -92,6 +92,13 @@ const cases = [
   ["02_prefix_cold_c8", "前缀缓存冷热对拍 · 冷缓存阶段 · 并发 8", "prefix_cold_warm_pair", true],
   ["02_prefix_ratio_25", "前缀共享率矩阵 · 25% 前缀复用", "prefix_ratio_matrix", true],
   ["01_baseline_smoke_c1", "基准冒烟测试 · 单路 (c=1)", "baseline_smoke", true],
+  ["02_ctx_64k_2", "上下文长度阶梯 · 64K 上下文 · #2", "context_length_ladder", true],
+  ["02_goodput_c12_2", "Goodput SLO 并发扫描 · 中并发档 · #2", "goodput_concurrency_sweep", true],
+  ["02_goodput_c18_2", "Goodput SLO 并发扫描 · 并发 18 · #2", "goodput_concurrency_sweep", true],
+  ["02_ctx_64k_c4_2", "上下文长度阶梯 · 64K 上下文 · 并发 4 · #2", "context_length_ladder", true],
+  ["02_prefix_r50_2", "前缀共享率矩阵 · 共享 50% · #2", "prefix_ratio_matrix", true],
+  ["02_prefix_r33_2", "前缀共享率矩阵 · 33% 前缀复用 · #2", "prefix_ratio_matrix", true],
+  [{ stage_name: "node-1_s1_c16", atom_id: "goodput_concurrency_sweep" }, "Goodput SLO 并发扫描 · 并发 16", "goodput_concurrency_sweep", true],
   ["node-4_long_ctx_32k", "上下文长度阶梯 · 32K 上下文", "context_length_ladder", true],
   ["context_length_ladder", "上下文长度阶梯", "context_length_ladder", true],
   [{ stage_name: "05_ctx_64k", atom_id: "05_ctx_64k" }, "上下文长度阶梯 · 64K 上下文", "context_length_ladder", true],
@@ -108,6 +115,19 @@ for (const [input, expectedLabel, expectedAtomId, expectedRenamed] of cases) {
   }
   assert(!res.tooltip.includes("c=—"), "lightweight stage ref must not include bogus exec metrics: " + res.tooltip);
 }
+// Ambiguous suffix across multiple atoms must short-circuit and stay raw (no fallthrough to dynamic rules).
+const ambigMap = new Map([
+  ["a1", { atom_id: "a1", title: "原子一", stage_templates: [{ stage_suffix: "ctx_64k", stage_label: "一" }] }],
+  ["a2", { atom_id: "a2", title: "原子二", stage_templates: [{ stage_suffix: "ctx_64k", stage_label: "二" }] }],
+  ["context_length_ladder", { atom_id: "context_length_ladder", title: "上下文长度阶梯", stage_templates: [] }],
+]);
+const ambigRes = SD.resolveStage("02_ctx_64k", { atomMap: ambigMap });
+assert(ambigRes.fullLabel === "02_ctx_64k" && !ambigRes.renamed, "ambiguous suffix must stay raw: " + JSON.stringify(ambigRes));
+const ambigDupRes = SD.resolveStage("02_ctx_64k_2", { atomMap: ambigMap });
+assert(ambigDupRes.fullLabel === "02_ctx_64k_2" && !ambigDupRes.renamed, "ambiguous dup base suffix must stay raw: " + JSON.stringify(ambigDupRes));
+// cleanTitle parity with backend clean_catalog_title edge cases.
+assert(SD.cleanTitle("长上下文调优 (Long-Context & Tuning)") === "长上下文调优", "cleanTitle ASCII suffix");
+assert(SD.cleanTitle("综合智能题库评测（统一 500 题，默认 30 题分层抽样）") === "综合智能题库评测（统一 500 题，默认 30 题分层抽样）", "cleanTitle keeps Chinese parens");
 // Explicit empty Map must be honored (no fallback to global catalog).
 const isolated = SD.resolveStage("05_ctx_64k", { atomMap: new Map() });
 assert(isolated.fullLabel === "05_ctx_64k" && !isolated.renamed, "explicit empty atomMap must stay raw");
@@ -147,6 +167,12 @@ const context = {
   $: (id) => elements[id] || (elements[id] = makeEl(id)),
   isAdmin: () => true,
   canControlExperiment: () => true,
+  fetchJson: async (url) => {
+    if (url === "/v1/studies/STU-ZH-1") return { study };
+    if (url === "/v1/catalog/atoms") return { atoms: catalog, recipes: [] };
+    if (url === "/v1/services") return { services: [] };
+    return {};
+  },
   getLiveExperimentSummary: () => ({ stage_name: "05_ctx_64k", completed: 2, total: 2, ttft_p95_ms: 3.5, tpot_p95_ms: 11.0 }),
   esc: (v) => String(v == null ? "" : v)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -218,7 +244,32 @@ assert(elements["study-stage-filter"].innerHTML.includes("前缀缓存冷热对�
 assert(elements["study-live-banner"].innerHTML.includes("上下文长度阶梯 · 64K 上下文"), "live banner should update on catalog ready: " + elements["study-live-banner"].innerHTML);
 assert(elements["study-tracks-container"].innerHTML.includes("上下文长度阶梯 · 64K 上下文"), "tracks live label should update on catalog ready: " + elements["study-tracks-container"].innerHTML);
 
-process.stdout.write("OK");
+// Regression (P1 #1): repeated loadStudy() polls must not leak extra onCatalogReady listeners.
+(async () => {
+  const origRender = context.renderStudyDetail;
+  let detailCalls = 0;
+  context.renderStudyDetail = () => { detailCalls += 1; return origRender(); };
+  await context.loadStudy("STU-ZH-1");
+  await context.loadStudy("STU-ZH-1");
+  await context.loadStudy("STU-ZH-1");
+  detailCalls = 0;
+  SD.notifyCatalogUpdated({ atoms: catalog, recipes: [] });
+  assert(detailCalls === 1, "loadStudy must not leak duplicate catalog listeners, got detailCalls=" + detailCalls);
+  context.renderStudyDetail = origRender;
+
+  // Regression (P2 #5): openCreateStudyDialog fallback catalog fetch notifies global subscribers.
+  let notified = 0;
+  const unsub = SD.onCatalogReady(() => { notified += 1; });
+  context.__studyTest.studyUi.atomCatalog = null;
+  context.catalogCache = { atoms: [], recipes: [] };
+  const origGetCatalog = SD.getCatalog;
+  SD.getCatalog = () => ({ atoms: [], recipes: [] });
+  await context.openCreateStudyDialog();
+  SD.getCatalog = origGetCatalog;
+  unsub();
+  assert(notified === 1, "openCreateStudyDialog fallback fetch must notify catalog listeners, got " + notified);
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
 """
         res = _run_node(
             harness,
@@ -288,6 +339,174 @@ process.stdout.write("OK");
             _WEB_UI / "app-blueprint.js",
             _WEB_UI / "app-activity.js",
             _WEB_UI / "app-runs-helpers.js",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(res.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_offline_studies_listener_no_leak_and_cold_load_refresh(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const files = process.argv.slice(2, -1);
+const catalog = JSON.parse(fs.readFileSync(process.argv[process.argv.length - 1], "utf8"));
+const elements = {};
+const makeEl = (id) => ({
+  id, innerHTML: "", textContent: "", value: "", hidden: false, open: false, dataset: {},
+  classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+  setAttribute() {}, getAttribute() { return ""; }, addEventListener() {},
+  querySelector() { return null; }, querySelectorAll() { return []; },
+});
+const detailEl = makeEl("offline-study-detail");
+let htmlWrites = 0;
+let currentHtml = "";
+Object.defineProperty(detailEl, "innerHTML", {
+  get() { return currentHtml; },
+  set(v) { htmlWrites += 1; currentHtml = String(v); },
+});
+elements["offline-study-detail"] = detailEl;
+elements["offline-studies-view"] = makeEl("offline-studies-view");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON, RegExp, Error, Promise,
+  Element: class Element {},
+  setTimeout, clearTimeout,
+  catalogCache: { atoms: [], recipes: [] },
+  state: { view: "offline", offline: { activeSnapshotId: "B-1" } },
+  $: (id) => elements[id] || (elements[id] = makeEl(id)),
+  fetchJson: async (url) => {
+    if (url.endsWith("/scorecard")) {
+      return {
+        study_id: "STU-OFF-1", baseline_arm_id: "ARM-A0", final_verdict: "PENDING", ci_status: "not_available",
+        rows: [{ arm_id: "ARM-A0", label: "A0", role: "control", verdict: "PASS_GREEN", metrics: { agg_output_tps: 40 } }],
+        per_atom_breakdown: [
+          { arm_id: "ARM-A0", label: "A0", stage_name: "05_ctx_64k", atom_id: "05_ctx_64k", goodput_tok_s_per_gpu: 40, ttft_p95_ms: 10, tpot_p95_ms: 20, error_rate: 0 },
+        ],
+      };
+    }
+    if (url.includes("/studies/STU-OFF-1")) {
+      return { study_id: "STU-OFF-1", name: "离线对照", status: "COMPLETED", tracks: [], arm_runs: [] };
+    }
+    return { exports: [] };
+  },
+  esc: (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;"),
+  _offEsc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  formatDuration: (s) => String(s || 0) + " 秒",
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  iconSvg: () => "",
+  cleanCatalogTitle: (t) => String(t || "").replace(/\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/, "").trim() || String(t || ""),
+};
+context.window = context;
+vm.createContext(context);
+files.forEach((p) => vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p }));
+
+(async () => {
+  context.wireOfflineStudiesUi();
+  context.renderOfflineExportDone(null, { export_id: "EX-1", filename: "m1.tar.gz" }, "EX-1");
+  context.renderOfflineExportDone(null, { export_id: "EX-2", filename: "m2.tar.gz" }, "EX-2");
+  context.renderOfflineExportDone(null, { export_id: "EX-3", filename: "m3.tar.gz" }, "EX-3");
+  await context.loadOfflineStudyDetail("B-1", "STU-OFF-1");
+  assert(currentHtml.includes(">05_ctx_64k<"), "before catalog load expected raw stage name: " + currentHtml);
+  htmlWrites = 0;
+  context.catalogCache = { atoms: catalog, recipes: [] };
+  context.InferBenchStageDisplay.notifyCatalogUpdated(context.catalogCache);
+  assert(htmlWrites === 1, "renderOfflineExportDone must not leak duplicate listeners, got htmlWrites=" + htmlWrites);
+  assert(currentHtml.includes(">上下文长度阶梯 · 64K 上下文<"), "offline study detail should refresh to Chinese: " + currentHtml);
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        res = _run_node(
+            harness,
+            _WEB_UI / "app-blueprint.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+            _WEB_UI / "app-offline-studies.js",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(res.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_live_cache_clears_atom_id_on_stage_change_and_runs_cold_refresh(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const files = process.argv.slice(2, -1);
+const catalog = JSON.parse(fs.readFileSync(process.argv[process.argv.length - 1], "utf8"));
+const noteEl = { textContent: "", remove() {} };
+const rowEl = {
+  getAttribute: (k) => (k === "data-experiment-id" ? "EXP-1" : "RUNNING"),
+  querySelector: (sel) => (sel === ".exp-live-note" ? noteEl : null),
+};
+const makeEl = () => ({
+  innerHTML: "", textContent: "", value: "", hidden: false, open: false, dataset: {},
+  addEventListener() {}, removeAttribute() {}, setAttribute() {},
+  querySelector: () => null, querySelectorAll: () => [],
+});
+const tbody = makeEl();
+tbody.querySelectorAll = () => [rowEl];
+const detailPanel = makeEl();
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON, RegExp, Error,
+  setTimeout: () => 0, clearTimeout: () => {}, requestAnimationFrame: () => 0,
+  catalogCache: { atoms: [], recipes: [] },
+  state: {
+    view: "runs", activeDetailExpId: "", filter: "all", query: "", originFilter: "all",
+    experiments: [{ experiment_id: "EXP-1", status: "RUNNING", name: "测试" }], nodes: [],
+  },
+  document: { hidden: false, getElementById: () => makeEl(), querySelector: () => null, querySelectorAll: () => [] },
+  $: (id) => (id === "exps-tbody" ? tbody : (id === "exp-detail-panel" ? detailPanel : makeEl())),
+  ui: {
+    expsTbody: tbody, detailPanel, detailObserve: makeEl(), actionDialog: makeEl(),
+    expSearch: makeEl(), expFilters: makeEl(), btnShowMore: makeEl(), btnCloseDetail: makeEl(),
+    detailMeta: makeEl(), detailActions: makeEl(), detailStages: makeEl(),
+    btnActionCancel: makeEl(), btnActionSubmit: makeEl(),
+  },
+  bindDialogLightDismiss: () => {},
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  formatDuration: (s) => String(s || 0) + " 秒",
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  iconSvg: () => "",
+  cleanCatalogTitle: (t) => String(t || "").replace(/\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/, "").trim() || String(t || ""),
+};
+context.window = context;
+vm.createContext(context);
+files.forEach((p) => vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p }));
+
+// Stage transition without atom_id must clear previous atom_id/atom_title/stage_label.
+context.ingestLiveProgressEvent({
+  experiment_id: "EXP-1", run_id: "RUN-1", stage_name: "01_smoke",
+  atom_id: "baseline_smoke", atom_title: "基准冒烟测试", stage_label: "冒烟",
+});
+context.ingestLiveProgressEvent({
+  experiment_id: "EXP-1", run_id: "RUN-1", stage_name: "02_custom_unknown",
+});
+const snap = context.getLiveExperimentSummary("EXP-1");
+assert(snap.atom_id === "", "stage switch must clear stale atom_id, got " + JSON.stringify(snap));
+assert(snap.atom_title === "" && snap.stage_label === "", "stage switch must clear stale display fields: " + JSON.stringify(snap));
+const labelAfter = context.InferBenchStageDisplay.formatStageLabel(snap);
+assert(labelAfter === "02_custom_unknown", "unknown stage after switch must stay raw, got " + labelAfter);
+
+// #runs live note refreshes automatically when catalog arrives.
+context.ingestLiveProgressEvent({ experiment_id: "EXP-1", run_id: "RUN-1", stage_name: "05_ctx_64k" });
+context.wireRunsEvents();
+context.patchLedgerLiveNote("EXP-1");
+assert(noteEl.textContent === "05_ctx_64k", "before catalog load expected raw note, got " + noteEl.textContent);
+context.catalogCache = { atoms: catalog, recipes: [] };
+context.InferBenchStageDisplay.notifyCatalogUpdated(context.catalogCache);
+assert(noteEl.textContent === "上下文长度阶梯 · 64K 上下文", "expected Chinese note after catalog ready, got " + noteEl.textContent);
+
+process.stdout.write("OK");
+"""
+        res = _run_node(
+            harness,
+            _WEB_UI / "app-blueprint.js",
+            _WEB_UI / "app-observe.js",
+            _WEB_UI / "app-runs.js",
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertEqual(res.stdout, "OK")
@@ -388,6 +607,16 @@ class StageDisplayBackendTest(unittest.TestCase):
         assert snap is not None
         self.assertEqual(snap["stages"][0]["atom_id"], "context_length_ladder")
         self.assertNotIn("atom_id", snap["stages"][1])
+
+    def test_orchestrator_emits_explicit_atom_id_field_on_stage_events(self) -> None:
+        src = (_REPO_ROOT / "inferbench" / "application" / "orchestrator.py").read_text(encoding="utf-8")
+        for ev_type in ("stage_running", "stage_progress", "stage_completed", "stage_failed"):
+            needle = f'"type": "{ev_type}"'
+            idx = src.find(needle)
+            self.assertNotEqual(idx, -1, f"missing event emit for {ev_type}")
+            snippet = src[idx : idx + 600]
+            self.assertIn('"atom_id": atom_id', snippet, f"{ev_type} must always emit explicit atom_id")
+            self.assertNotIn('**({"atom_id": atom_id} if atom_id else {})', snippet)
 
 
 if __name__ == "__main__":

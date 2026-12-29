@@ -775,4 +775,14 @@ function wireRunsEvents() {
   ui.btnActionCancel.addEventListener("click", () => { if (!actionBusy) void closeDialogSmooth(ui.actionDialog); });
   ui.btnActionSubmit.addEventListener("click", () => { void submitAction(); });
   ui.actionDialog.addEventListener("close", () => { if (!actionBusy) { actionSeq += 1; actionContext = null; ui.actionError.hidden = true; } });
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    InferBenchStageDisplay.onCatalogReady(() => {
+      if (state.view === "runs" && Array.isArray(state.experiments)) {
+        state.experiments.forEach((e) => {
+          const st = String((e && e.status) || "").toUpperCase();
+          if (st === "RUNNING" || st === "CONFIRMED") patchLedgerLiveNote(e.experiment_id);
+        });
+      }
+    });
+  }
 }

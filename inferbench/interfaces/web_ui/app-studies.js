@@ -351,8 +351,7 @@ async function loadStudy(studyId) {
     } else {
       studyUi.scorecard = null;
     }
-    if (typeof InferBenchStageDisplay !== "undefined") InferBenchStageDisplay.onCatalogReady((cat) => { studyUi.atomCatalog = cat; if (studyUi.currentStudy) renderStudyDetail(); });
-  renderStudyDetail();
+    renderStudyDetail();
     if (!switched && ["PREFLIGHT", "RUNNING"].includes(prevSt) && curSt === "WAITING_GATE") {
       if ($("study-gate")) $("study-gate").scrollIntoView({ behavior: "smooth", block: "center" });
       if (typeof showToast === "function") showToast("当前停在切臂核验门禁，请确认服务配置后放行", "info");
@@ -554,7 +553,7 @@ async function openCreateStudyDialog(prefill) {
   }
   const cachedCat = _studyCatalog();
   if (cachedCat && Array.isArray(cachedCat.atoms) && cachedCat.atoms.length) studyUi.atomCatalog = cachedCat;
-  else { try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); } catch (_) {} }
+  else { try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); if (typeof InferBenchStageDisplay !== "undefined" && studyUi.atomCatalog) InferBenchStageDisplay.notifyCatalogUpdated(studyUi.atomCatalog); } catch (_) {} }
   if (w && studyUi.atomCatalog && w.renderAtomAndRecipeCatalog) w.renderAtomAndRecipeCatalog(studyUi.atomCatalog, ["baseline_smoke"]);
   if (w && w.syncModeUi) w.syncModeUi(initMode, studyUi, { renderArms: renderWizardArms });
   else renderWizardArms();

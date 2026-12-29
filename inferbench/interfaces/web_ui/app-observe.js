@@ -114,7 +114,16 @@ function ingestLiveProgressEvent(ev) {
   if (!ev || !ev.experiment_id) return;
   const key = String(ev.experiment_id);
   const prev = LIVE_RUN_CACHE.get(key) || {};
-  LIVE_RUN_CACHE.set(key, Object.assign({}, prev, ev, { _ts: Date.now() }));
+  const stageChanged = Boolean(ev.stage_name && prev.stage_name && String(ev.stage_name) !== String(prev.stage_name));
+  const merged = Object.assign({}, prev, ev, { _ts: Date.now() });
+  if (stageChanged) {
+    merged.atom_id = ev.atom_id ? String(ev.atom_id) : "";
+    merged.atom_title = ev.atom_title ? String(ev.atom_title) : "";
+    merged.stage_label = ev.stage_label ? String(ev.stage_label) : "";
+  } else if (Object.prototype.hasOwnProperty.call(ev, "atom_id")) {
+    merged.atom_id = ev.atom_id ? String(ev.atom_id) : "";
+  }
+  LIVE_RUN_CACHE.set(key, merged);
   if (ev.run_id) {
     const rk = String(ev.run_id);
     const pArr = LIVE_PROGRESS_CACHE.get(rk) || [];

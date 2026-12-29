@@ -1787,7 +1787,7 @@ class AutonomousRunUseCase:
                 detail={"stage_name": spec.stage_name, "attempt": attempt, "profile": spec.profile, "engine": spec.engine.value, "load_mode": spec.load_mode.value},
             )
             atom_id = str((spec.extra_params or {}).get("atom_id") or "")
-            self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt, **({"atom_id": atom_id} if atom_id else {})})
+            self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt, "atom_id": atom_id})
 
             stop_mon: threading.Event | None = None
             mon_thread: threading.Thread | None = None
@@ -1942,7 +1942,7 @@ class AutonomousRunUseCase:
                                 "stage_id": stage_id,
                                 "stage_name": spec.stage_name,
                                 "seq_no": spec.seq_no,
-                                **({"atom_id": atom_id} if atom_id else {}),
+                                "atom_id": atom_id,
                                 "completed": prog.get("completed"),
                                 "total": prog.get("total"),
                                 "duration_sec": prog.get("duration_sec"),
@@ -2226,7 +2226,7 @@ class AutonomousRunUseCase:
                         "experiment_id": experiment_id,
                         "run_id": run_id,
                         "stage_name": spec.stage_name,
-                        **({"atom_id": atom_id} if atom_id else {}),
+                        "atom_id": atom_id,
                         "gate_verdict": gate_eval.verdict.value,
                         "ttft_p95_ms": metrics_dict.get("ttft_p95_ms"),
                         "agg_output_tps": metrics_dict.get("agg_output_tps"),
@@ -2339,7 +2339,7 @@ class AutonomousRunUseCase:
                 "experiment_id": experiment_id,
                 "run_id": run_id,
                 "stage_name": spec.stage_name,
-                **({"atom_id": atom_id} if atom_id else {}),
+                "atom_id": atom_id,
                 "error_code": last_err.code if last_err else "UNKNOWN",
             }
         )

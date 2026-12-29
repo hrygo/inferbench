@@ -68,8 +68,8 @@
     return null;
   }
 
-  function _findUniqueAtomBySuffix(map, targetName) {
-    if (!targetName || !map || typeof map.forEach !== "function") return null;
+  function _lookupAtomBySuffix(map, targetName) {
+    if (!targetName || !map || typeof map.forEach !== "function") return { status: "none", atom: null, stageLabel: "" };
     let found = null;
     let foundTmpl = null;
     let matches = 0;
@@ -83,7 +83,17 @@
         foundTmpl = tmpl;
       }
     });
-    return matches === 1 ? { atom: found, stageLabel: String((foundTmpl && foundTmpl.stage_label) || "").trim() } : null;
+    if (matches === 1) {
+      return { status: "unique", atom: found, stageLabel: String((foundTmpl && foundTmpl.stage_label) || "").trim() };
+    }
+    return matches > 1
+      ? { status: "ambiguous", atom: null, stageLabel: "" }
+      : { status: "none", atom: null, stageLabel: "" };
+  }
+
+  function _findUniqueAtomBySuffix(map, targetName) {
+    const res = _lookupAtomBySuffix(map, targetName);
+    return res.status === "unique" ? { atom: res.atom, stageLabel: res.stageLabel } : null;
   }
 
   function _findUniqueAtomByBasePrefix(map, base) {
@@ -100,12 +110,13 @@
     return matches === 1 ? { atom: found, stageLabel: "" } : null;
   }
 
-  function _applyDynamicRules(candidateMap, name, depth) {
+  function _applyDynamicRules(candidateMap, name, blockedIds) {
     if (!name || !candidateMap || typeof candidateMap.get !== "function") return null;
+    const blocked = blockedIds instanceof Set ? blockedIds : new Set();
     for (let i = 0; i < DYNAMIC_STAGE_RULES.length; i += 1) {
       const rule = DYNAMIC_STAGE_RULES[i];
-      if (depth > 0 && rule.requiresTopLevel) continue;
-      const hit = rule.match(candidateMap, name, depth);
+      if (blocked.has(rule.id)) continue;
+      const hit = rule.match(candidateMap, name, blocked);
       if (hit && hit.atom) return hit;
     }
     return null;
@@ -114,7 +125,7 @@
   // Declarative OCP strategy list for parameterized stage suffixes.
   const DYNAMIC_STAGE_RULES = [
     {
-      requiresTopLevel: false,
+      id: "ctx",
       match(map, name) {
         const m = /^(?:ctx_|.*_long_ctx_|long_ctx_)(\d+[km]?)$/i.exec(name);
         if (!m) return null;
@@ -123,29 +134,52 @@
       },
     },
     {
-      requiresTopLevel: false,
+      id: "prefix",
       match(map, name) {
-        const m = /^prefix_(?:ratio_|r)(\d+)$/i.exec(name);
+        const m = /^(?:prefix_ratio_|prefix_r)(\d+)$/i.exec(name);
         if (!m) return null;
         const atom = map.get("prefix_ratio_matrix");
         return atom ? { atom, stageLabel: m[1] + "% 前缀复用" } : null;
       },
     },
     {
-      requiresTopLevel: true,
-      match(map, name, depth) {
+      id: "conc",
+      match(map, name, blocked) {
         const m = /^(.+)_c(\d+)$/i.exec(name);
         if (!m) return null;
         const base = m[1];
         const conc = Number(m[2]);
+        const nextBlocked = new Set(blocked);
+        nextBlocked.add("conc");
+        nextBlocked.add("dup");
         const baseHit = _findUniqueAtomBySuffix(map, base)
-          || _applyDynamicRules(map, base, depth + 1)
+          || _applyDynamicRules(map, base, nextBlocked)
           || _findUniqueAtomByBasePrefix(map, base);
         if (!baseHit || !baseHit.atom) return null;
         const cLabel = conc === 1 ? "单路 c=1" : ("并发 " + conc);
         const stageLabel = baseHit.stageLabel
           ? (baseHit.stageLabel + " · " + cLabel)
           : (conc === 1 ? "单路 (c=1)" : ("并发 " + conc));
+        return { atom: baseHit.atom, stageLabel };
+      },
+    },
+    {
+      id: "dup",
+      match(map, name, blocked) {
+        const m = /^(.+)_(\d+)$/.exec(name);
+        if (!m || Number(m[2]) < 2) return null;
+        const base = m[1];
+        const dupIdx = m[2];
+        const suffixHit = _lookupAtomBySuffix(map, base);
+        if (suffixHit.status === "ambiguous") return null;
+        let baseHit = suffixHit.status === "unique" ? { atom: suffixHit.atom, stageLabel: suffixHit.stageLabel } : null;
+        if (!baseHit) {
+          const nextBlocked = new Set(blocked);
+          nextBlocked.add("dup");
+          baseHit = _applyDynamicRules(map, base, nextBlocked);
+        }
+        if (!baseHit || !baseHit.atom) return null;
+        const stageLabel = baseHit.stageLabel ? (baseHit.stageLabel + " · #" + dupIdx) : ("#" + dupIdx);
         return { atom: baseHit.atom, stageLabel };
       },
     },
@@ -160,29 +194,30 @@
         return { atom: explicitAtom, stageLabel: String(exactTmpl.stage_label || "").trim() };
       }
       const singleMap = new Map([[String(explicitAtom.atom_id || explicitAtomId), explicitAtom]]);
-      const dyn = _applyDynamicRules(singleMap, rawName, 0)
-        || (suffix && suffix !== rawName ? _applyDynamicRules(singleMap, suffix, 0) : null);
+      const dyn = _applyDynamicRules(singleMap, rawName)
+        || (suffix && suffix !== rawName ? _applyDynamicRules(singleMap, suffix) : null);
       if (dyn) return dyn;
+      const concMatch = /_c(\d+)(?:_(\d+))?$/i.exec(suffix || rawName);
+      if (concMatch) {
+        const conc = Number(concMatch[1]);
+        const dupRaw = concMatch[2];
+        let stageLabel = conc === 1 ? "单路 (c=1)" : ("并发 " + conc);
+        if (dupRaw && Number(dupRaw) >= 2) stageLabel += " · #" + dupRaw;
+        return { atom: explicitAtom, stageLabel };
+      }
       const fallbackTmpl = templates.length === 1 ? templates[0] : null;
       return { atom: explicitAtom, stageLabel: String((fallbackTmpl && fallbackTmpl.stage_label) || "").trim() };
     }
     // 1. Unique exact template match across catalog (full rawName before stripped suffix).
     if (rawName) {
-      let exactCount = 0;
-      let exactHit = null;
-      map.forEach((candidate) => {
-        const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
-        const tmpl = templates.find((t) => t && t.stage_suffix === rawName);
-        if (!tmpl) return;
-        exactCount += 1;
-        if (exactCount === 1) exactHit = { atom: candidate, stageLabel: String(tmpl.stage_label || "").trim() };
-      });
-      if (exactCount === 1) return exactHit;
-      if (exactCount > 1) return { atom: null, stageLabel: "" };
+      const exactHit = _lookupAtomBySuffix(map, rawName);
+      if (exactHit.status === "unique") return { atom: exactHit.atom, stageLabel: exactHit.stageLabel };
+      if (exactHit.status === "ambiguous") return { atom: null, stageLabel: "" };
     }
     if (suffix && suffix !== rawName) {
-      const bySuffix = _findUniqueAtomBySuffix(map, suffix);
-      if (bySuffix) return bySuffix;
+      const bySuffix = _lookupAtomBySuffix(map, suffix);
+      if (bySuffix.status === "unique") return { atom: bySuffix.atom, stageLabel: bySuffix.stageLabel };
+      if (bySuffix.status === "ambiguous") return { atom: null, stageLabel: "" };
     }
     // 2. Direct atom_id match (e.g. stage_filter or breakdown entry carrying atom_id as stage_name).
     const direct = (rawName && map.get(rawName)) || (suffix && map.get(suffix)) || null;
@@ -192,8 +227,8 @@
       return { atom: direct, stageLabel: String((single && single.stage_label) || "").trim() };
     }
     // 3. Dynamic parameterized stage suffix rules.
-    const dyn = _applyDynamicRules(map, rawName, 0)
-      || (suffix && suffix !== rawName ? _applyDynamicRules(map, suffix, 0) : null);
+    const dyn = _applyDynamicRules(map, rawName)
+      || (suffix && suffix !== rawName ? _applyDynamicRules(map, suffix) : null);
     return dyn || { atom: null, stageLabel: "" };
   }
 
