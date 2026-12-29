@@ -15,7 +15,7 @@ from inferbench.adapters.storage.study_state_guards import update_wave as _updat
 from inferbench.domain import study as _study
 from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.routing_policy import DPRoutingPolicy
-from inferbench.ports.errors import OptimisticLockError
+from inferbench.ports.errors import ImportedStudyReadonlyError, OptimisticLockError
 
 
 def _plain(value: Any) -> Any:
@@ -34,15 +34,25 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def write_lock(self) -> threading.RLock:
         return self._write_lock
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self._db_path), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
+        if write:
+            conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("BEGIN IMMEDIATE")
         try:
-            with conn:
-                yield conn
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+                with conn:
+                    yield conn
+            else:
+                # Hold a single WAL read snapshot across multi-table SELECTs (e.g. get_study)
+                # so concurrent writes never produce a torn StudyBundle (stale version + newer arms).
+                conn.execute("BEGIN")
+                try:
+                    yield conn
+                finally:
+                    conn.rollback()
         finally:
             conn.close()
     @staticmethod
@@ -51,7 +61,9 @@ class StudySqliteRepo(StudyLifecycleMixin):
             study.study_id, study.name, study.description,
             study.origin, study.mirror_batch_id,
             study.topology_mode.value, study.status.value, study.pending_gate_kind.value,
-            study.pending_target_id, study.gate_token_hash, study.resource_version,
+            study.pending_target_id, study.gate_token_hash,
+            str(study.gate_opened_at or ""), int(bool(study.auto_resume_if_idle)),
+            study.resource_version,
             study.owner_name, study.default_switch_mode.value, study.hardware_alignment.value,
             _dumps(study.common_invariants), _dumps(study.suite_spec.to_dict()), study.suite_checksum,
             _dumps(study.guardrail_policy.to_dict()), _dumps(study.comparability_policy.__dict__), _dumps([a.to_dict() for a in study.pareto_axes]),
@@ -64,6 +76,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     @staticmethod
     def _row_to_study(row: sqlite3.Row) -> _study.Study:
         from inferbench.domain.study import ParetoAxisSpec
+        keys = set(row.keys())
         return _study.Study(
             study_id=row["study_id"],
             name=row["name"],
@@ -75,6 +88,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
             pending_gate_kind=_study.PendingGateKind(row["pending_gate_kind"]),
             pending_target_id=row["pending_target_id"],
             gate_token_hash=row["gate_token_hash"],
+            gate_opened_at=str(row["gate_opened_at"] or "") if "gate_opened_at" in keys else "",
+            auto_resume_if_idle=bool(row["auto_resume_if_idle"]) if "auto_resume_if_idle" in keys else False,
             resource_version=int(row["resource_version"]),
             owner_name=row["owner_name"],
             default_switch_mode=_study.ArmSwitchMode(row["default_switch_mode"]),
@@ -187,7 +202,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def create_study(
         self, study: _study.Study, tracks: list[_study.StudyTrack], waves: list[_study.StudyWave], arms: list[_study.StudyArm]
     ) -> _study.Study:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             conn.execute(
                 "INSERT INTO studies ("
                 + ",".join(
@@ -202,6 +217,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
                         "pending_gate_kind",
                         "pending_target_id",
                         "gate_token_hash",
+                        "gate_opened_at",
+                        "auto_resume_if_idle",
                         "resource_version",
                         "owner_name",
                         "default_switch_mode",
@@ -229,7 +246,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
                     ]
                 )
                 + ") VALUES ("
-                + ",".join(["?"] * 34)
+                + ",".join(["?"] * 36)
                 + ")",
                 self._study_values(study),
             )
@@ -366,9 +383,12 @@ class StudySqliteRepo(StudyLifecycleMixin):
         status: _study.StudyStatus | None = None,
         topology_mode: _study.StudyTopologyMode | None = None,
         owner_name: str | None = None,
+        include_imported: bool = False,
     ) -> list[_study.Study]:
         clauses: list[str] = []
         params: list[Any] = []
+        if not include_imported:
+            clauses.append("COALESCE(origin, 'local') = 'local'")
         if status is not None:
             clauses.append("status=?")
             params.append(status.value)
@@ -387,7 +407,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
         if row is None:
             raise KeyError(study_id)
         if str(row["origin"] or "local") == "imported":
-            raise ValueError(
+            raise ImportedStudyReadonlyError(
                 f"Imported study {study_id} is read-only for offline analysis and cannot be modified"
             )
         if int(row["resource_version"]) != int(expected_version):
@@ -411,7 +431,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
         pending_target_id: str | None = None,
         updates: dict[str, Any] | None = None,
     ) -> _study.Study:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             row = self._ensure_version(conn, study_id, expected_version)
             old = _study.StudyStatus(row["status"])
             _study.assert_study_transition(old, new_status)
@@ -428,10 +448,12 @@ class StudySqliteRepo(StudyLifecycleMixin):
             fields["pending_gate_kind"] = pending_gate_kind.value
             if new_status != _study.StudyStatus.WAITING_GATE:
                 fields["gate_token_hash"] = None
+                fields.setdefault("gate_opened_at", "")
             if new_status == _study.StudyStatus.WAITING_GATE:
                 fields["pending_target_id"] = (
                     pending_target_id if pending_target_id is not None else upd.get("pending_target_id", row["pending_target_id"])
                 )
+                fields.setdefault("gate_opened_at", _study.utc_now())
             else:
                 fields["pending_target_id"] = None
             now = _study.utc_now()
@@ -462,6 +484,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
             "pending_gate_kind": "pending_gate_kind",
             "pending_target_id": "pending_target_id",
             "gate_token_hash": "gate_token_hash",
+            "gate_opened_at": "gate_opened_at",
+            "auto_resume_if_idle": "auto_resume_if_idle",
             "default_switch_mode": "default_switch_mode",
             "hardware_alignment": "hardware_alignment",
             "verdict_rationale": "verdict_rationale",
@@ -482,7 +506,9 @@ class StudySqliteRepo(StudyLifecycleMixin):
         }
         out: dict[str, Any] = {}
         for k, v in updates.items():
-            if k in mapping:
+            if k == "auto_resume_if_idle":
+                out["auto_resume_if_idle"] = int(bool(v))
+            elif k in mapping:
                 out[mapping[k]] = v.value if hasattr(v, "value") else v
             elif k == "topology_mode":
                 out["topology_mode"] = v.value if hasattr(v, "value") else v
@@ -502,7 +528,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def update_study(self, study_id: str, *, expected_version: int, updates: dict[str, Any]) -> _study.Study:
         if "status" in updates:
             raise ValueError("status requires guarded state-machine transitions")
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             current = self._ensure_version(conn, study_id, expected_version)
             if "topology_mode" in updates and current["status"] != _study.StudyStatus.DRAFT.value:
                 raise ValueError("topology_mode can only be patched while the study is DRAFT")
@@ -524,7 +550,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def add_wave(
         self, study_id: str, track_id: str, wave: _study.StudyWave, arms: list[_study.StudyArm], *, expected_study_version: int
     ) -> _study.StudyWave:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             tr = conn.execute("SELECT * FROM study_tracks WHERE track_id=?", (track_id,)).fetchone()
             if tr is None or tr["study_id"] != study_id:
@@ -554,7 +580,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
             )
         return wave
     def add_track(self, study_id: str, track: _study.StudyTrack, *, expected_study_version: int) -> _study.StudyTrack:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             if track.study_id != study_id:
                 raise ValueError("track does not belong to study")
@@ -581,7 +607,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def add_arms(
         self, study_id: str, wave_id: str, arms: list[_study.StudyArm], *, expected_study_version: int
     ) -> list[_study.StudyArm]:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             row = conn.execute(
                 "SELECT w.wave_id FROM study_waves w JOIN study_tracks t ON t.track_id=w.track_id WHERE w.wave_id=? AND t.study_id=?",
@@ -601,7 +627,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def update_track(
         self, study_id: str, track_id: str, *, expected_study_version: int, updates: dict[str, Any]
     ) -> _study.StudyTrack:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             assert_status_update(conn, "track", track_id, study_id, updates.get("status"))
             if updates.get("winner_arm_id"):
@@ -631,7 +657,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def update_arm(
         self, study_id: str, arm_id: str, *, expected_study_version: int, updates: dict[str, Any]
     ) -> _study.StudyArm:
-        with self._write_lock, self._connect() as conn:
+        with self._write_lock, self._connect(write=True) as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             self._check_arm_owner(conn, study_id, arm_id)
             assert_status_update(conn, "arm", arm_id, study_id, updates.get("status"))
@@ -688,112 +714,3 @@ class StudySqliteRepo(StudyLifecycleMixin):
             )
             row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
         return self._row_to_arm(row)
-    def attach_arm_run(self, arm_run: _study.StudyArmRun, *, expected_study_version: int) -> _study.StudyArmRun:
-        with self._write_lock, self._connect() as conn:
-            arm = conn.execute("SELECT * FROM study_arms WHERE arm_id=?", (arm_run.arm_id,)).fetchone()
-            if arm is None:
-                raise KeyError(arm_run.arm_id)
-            study_id = str(arm["study_id"])
-            self._ensure_version(conn, study_id, expected_study_version)
-            max_row = conn.execute(
-                "SELECT COALESCE(MAX(attempt_no),0) AS n FROM study_arm_runs WHERE arm_id=? AND replicate_idx=? AND run_kind=?",
-                (arm_run.arm_id, arm_run.replicate_idx, arm_run.run_kind),
-            ).fetchone()
-            attempt = int(max_row["n"]) + 1
-            if arm_run.is_active:
-                conn.execute(
-                    "UPDATE study_arm_runs SET status='ABORTED', is_active = 0 WHERE arm_id=? AND replicate_idx=? AND run_kind=? AND is_active=1",
-                    (arm_run.arm_id, arm_run.replicate_idx, arm_run.run_kind),
-                )
-            conn.execute(
-                "INSERT INTO study_arm_runs (arm_id,run_id,attempt_no,replicate_idx,run_kind,status,is_active,created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    arm_run.arm_id,
-                    arm_run.run_id,
-                    attempt,
-                    arm_run.replicate_idx,
-                    arm_run.run_kind,
-                    arm_run.status,
-                    int(arm_run.is_active),
-                    arm_run.created_at,
-                ),
-            )
-            conn.execute(
-                "UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?",
-                (_study.utc_now(), study_id),
-            )
-            row = conn.execute(
-                "SELECT * FROM study_arm_runs WHERE arm_id=? AND attempt_no=? AND replicate_idx=? AND run_kind=?",
-                (arm_run.arm_id, attempt, arm_run.replicate_idx, arm_run.run_kind),
-            ).fetchone()
-        return self._row_to_arm_run(row)
-    def record_waiver(self, waiver: _study.StudyWaiver, *, expected_study_version: int) -> _study.StudyWaiver:
-        with self._write_lock, self._connect() as conn:
-            self._ensure_version(conn, waiver.study_id, expected_study_version)
-            self._check_arm_owner(conn, waiver.study_id, waiver.arm_id)
-            code = waiver.waiver_code.value if hasattr(waiver.waiver_code, "value") else str(waiver.waiver_code)
-            _study.WaiverCode(code)
-            conn.execute(
-                "INSERT INTO study_waivers (waiver_id,study_id,arm_id,waiver_code,reason,actor_name,created_at) VALUES (?,?,?,?,?,?,?)",
-                (
-                    waiver.waiver_id,
-                    waiver.study_id,
-                    waiver.arm_id,
-                    code,
-                    waiver.reason,
-                    waiver.actor_name,
-                    waiver.created_at,
-                ),
-            )
-            conn.execute(
-                "UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?",
-                (_study.utc_now(), waiver.study_id),
-            )
-        return waiver
-    def list_waivers(self, study_id: str) -> list[_study.StudyWaiver]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM study_waivers WHERE study_id=? ORDER BY created_at", (study_id,)
-            ).fetchall()
-        return [self._row_to_waiver(r) for r in rows]
-    def list_linked_experiment_ids(self) -> set[str]:
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT DISTINCT experiment_id FROM study_arms WHERE experiment_id IS NOT NULL AND experiment_id != ''"
-            ).fetchall()
-        return {str(r[0]) for r in rows}
-    def delete_imported_for_mirror_batch(self, batch_id: str) -> list[str]:
-        """Cascade-delete read-only imported studies linked to one deleted mirror batch."""
-        with self._write_lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT study_id FROM studies WHERE origin='imported' AND mirror_batch_id=?",
-                (batch_id,),
-            ).fetchall()
-            study_ids = [str(r["study_id"]) for r in rows]
-            for study_id in study_ids:
-                for sql in (
-                    "DELETE FROM study_arm_runs WHERE arm_id IN (SELECT arm_id FROM study_arms WHERE study_id=?)",
-                    "DELETE FROM study_waivers WHERE study_id=?",
-                    "DELETE FROM study_arms WHERE study_id=?",
-                    "DELETE FROM study_waves WHERE track_id IN (SELECT track_id FROM study_tracks WHERE study_id=?)",
-                    "DELETE FROM study_tracks WHERE study_id=?",
-                    "DELETE FROM study_rollback_journal WHERE study_id=?",
-                    "DELETE FROM studies WHERE study_id=?",
-                ):
-                    conn.execute(sql, (study_id,))
-        return study_ids
-    def archive_study(self, study_id: str, *, expected_study_version: int) -> _study.Study:
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM studies WHERE study_id=?", (study_id,)).fetchone()
-        if row is None:
-            raise KeyError(study_id)
-        if _study.StudyStatus(row["status"]) in (
-            _study.StudyStatus.ARCHIVED,
-            _study.StudyStatus.FAILED,
-            _study.StudyStatus.ABORTED,
-            _study.StudyStatus.ROLLED_BACK,
-        ):
-            return self.transition_study(
-                study_id, expected_version=expected_study_version, new_status=_study.StudyStatus.ARCHIVED
-            )
-        return self.transition_study(study_id, expected_version=expected_study_version, new_status=_study.StudyStatus.ARCHIVED)

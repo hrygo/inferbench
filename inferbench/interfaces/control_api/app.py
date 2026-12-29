@@ -51,8 +51,21 @@ def create_control_fastapi_app(
     async def _lifespan(_app: Any) -> Any:
         service.reconcile_platform_upgrade_on_startup()
         service.recover_mirror_zombie_tasks()
+        service.reconcile_orphaned_jobs()
+        if getattr(service, "study_runner", None) is not None and hasattr(service.study_runner, "recover"):
+            try:
+                service.study_runner.recover()
+            except Exception:
+                pass
+        if getattr(service, "study_scheduler", None) is not None:
+            try:
+                service.study_scheduler.recover_in_flight()
+            except Exception:
+                pass
         if service.auto_start_fleet_observer:
             service.fleet_observer.start()
+        if getattr(service, "auto_start_study_gate_watcher", False):
+            service.study_gate_watcher.start()
         try:
             yield
         finally:

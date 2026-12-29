@@ -153,9 +153,20 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
     async def stage_mirror_import(
         request: Request,
         filename: str = Query(default=""),
+        export_id: str | None = Query(default=None),
         x_filename: str | None = Header(default=None, alias="X-Filename"),
         content_length: str | None = Header(default=None, alias="Content-Length"),
     ) -> dict[str, Any]:
+        if export_id:
+            try:
+                return await service.stage_mirror_from_export(str(export_id).strip())
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except (MirrorValidationError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": getattr(exc, "error_code", "MIRROR_VALIDATION_FAILED"), "message": str(exc)},
+                ) from exc
         eff_name = (filename or x_filename or "mirror.tar.gz").strip()
         try:
             declared_len = int(content_length) if content_length else None
@@ -460,5 +471,34 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             "count": len(enriched),
         }
 
+
+    @router.get("/v1/mirrors/batches/{batch_id}/studies")
+    def list_mirror_studies(batch_id: str) -> dict[str, Any]:
+        try:
+            items = service.mirror_studies(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"data_scope": "offline_mirror", "readonly": True, "batch_id": batch_id, "studies": items, "count": len(items)}
+
+    @router.get("/v1/mirrors/batches/{batch_id}/studies/{study_id}")
+    def get_mirror_study(batch_id: str, study_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_study(batch_id, study_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/studies/{study_id}/scorecard")
+    def get_mirror_study_scorecard(
+        batch_id: str,
+        study_id: str,
+        baseline_arm_ref: str | None = Query(default=None),
+        stage_filter: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        try:
+            return service.mirror_study_scorecard(
+                batch_id, study_id, baseline_arm_ref=baseline_arm_ref, stage_filter=stage_filter
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return router

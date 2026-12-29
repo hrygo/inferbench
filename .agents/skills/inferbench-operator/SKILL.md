@@ -81,16 +81,16 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
     "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"
   ```
-- **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、镜像导出查询、Upload-Once 导入 `POST /v1/mirrors/import/stage` + `/import/commit`）均见包内 `tool_contract.json`。
+- **分步控制与观测**：其余动作（列表过滤 `GET /v1/experiments?origin=local|imported|all`、中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、镜像导出查询、Upload-Once 导入 `POST /v1/mirrors/import/stage` + `/import/commit`）均见包内 `tool_contract.json`。
 - **臂间独立清理缓存（个人 Token 可用，短独占租约保护）**：`POST /v1/services/<service_id>/flush-cache` 与 `POST /v1/nodes/<node_id>/flush-cache`（`cooldown_sec <= 30`、`timeout_sec <= 60`；执行期间自动持有短独占租约，遇活跃运行返回 `409` `ErrorEnvelope`；PD/Router 复合服务默认调用 `effective_entry_urls()`，若 router 未转发 `/flush_cache` 请显式传 `target_urls`）。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
-- **交互式设计与声明式创建**：用户给出实验想法或完整 Markdown 方案时路由至 `$inferbench-study` 完成多轮追问与创建；本地 CLI 等价入口为 `inferbench study create -f <study.yaml> --validate`、`inferbench study aggregate --control run:A0 --arm run:B0 --out report.html`；列出/查看用 `inferbench study list` / `show --study <id>`（远程统一走 `GET /v1/studies` / `GET /v1/studies/{study_id}`）。
-- **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
-- **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；控制面 HTTP API 对等提供全部 21 个 `/v1/studies` 工具（详见 `tool_contract.json`，写操作带 `X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
+- **交互式设计与声明式创建**：用户给出实验想法或完整 Markdown 方案时路由至 `$inferbench-study` 完成多轮追问与创建；本地 CLI 等价入口为 `inferbench study create -f <study.yaml> --validate`、`inferbench study validate --study <id>`、`inferbench study patch --study <id> -f <f>`、`inferbench study aggregate --control run:A0 --arm run:B0 --out report.html`；列出/查看用 `inferbench study list` / `show --study <id>` / `trace --study <id> --arm <ref>`（远程统一走 `GET /v1/studies` / `GET /v1/studies/{study_id}`，返回含 `paused_reason` 与 `adoption_portal_configured`）。
+- **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`（HTTP `?dry_run=true`，严格绑定 `arm.service_id`）；`inferbench study run --study <id> --switch-mode manual_gate` 启动 `StudyScheduler` 自动调度；进入 `WAITING_GATE` 时支持免手抄现场重探放行 `inferbench study resume --study <id> --manual-confirm`（HTTP `confirm_mode="live_reprobe"`）或 `gate_token` 回调；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`（支持 `auto_resume`）。
+- **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`（含 3 级 CI 与按原子分解）、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；控制面 HTTP API 对等提供全部 21 个 `/v1/studies` 工具（详见 `tool_contract.json`，写操作带 `X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `inferbench.mirror.v2`（兼容旧 `handback_v2`）归档副本交由他人独立离线分析、入库与 v2 摘要发布。
-- **统一离线镜像导出与导入闭环**：导出 `inferbench.mirror.v2` 镜像（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` → `/v1/mirrors/import/commit`）、只读分析与双快照对比（`/v1/mirrors/batches/*`、`/v1/mirrors/compare`）统一路由 `$inferbench-observability` 与 `$inferbench-topology`；集群态势/遥测存于隔离只读 `mirror.db`，导入实验 `origin=imported` 只读。
+- **统一离线镜像导出与导入闭环**：导出 `inferbench.mirror.v2` 镜像（`POST /v1/mirrors/export`，支持 `mode="studies"` 定向导出）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` 支持字节流上传或 `?export_id=` 一键本地暂存 → `/v1/mirrors/import/commit`）、只读分析与双快照对比（`/v1/mirrors/batches/*` 含 `/studies*` 只读对照报告、`/v1/mirrors/compare`）统一路由 `$inferbench-observability` 与 `$inferbench-topology`；集群态势/遥测/Study 快照存于隔离只读 `mirror.db`，导入实验/Study 以 `origin=imported` 只读。
 
 ## 3. 体系级强制红线
 
@@ -104,4 +104,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 - 端到端无 UI 场景剧本与 9 视图 Web UI（含 `#offline`）↔ HTTP API 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 113 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 116 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

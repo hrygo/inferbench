@@ -53,15 +53,28 @@ function _offStatusPill(status) {
   let tone = "neutral";
   if (["online", "active", "healthy", "ok", "ready", "completed", "succeeded", "verified"].includes(key)) tone = "ok";
   else if (["warning", "warn", "degraded", "stale", "pending", "running"].includes(key)) tone = "warn";
-  else if (["error", "critical", "failed", "offline", "down", "aborted"].includes(key)) tone = "danger";
+  else if (["error", "critical", "failed", "offline", "unhealthy", "down", "aborted"].includes(key)) tone = "danger";
   else if (["info", "readonly", "inferred"].includes(key)) tone = "accent";
   return '<span class="off-status-pill off-status-pill--' + tone + '"><i class="off-status-dot"></i>' + _offEsc(raw) + '</span>';
+}
+function _offKpiTone(kind, val) {
+  const n = _offNum(val);
+  if (!Number.isFinite(n)) return "neutral";
+  if (typeof ibMetricTone === "function" && ["hbm", "kv", "temp", "ram", "retracted", "queue"].includes(kind)) {
+    return ibMetricTone(kind, n);
+  }
+  if (kind === "hbm") return n >= 92 ? "danger" : (n >= 85 ? "warn" : "ok");
+  if (kind === "kv") return n >= 95 ? "danger" : (n >= 80 ? "warn" : "ok");
+  if (kind === "temp") return n >= 88 ? "danger" : (n >= 80 ? "warn" : "ok");
+  if (kind === "retracted") return n > 0 ? "danger" : "ok";
+  if (kind === "alerts") return n > 0 ? "warn" : "ok";
+  return "neutral";
 }
 function _offPercentBar(pct) {
   const n = _offNum(pct);
   if (!Number.isFinite(n)) return "—";
   const clamped = Math.max(0, Math.min(100, n));
-  const tone = clamped >= 85 ? "is-danger" : (clamped >= 70 ? "is-warn" : "is-ok");
+  const tone = clamped >= 92 ? "is-danger" : (clamped >= 80 ? "is-warn" : "is-ok");
   return '<div class="off-micro-meter">' +
     '<span class="off-micro-val">' + clamped.toFixed(1) + '%</span>' +
     '<span class="off-micro-track off-micro-track--thresh"><i class="off-micro-fill ' + tone + '" style="width:' + clamped.toFixed(1) + '%"></i></span>' +
@@ -75,7 +88,7 @@ function _offRadialGauge(pct, size) {
   const valid = Number.isFinite(n);
   const clamped = valid ? Math.max(0, Math.min(100, n)) : 0;
   const offset = c * (1 - clamped / 100);
-  const tone = clamped >= 85 ? "var(--danger-solid)" : (clamped >= 70 ? "var(--warn-solid)" : "var(--accent)");
+  const tone = clamped >= 92 ? "var(--danger-solid)" : (clamped >= 85 ? "var(--warn-solid)" : "var(--accent)");
   return '<div class="off-radial-gauge" style="width:' + s + 'px;height:' + s + 'px">' +
     '<svg viewBox="0 0 ' + s + ' ' + s + '" aria-hidden="true">' +
       '<circle class="off-radial-track" cx="' + (s / 2) + '" cy="' + (s / 2) + '" r="' + r.toFixed(1) + '" />' +
@@ -330,6 +343,8 @@ function showOfflineReadonlyTab(tabName) {
     if (typeof loadOfflineServicesView === "function") void (async () => { await loadOfflineSnapshots(); await loadOfflineServicesView(); })();
   } else if (tabName === "topology") {
     if (typeof loadOfflineTopologyView === "function") void (async () => { await loadOfflineSnapshots(); await loadOfflineTopologyView(); })();
+  } else if (tabName === "studies") {
+    if (typeof loadOfflineStudiesView === "function") void loadOfflineStudiesView();
   } else if (tabName === "compare") {
     void populateOfflineCompare();
   } else if (tabName === "metrics") {
@@ -519,6 +534,7 @@ function wireOfflineReadonlyUi() {
   });
   if (typeof wireOfflineNodesUi === "function") wireOfflineNodesUi();
   if (typeof wireOfflineServicesUi === "function") wireOfflineServicesUi();
+  if (typeof wireOfflineStudiesUi === "function") wireOfflineStudiesUi();
 }
 
 function renderOfflineBatchesList() {

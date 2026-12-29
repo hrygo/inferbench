@@ -25,6 +25,7 @@ class StudyGateWatcher:
         probe_fingerprint: Callable[[str, Any], Any], interval_sec: float = 10.0, timeout_sec: float = 14400.0,
         stable_match_count: int = 2, max_backoff_sec: float = 300.0, event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_wake: Callable[[str, str], Any] | None = None,
     ) -> None:
         self.repo = repo
         self.orchestrator = orchestrator
@@ -36,6 +37,7 @@ class StudyGateWatcher:
         self.max_backoff_sec = max(self.interval_sec, float(max_backoff_sec))
         self.event_callback = event_callback
         self._clock = clock
+        self._on_wake = on_wake
         self._auto_resume: set[str] = set()
         self._paused: set[str] = set()
         self._first_seen: dict[str, float] = {}
@@ -102,7 +104,17 @@ class StudyGateWatcher:
                 if not study_id or study_id in self._paused:
                     continue
                 self._first_seen.setdefault(study_id, now)
-                if now - self._first_seen[study_id] >= self.timeout_sec:
+                elapsed = now - self._first_seen[study_id]
+                opened_at = str(row.get("gate_opened_at") or "")
+                if opened_at:
+                    try:
+                        from datetime import datetime, timezone
+                        ts = datetime.fromisoformat(opened_at.replace("Z", "+00:00"))
+                        wall_elapsed = (datetime.now(timezone.utc) - ts).total_seconds()
+                        elapsed = max(elapsed, wall_elapsed)
+                    except Exception:
+                        pass
+                if elapsed >= self.timeout_sec:
                     results.append(self._timeout(study_id, row))
                     continue
                 if row.get("pending_gate_kind") != PendingGateKind.ARM_SWITCH.value:
@@ -112,6 +124,14 @@ class StudyGateWatcher:
                 if now < next_at:
                     continue
                 results.append(self._poll_one(study_id, row, now))
+            if self._on_wake is not None:
+                for st in self.repo.list_studies(status=StudyStatus.RUNNING):
+                    try:
+                        b = self.repo.get_study(st.study_id)
+                        if any(a.status.value == "PENDING" and str(a.service_id or "").strip() for a in b.arms):
+                            self._on_wake(st.study_id, "lease_released")
+                    except Exception:
+                        pass
             return results
 
     def _timeout(self, study_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
@@ -153,7 +173,7 @@ class StudyGateWatcher:
         if observed is None or (isinstance(observed, Mapping) and observed.get("_reachable") is False):
             return self._probe_failed(study_id, now, "fingerprint probe unavailable")
         fingerprint = observed if isinstance(observed, str) else runtime_fingerprint_hash(observed)
-        auto = study_id in self._auto_resume
+        auto = (study_id in self._auto_resume) or bool(getattr(bundle.study, "auto_resume_if_idle", False))
         result = self.orchestrator.poll_gate_ready(study_id, node_id=node_id, current_fingerprint_hash=fingerprint, auto_resume_if_idle=auto)
         if result.get("reason") == "lease_conflict":
             if auto:
@@ -163,6 +183,11 @@ class StudyGateWatcher:
         if result.get("ready") and result.get("auto_resumed"):
             self._auto_resume.discard(study_id)
             self._emit("study.gate.auto_resumed", {"study_id": study_id, "arm_id": arm.arm_id})
+            if self._on_wake is not None:
+                try:
+                    self._on_wake(study_id, "gate_auto_resumed")
+                except Exception:
+                    pass
         elif result.get("ready"):
             self._emit("study.gate.ready_to_resume", {"study_id": study_id, "arm_id": arm.arm_id, "node_id": node_id})
         return {"study_id": study_id, **result}

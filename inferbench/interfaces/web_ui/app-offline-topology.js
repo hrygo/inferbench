@@ -56,7 +56,21 @@ function _ensureOfflineTopologyDelegation(host) {
   });
 }
 
-function _buildTopologyDiagramSvg(instances, edges) {
+function _offTopoNodeHealth(nodeRec) {
+  if (!nodeRec || typeof nodeRec !== "object") return { level: "neutral", label: "" };
+  const st = String(nodeRec.status || "").toLowerCase();
+  const rt = nodeRec.runtime_summary && typeof nodeRec.runtime_summary === "object" ? nodeRec.runtime_summary : {};
+  let level = ["online", "active", "healthy", "ok"].includes(st) ? "ok" : (["offline", "down", "unhealthy", "failed"].includes(st) ? "danger" : (["degraded", "stale"].includes(st) ? "warn" : "neutral"));
+  const hbmT = typeof _offKpiTone === "function" ? _offKpiTone("hbm", rt.hbm_peak_pct) : "neutral";
+  const tempT = typeof _offKpiTone === "function" ? _offKpiTone("temp", rt.card_temp_max_c) : "neutral";
+  if (hbmT === "danger" || tempT === "danger") level = "danger";
+  else if (level !== "danger" && (hbmT === "warn" || tempT === "warn")) level = "warn";
+  const hbmNum = typeof _offNum === "function" ? _offNum(rt.hbm_peak_pct) : Number(rt.hbm_peak_pct);
+  const label = Number.isFinite(hbmNum) ? ("HBM " + Math.round(hbmNum) + "%") : (level === "danger" ? "异常" : (level === "warn" ? "预警" : ""));
+  return { level, label };
+}
+
+function _buildTopologyDiagramSvg(instances, edges, nodeById) {
   if (!instances.length) return "";
   const nodeMap = new Map();
   instances.forEach((inst) => {
@@ -107,7 +121,7 @@ function _buildTopologyDiagramSvg(instances, edges) {
       const par = inst.parallelism || {};
       const parStr = ["tp", "pp", "dp", "ep"].map((k) => (par[k + "_size"] > 1 ? k.toUpperCase() + par[k + "_size"] : "")).filter(Boolean).join("/") || "TP1";
       const role = String(inst.role || "unified").toLowerCase();
-      const roleTone = role.includes("prefill") ? "var(--accent)" : (role.includes("decode") ? "var(--success-solid)" : "var(--warn-solid)");
+      const roleTone = role.includes("prefill") ? "var(--accent)" : (role.includes("decode") ? "var(--success-solid)" : "var(--indigo)");
       box.items.push({ x: ix, y: iy, w: iw, h: instH, engine: inst.engine || "engine", role: inst.role || "unified", parStr, roleTone });
       positions.set(iid, { x: ix + iw / 2, y: iy + instH / 2, left: ix, right: ix + iw, top: iy, bottom: iy + instH });
     });
@@ -148,9 +162,15 @@ function _buildTopologyDiagramSvg(instances, edges) {
         '<text x="' + (it.x + 10) + '" y="' + (it.y + 28) + '" class="off-topo-inst-sub"><title>' + _offEsc(it.role) + '</title>' + _offEsc(_offTopoTrunc(it.role, 26)) + '</text>' +
       '</g>';
     }).join("");
+    const nh = _offTopoNodeHealth(nodeById && nodeById.get ? nodeById.get(b.nodeId) : null);
+    const hCls = nh.level === "danger" ? " is-health-danger" : (nh.level === "warn" ? " is-health-warn" : (nh.level === "ok" ? " is-health-ok" : ""));
+    const dotFill = nh.level === "danger" ? "var(--danger-solid)" : (nh.level === "warn" ? "var(--warn-solid)" : (nh.level === "ok" ? "var(--success-solid)" : "var(--ink-tertiary)"));
+    const tagTxt = nh.label ? ('<text x="' + (b.x + b.w - 20) + '" y="' + (b.y + 15) + '" text-anchor="end" class="off-topo-node-ip" fill="' + (nh.level === "danger" ? "var(--danger)" : (nh.level === "warn" ? "var(--warn)" : "var(--ink-tertiary)")) + '">' + _offEsc(nh.label) + '</text>') : "";
     return '<g class="off-topo-node-group" data-off-jump-node="' + _offEsc(b.nodeId) + '" role="button" tabindex="0" aria-label="查看节点 ' + _offEsc(b.nodeId) + '">' +
-      '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8" class="off-topo-node-bg" />' +
-      '<text x="' + (b.x + 10) + '" y="' + (b.y + 15) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, 24)) + '</text>' +
+      '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8" class="off-topo-node-bg' + hCls + '" />' +
+      '<circle cx="' + (b.x + b.w - 11) + '" cy="' + (b.y + 12) + '" r="3.5" fill="' + dotFill + '" />' +
+      tagTxt +
+      '<text x="' + (b.x + 10) + '" y="' + (b.y + 15) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, nh.label ? 15 : 22)) + '</text>' +
       '<text x="' + (b.x + 10) + '" y="' + (b.y + 27) + '" class="off-topo-node-ip"><title>' + _offEsc(b.ip || "—") + '</title>' + _offEsc(_offTopoTrunc(b.ip || "—", 28)) + '</text>' +
       instSvg +
     '</g>';
@@ -160,7 +180,10 @@ function _buildTopologyDiagramSvg(instances, edges) {
     '<div class="off-topo-legend">' +
       '<span><i style="background:var(--accent)"></i>Prefill / 主路径</span>' +
       '<span><i style="background:var(--success-solid)"></i>Decode</span>' +
-      '<span><i style="background:var(--warn-solid)"></i>Unified / Router</span>' +
+      '<span><i style="background:var(--indigo)"></i>Unified / Router</span>' +
+      '<span><i style="background:var(--success-solid);border-radius:50%"></i>健康</span>' +
+      '<span><i style="background:var(--warn-solid);border-radius:50%"></i>预警</span>' +
+      '<span><i style="background:var(--danger-solid);border-radius:50%"></i>告警</span>' +
       '<span class="off-topo-legend-hint">点击或回车选中节点卡片可跳转节点详情</span>' +
     '</div>' +
     '<div class="off-topo-stage">' +
@@ -195,11 +218,13 @@ async function loadOfflineTopologyView() {
     return;
   }
   try {
-    const [topo, chgResp] = await Promise.all([
+    const [topo, chgResp, nodesResp] = await Promise.all([
       fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/topology/global"),
-      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/topology/changes?limit=100")
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/topology/changes?limit=100"),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/nodes").catch(() => ({ nodes: [] })),
     ]);
     if (viewSeq !== _offTopoViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
+    const nodeById = new Map(((nodesResp && Array.isArray(nodesResp.nodes)) ? nodesResp.nodes : []).map((n) => [String(n.node_id || ""), n]));
     const clusters = Array.isArray(topo.clusters) ? topo.clusters : [];
     const instances = Array.isArray(topo.instances) ? topo.instances : [];
     const edges = Array.isArray(topo.edges) ? topo.edges : [];
@@ -210,7 +235,7 @@ async function loadOfflineTopologyView() {
     const diagramHtml = instances.length
       ? '<div class="off-panel-card">' +
           '<div class="off-panel-card-head"><h4>冻结拓扑视图</h4><span class="off-panel-meta">' + instances.length + ' 实例 · ' + edges.length + ' 连接边</span></div>' +
-          _buildTopologyDiagramSvg(instances, edges) +
+          _buildTopologyDiagramSvg(instances, edges, nodeById) +
         '</div>'
       : "";
 

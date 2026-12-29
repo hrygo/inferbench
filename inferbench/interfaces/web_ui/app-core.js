@@ -229,11 +229,14 @@ function extractErrorMessage(text) {
   if (!raw || /^<!doctype|^<html/i.test(raw)) return "";
   try {
     const parsed = JSON.parse(raw);
-    const detail = parsed && parsed.detail !== undefined
-      ? parsed.detail
-      : (parsed && parsed.error !== undefined ? parsed.error : parsed && parsed.message);
-    if (typeof detail === "string") return detail;
-    if (detail !== undefined) return JSON.stringify(detail);
+    const d = parsed && parsed.detail !== undefined ? parsed.detail : (parsed && parsed.error !== undefined ? parsed.error : parsed && parsed.message);
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) { const ms = d.map((i) => (i && i.msg) ? String(i.msg) : String(i || "")).filter(Boolean); if (ms.length) return ms.join("；"); }
+    if (d && typeof d === "object") {
+      const m = (typeof errorText === "function" && errorText(d)) || String(d.message || d.error || d.code || "").trim();
+      if (m) return d.hint ? (m + "（建议：" + String(d.hint) + "）") : m;
+    }
+    if (d !== undefined) return JSON.stringify(d);
   } catch (err) { /* plain text */ }
   return raw.replace(/\s+/g, " ").slice(0, 320);
 }

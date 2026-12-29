@@ -55,13 +55,23 @@ function renderNodeCard(node) {
     : "—";
   const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + cardsText;
   const skewNum = Number(node.clock_skew_ms);
-  const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 200 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
+  const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 100 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
+  const nh = typeof ibEvaluateNodeHealth === "function" ? ibEvaluateNodeHealth(node) : null;
+  const hbTone = nh && nh.metrics ? nh.metrics.hbTone : "neutral";
+  const hbCls = hbTone === "danger" ? "hb-danger" : (hbTone === "warn" ? "hb-warn" : "");
+  const cardHealthCls = nh
+    ? (nh.level === "danger" ? " is-health-danger" : (nh.level === "warn" ? " is-health-warn" : (nh.level === "ok" ? " is-health-ok" : "")))
+    : "";
 
   const telSummary = node && node.telemetry_summary && typeof node.telemetry_summary === "object" ? node.telemetry_summary : null;
   const alertCount = telSummary ? Number(telSummary.alert_count || 0) : 0;
-  const healthLvl = telSummary ? String(telSummary.health_level || "ok").toLowerCase() : "ok";
-  const alertPill = (alertCount > 0 || healthLvl === "critical" || healthLvl === "warn")
-    ? '<span class="node-tel-pill ' + (healthLvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>'
+  const healthLvl = nh ? nh.level : (telSummary ? String(telSummary.health_level || "ok").toLowerCase() : "ok");
+  const alertTip = nh && nh.reasons.length ? nh.reasons.join(" · ") : "";
+  const showAlertPill = isOnline && (alertCount > 0 || healthLvl === "critical" || healthLvl === "danger" || healthLvl === "warn");
+  const alertIsDanger = healthLvl === "critical" || healthLvl === "danger";
+  const alertPillText = alertCount > 0 ? (alertCount + " 告警") : (alertIsDanger ? "告警" : "预警");
+  const alertPill = showAlertPill
+    ? '<span class="node-tel-pill ' + (alertIsDanger ? "is-danger" : "is-warn") + '" title="' + esc(alertTip || alertPillText) + '">' + esc(alertPillText) + '</span>'
     : "";
   const roles = Array.isArray(caps.roles) ? caps.roles : (Array.isArray(node.roles) ? node.roles : []);
   const isControlHost = Boolean(caps.is_control_host || node.is_control_host || roles.includes("control"));
@@ -113,7 +123,7 @@ function renderNodeCard(node) {
     (lease && lease.expires_at) ? '<span class="node-more-pill node-more-pill--lease" title="实验占用到期时间">至 ' + esc(formatDateTime(lease.expires_at)) + '</span>' : ""
   ].filter(Boolean).join("");
 
-  return '<article class="node-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '">' +
+  return '<article class="node-card' + cardHealthCls + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '"' + (alertTip ? (' title="' + esc(alertTip) + '"') : "") + '>' +
     '<div class="node-head-block">' +
       '<div class="node-head">' +
         '<span class="node-id" title="' + esc(nid) + '">' + esc(nid) + '</span>' +
@@ -126,7 +136,7 @@ function renderNodeCard(node) {
       '<span class="node-meta-right">' +
         '<span class="node-meta-val ' + skewCls + '" title="时钟漂移">' + esc(formatSkew(node.clock_skew_ms)) + '</span>' +
         '<span class="node-meta-sep" aria-hidden="true">·</span>' +
-        '<span class="node-meta-val" title="最后心跳：' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</span>' +
+        '<span class="node-meta-val ' + hbCls + '" title="最后心跳：' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</span>' +
       '</span>' +
     '</div>' +
     renderNodeCompactMetrics(node) +

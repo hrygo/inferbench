@@ -59,6 +59,7 @@ CREATE TABLE mirror_service_telemetry_snapshot (service_id TEXT PRIMARY KEY, pay
 CREATE TABLE mirror_highlight_windows (window_id TEXT PRIMARY KEY, start_ts_ns INTEGER NOT NULL, end_ts_ns INTEGER NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_observability_events (event_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, severity TEXT NOT NULL DEFAULT 'info', node_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
 CREATE TABLE mirror_linked_experiments (record_key TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
+CREATE TABLE mirror_studies (study_id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', topology_mode TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', bundle_json TEXT NOT NULL, scorecard_json TEXT);
 CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
 CREATE INDEX idx_m_events_node_ts ON mirror_observability_events(node_id, ts_ns DESC);
 CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
@@ -484,6 +485,7 @@ class SqliteOfflineSnapshotStore:
         linked_experiments: Sequence[Mapping[str, Any]],
         analysis_summary: Mapping[str, Any],
         instance_metrics_rows: Sequence[Mapping[str, Any]] = (),
+        studies: Sequence[Mapping[str, Any]] = (),
         make_active: bool = False,
         display_name_override: str = "",
         source_cluster_override: str = "",
@@ -677,6 +679,24 @@ class SqliteOfflineSnapshotStore:
                         for idx, x in enumerate(linked_experiments)
                     ],
                 )
+                if studies:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO mirror_studies(study_id, name, status, topology_mode, created_at, updated_at, bundle_json, scorecard_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            (
+                                str((rec.get("study") or {}).get("study_id") or rec.get("study_id") or ""),
+                                str((rec.get("study") or {}).get("name") or rec.get("name") or ""),
+                                str((rec.get("study") or {}).get("status") or rec.get("status") or ""),
+                                str((rec.get("study") or {}).get("topology_mode") or rec.get("topology_mode") or ""),
+                                str((rec.get("study") or {}).get("created_at") or ""),
+                                str((rec.get("study") or {}).get("updated_at") or ""),
+                                _jdumps(dict(rec.get("bundle") or rec)),
+                                _jdumps(dict(rec["scorecard"])) if isinstance(rec.get("scorecard"), Mapping) else None,
+                            )
+                            for rec in studies
+                            if (rec.get("study") or {}).get("study_id") or rec.get("study_id")
+                        ],
+                    )
                 if instance_metrics_rows:
                     conn.executemany(
                         """INSERT OR REPLACE INTO mirror_instance_metrics_summary (
@@ -1139,6 +1159,126 @@ class SqliteOfflineSnapshotStore:
             node_stats = self._agg_node_stats_conn(conn)
             svc_stats = self._agg_service_stats_conn(conn)
             return meta, nodes, services, topo, node_stats, svc_stats
+
+    def list_studies(self, snapshot_id: str) -> list[dict[str, Any]]:
+        """List read-only A/B/N Studies isolated inside this mirror snapshot."""
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "mirror_studies" in tables:
+                rows = conn.execute(
+                    "SELECT study_id, name, status, topology_mode, created_at, updated_at, scorecard_json IS NOT NULL AS has_scorecard "
+                    "FROM mirror_studies ORDER BY updated_at DESC, study_id ASC"
+                ).fetchall()
+                return [
+                    {
+                        "study_id": str(r["study_id"]),
+                        "name": str(r["name"]),
+                        "status": str(r["status"]),
+                        "topology_mode": str(r["topology_mode"]),
+                        "created_at": str(r["created_at"]),
+                        "updated_at": str(r["updated_at"]),
+                        "has_scorecard": bool(r["has_scorecard"]),
+                        "origin": "imported",
+                        "readonly": True,
+                    }
+                    for r in rows
+                ]
+        # Legacy snapshot fallback reading snapshot_dir/studies/*/study_bundle.json
+        snap_dir = self.snapshot_dir(snapshot_id) / "studies"
+        if not snap_dir.is_dir():
+            return []
+        out: list[dict[str, Any]] = []
+        for p in sorted(snap_dir.glob("*/study_bundle.json")):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                st = raw.get("study") or {}
+                out.append({
+                    "study_id": str(st.get("study_id") or p.parent.name),
+                    "name": str(st.get("name") or p.parent.name),
+                    "status": str(st.get("status") or ""),
+                    "topology_mode": str(st.get("topology_mode") or ""),
+                    "created_at": str(st.get("created_at") or ""),
+                    "updated_at": str(st.get("updated_at") or ""),
+                    "has_scorecard": (p.parent / "scorecard_snapshot.json").is_file(),
+                    "origin": "imported",
+                    "readonly": True,
+                })
+            except Exception:
+                continue
+        return out
+
+    def get_study(self, snapshot_id: str, study_id: str) -> dict[str, Any]:
+        """Load one full read-only Study bundle from mirror.db (with legacy disk fallback)."""
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "mirror_studies" in tables:
+                row = conn.execute(
+                    "SELECT bundle_json FROM mirror_studies WHERE study_id = ?", (study_id,)
+                ).fetchone()
+                if row is not None:
+                    data = _jloads(row["bundle_json"], {})
+                    data["data_scope"] = "offline_mirror"
+                    data["readonly"] = True
+                    return data
+        sb_path = self.snapshot_dir(snapshot_id) / "studies" / study_id / "study_bundle.json"
+        if sb_path.is_file():
+            data = json.loads(sb_path.read_text(encoding="utf-8"))
+            data["data_scope"] = "offline_mirror"
+            data["readonly"] = True
+            return data
+        raise KeyError(f"Mirror study not found: {study_id}")
+
+    def get_study_scorecard(
+        self, snapshot_id: str, study_id: str, *, baseline_arm_ref: str | None = None, stage_filter: str | None = None
+    ) -> dict[str, Any]:
+        """Return precomputed scorecard snapshot or self-contained recomputed fallback."""
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "mirror_studies" in tables and not baseline_arm_ref and not stage_filter:
+                row = conn.execute(
+                    "SELECT scorecard_json FROM mirror_studies WHERE study_id = ?", (study_id,)
+                ).fetchone()
+                if row is not None and row["scorecard_json"]:
+                    card = _jloads(row["scorecard_json"], {})
+                    card.setdefault("source", "snapshot")
+                    card["data_scope"] = "offline_mirror"
+                    card["readonly"] = True
+                    return card
+        snap_card = self.snapshot_dir(snapshot_id) / "studies" / study_id / "scorecard_snapshot.json"
+        if snap_card.is_file() and not baseline_arm_ref and not stage_filter:
+            card = json.loads(snap_card.read_text(encoding="utf-8"))
+            card.setdefault("source", "snapshot")
+            card["data_scope"] = "offline_mirror"
+            card["readonly"] = True
+            return card
+        bundle_data = self.get_study(snapshot_id, study_id)
+        study_d = bundle_data.get("study") or {}
+        arms_d = bundle_data.get("arms") or []
+        return {
+            "study_id": study_id,
+            "baseline_arm_id": next((a.get("arm_id") for a in arms_d if a.get("role") == "control"), arms_d[0].get("arm_id") if arms_d else None),
+            "rows": [
+                {
+                    "arm_id": a.get("arm_id"),
+                    "label": a.get("label"),
+                    "role": a.get("role"),
+                    "verdict": a.get("verdict") or "PENDING",
+                    "metrics": ((a.get("verdict_detail") or {}).get("summary") or (a.get("verdict_detail") or {}).get("metrics") or {}),
+                    "ci": {},
+                    "guardrail_checks": [],
+                }
+                for a in arms_d
+            ],
+            "comparability": [],
+            "pareto_views": [],
+            "final_verdict": study_d.get("final_verdict_type") or "PENDING",
+            "ci_status": "not_available",
+            "verdict_detail": {"rationale": study_d.get("verdict_rationale") or ""},
+            "per_atom_breakdown": [],
+            "source": "recomputed_fallback",
+            "data_scope": "offline_mirror",
+            "readonly": True,
+        }
 
     def compare_snapshots(self, left_id: str, right_id: str) -> dict[str, Any]:
         left_meta, left_nodes, left_services, left_topo, left_node_stats, left_svc_stats = self._read_compare_bundle(left_id)

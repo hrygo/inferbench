@@ -94,3 +94,81 @@ function _shorten(str, maxLen) {
   const s = String(str || "");
   return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
 }
+
+function _topoInstanceHealth(inst) {
+  const nodes = typeof state !== "undefined" && state && Array.isArray(state.nodes) ? state.nodes : [];
+  if (typeof ibEvaluateTopoInstanceHealth === "function") {
+    return ibEvaluateTopoInstanceHealth(inst, nodes);
+  }
+  const hs = String((inst && inst.health_status) || "unknown").toLowerCase();
+  const isStale = inst && (inst.lifecycle_state === "stale" || inst.freshness === "stale");
+  if (hs === "unhealthy" || hs === "offline" || hs === "failed" || hs === "critical" || hs === "error") {
+    return { level: "danger", dotCls: "is-danger", badgeTone: "failed", reasons: ["实例异常"], nodeHealth: null, summary: null };
+  }
+  if (hs === "degraded" || hs === "warn" || hs === "warning" || isStale || (inst && inst.freshness === "aging")) {
+    return { level: "warn", dotCls: "is-warn", badgeTone: "draft", reasons: [isStale ? "拓扑已过期" : "状态降级"], nodeHealth: null, summary: null };
+  }
+  if (hs === "healthy" || hs === "ok" || hs === "online" || hs === "active") {
+    return { level: "ok", dotCls: "is-ok", badgeTone: "completed", reasons: [], nodeHealth: null, summary: null };
+  }
+  return { level: "neutral", dotCls: "is-idle", badgeTone: "neutral", reasons: [], nodeHealth: null, summary: null };
+}
+
+function _topoClusterHealth(cluster, instMap) {
+  const rank = { neutral: 0, ok: 1, warn: 2, danger: 3 };
+  let level = "neutral";
+  const reasons = [];
+  const insts = _clusterInstances(cluster, instMap);
+  insts.forEach((inst) => {
+    const h = _topoInstanceHealth(inst);
+    if ((rank[h.level] || 0) > (rank[level] || 0)) level = h.level;
+    h.reasons.forEach((r) => reasons.push(r));
+  });
+  const nodes = typeof state !== "undefined" && state && Array.isArray(state.nodes) ? state.nodes : [];
+  const byId = new Map(nodes.map((n) => [String(n.node_id || ""), n]));
+  (cluster.node_ids || []).forEach((nid) => {
+    const node = byId.get(String(nid));
+    if (node && typeof ibEvaluateNodeHealth === "function") {
+      const nh = ibEvaluateNodeHealth(node);
+      if ((rank[nh.level] || 0) > (rank[level] || 0)) level = nh.level;
+      if (nh.level === "danger" || nh.level === "warn") {
+        nh.reasons.slice(0, 1).forEach((r) => reasons.push(nid + "：" + r));
+      }
+    }
+  });
+  const uniq = Array.from(new Set(reasons));
+  const cardCls = level === "danger" ? " is-health-danger" : (level === "warn" ? " is-health-warn" : "");
+  const badgeHtml = level === "danger"
+    ? '<span class="badge badge--failed" title="' + esc(uniq.join(" · ")) + '">节点告警</span>'
+    : (level === "warn" ? '<span class="badge badge--draft" title="' + esc(uniq.join(" · ")) + '">阈值预警</span>' : "");
+  return { level, reasons: uniq, cardCls, badgeHtml };
+}
+
+function _topoHostChipItem(nid) {
+  const id = String(nid || "");
+  const nodes = typeof state !== "undefined" && state && Array.isArray(state.nodes) ? state.nodes : [];
+  const node = nodes.find((n) => String(n.node_id || "") === id);
+  if (node && typeof ibEvaluateNodeHealth === "function") {
+    const nh = ibEvaluateNodeHealth(node);
+    const mod = nh.level === "danger" ? " topo-host-chip--danger" : (nh.level === "warn" ? " topo-host-chip--warn" : (nh.level === "ok" ? " topo-host-chip--ok" : ""));
+    const tip = nh.reasons.length ? (id + " · " + nh.reasons.join(" · ")) : (id + " · 正常");
+    return { text: id, title: tip, cls: "topo-host-chip" + mod };
+  }
+  return { text: id, title: id, cls: "topo-host-chip" };
+}
+
+function _topoInstanceMetricTagHtml(health) {
+  if (!health || !health.summary) return "";
+  const s = health.summary;
+  const m = (health.nodeHealth && health.nodeHealth.metrics) || {};
+  const bits = [];
+  if (s.hbm_peak_pct !== null && s.hbm_peak_pct !== undefined && Number.isFinite(Number(s.hbm_peak_pct))) {
+    const cls = m.hbmTone === "danger" ? "cap-chip--danger" : (m.hbmTone === "warn" ? "cap-chip--warn" : "");
+    bits.push('<span class="cap-chip ' + cls + '" title="宿主节点 HBM 峰值">HBM ' + esc(Number(s.hbm_peak_pct).toFixed(0)) + '%</span>');
+  }
+  if (s.card_temp_max_c !== null && s.card_temp_max_c !== undefined && Number.isFinite(Number(s.card_temp_max_c))) {
+    const cls = m.tempTone === "danger" ? "cap-chip--danger" : (m.tempTone === "warn" ? "cap-chip--warn" : "");
+    bits.push('<span class="cap-chip ' + cls + '" title="宿主节点峰值温度">' + esc(Math.round(Number(s.card_temp_max_c))) + '°C</span>');
+  }
+  return bits.join("");
+}

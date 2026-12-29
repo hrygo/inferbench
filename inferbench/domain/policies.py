@@ -818,15 +818,23 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
         p0.append(GateCheck("atomic_semantic_scope", False, semantic_scope or "generic", "== full"))
     p0_ok = all(c.passed for c in p0)
     p0_eval = GateEvaluation(GateVerdict.PASS if p0_ok else GateVerdict.FAIL, tuple(p0), "P0_PASS" if p0_ok else "FAIL_GUARDRAIL")
+    _optional_suite_p1 = frozenset({"s2b_hot_cache_hit_rate", "s3_short_ttft_p95_regression_pct"})
     p1_checks: list[GateCheck] = []
     level = "GREEN"
+    measured_p1 = 0
+    missing_required_p1 = False
     for metric, band in policy.p1_slo_targets.items():
         actual = extra.get(metric)
+        if actual is None and metric == "s2b_tpot_p95_ms":
+            actual = result.tpot_p95_ms
         if actual is None:
-            p1_checks.append(GateCheck(metric, False, None, "not_measured", "PENDING"))
-            if level == "GREEN":
-                level = "PENDING"
+            if metric in _optional_suite_p1:
+                p1_checks.append(GateCheck(metric, True, None, "not_in_suite", "N/A"))
+            else:
+                p1_checks.append(GateCheck(metric, False, None, "not_measured", "PENDING"))
+                missing_required_p1 = True
             continue
+        measured_p1 += 1
         val = float(actual)
         if "green_max" in band or "yellow_max" in band:
             green = float(band.get("green_max", band.get("yellow_max")))
@@ -841,7 +849,7 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
         p1_checks.append(GateCheck(metric, state == "GREEN", actual, threshold, state))
         if state == "RED" or (state == "YELLOW" and level == "GREEN"):
             level = state
-    if not p1_checks and policy.p1_slo_targets:
+    if policy.p1_slo_targets and (missing_required_p1 or measured_p1 == 0) and level == "GREEN":
         level = "PENDING"
     p1_verdict = {"GREEN": GateVerdict.PASS, "YELLOW": GateVerdict.WARN, "RED": GateVerdict.FAIL}.get(level, GateVerdict.PENDING)
     p1_eval = GateEvaluation(p1_verdict, tuple(p1_checks), f"P1_{level}")

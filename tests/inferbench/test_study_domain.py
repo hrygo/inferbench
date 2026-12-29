@@ -304,8 +304,9 @@ def test_arm_track_wave_transition_guards_and_rolled_back_terminal():
         for new in WaveStatus:
             assert can_wave_transition(old, new) is (new in allowed)
     assert can_arm_transition(ArmStatus.PENDING, ArmStatus.SWITCHING)
+    assert can_arm_transition(ArmStatus.PENDING, ArmStatus.PREFLIGHT)
     with pytest.raises(ValueError):
-        assert_arm_transition(ArmStatus.PENDING, ArmStatus.PREFLIGHT)
+        assert_arm_transition(ArmStatus.PENDING, ArmStatus.EXECUTING)
     with pytest.raises(ValueError):
         assert_track_transition(TrackStatus.COMPLETED, TrackStatus.RUNNING)
     with pytest.raises(ValueError):

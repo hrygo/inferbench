@@ -25,7 +25,7 @@ function _selectOfflineNodeRowDom(nodeId) {
 function _offTempPill(tempC) {
   const n = _offNum(tempC);
   if (!Number.isFinite(n)) return '<span class="off-temp-pill is-neutral">—</span>';
-  const tone = n >= 78 ? "is-danger" : (n >= 65 ? "is-warn" : "is-ok");
+  const tone = n >= 88 ? "is-danger" : (n >= 80 ? "is-warn" : "is-ok");
   return '<span class="off-temp-pill ' + tone + '">' + Math.round(n) + '°C</span>';
 }
 
@@ -114,11 +114,18 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
 
     const hbmVals = cards.map((c) => _offNum(c && c.hbm_pct)).filter((v) => Number.isFinite(v));
     const utilVals = cards.map((c) => _offNum(c && c.util_pct)).filter((v) => Number.isFinite(v));
-    const hbmPeak = hbmVals.length ? Math.max.apply(null, hbmVals).toFixed(1) + "%" : "—";
+    const hbmPeakNum = hbmVals.length ? Math.max.apply(null, hbmVals) : null;
+    const hbmPeak = hbmPeakNum !== null ? hbmPeakNum.toFixed(1) + "%" : "—";
     const utilAvg = utilVals.length ? (utilVals.reduce((a, b) => a + b, 0) / utilVals.length).toFixed(1) + "%" : "—";
     const kvKey = isRaw ? "engine_kv_cache_usage_pct" : "engine_kv_cache_usage_pct_max";
     const kvVals = points.map((p) => _offNum(p && p[kvKey])).filter((v) => Number.isFinite(v));
-    const kvPeak = kvVals.length ? Math.max.apply(null, kvVals).toFixed(1) + "%" : "—";
+    const kvPeakNum = kvVals.length ? Math.max.apply(null, kvVals) : null;
+    const kvPeak = kvPeakNum !== null ? kvPeakNum.toFixed(1) + "%" : "—";
+    const kpiCls = (t) => (t === "danger" ? " is-danger" : (t === "warn" ? " is-warn" : ""));
+    const valCls = (t) => (t === "danger" ? "is-danger-val" : (t === "warn" ? "is-warn-val" : (t === "ok" ? "is-ok-val" : "")));
+    const hbmT = typeof _offKpiTone === "function" ? _offKpiTone("hbm", hbmPeakNum) : "neutral";
+    const kvT = typeof _offKpiTone === "function" ? _offKpiTone("kv", kvPeakNum) : "neutral";
+    const evT = events.some((e) => ["critical", "error"].includes(String(e.severity || "").toLowerCase())) ? "danger" : (events.some((e) => ["warn", "warning"].includes(String(e.severity || "").toLowerCase())) ? "warn" : "ok");
 
     const chartHtml = renderOfflineSvgChart(
       points,
@@ -182,10 +189,10 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
         '</div>' +
       '</div>' +
       '<div class="off-kpi-grid">' +
-        '<div class="off-kpi-card"><span>末态 HBM 峰值</span><b>' + _offEsc(hbmPeak) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(hbmT) + '"><span>末态 HBM 峰值</span><b class="' + valCls(hbmT) + '">' + _offEsc(hbmPeak) + '</b></div>' +
         '<div class="off-kpi-card"><span>末态卡利用率均值</span><b>' + _offEsc(utilAvg) + '</b></div>' +
-        '<div class="off-kpi-card"><span>窗口 KV Cache 峰值</span><b>' + _offEsc(kvPeak) + '</b></div>' +
-        '<div class="off-kpi-card"><span>加速卡 / 告警事件</span><b>' + _offEsc(cards.length) + ' / ' + _offEsc(events.length) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(kvT) + '"><span>窗口 KV Cache 峰值</span><b class="' + valCls(kvT) + '">' + _offEsc(kvPeak) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(evT) + '"><span>加速卡 / 告警事件</span><b class="' + valCls(evT) + '">' + _offEsc(cards.length) + ' / ' + _offEsc(events.length) + '</b></div>' +
       '</div>' +
       zoomBanner +
       '<div class="off-panel-card">' +

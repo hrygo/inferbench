@@ -147,7 +147,7 @@ def test_repo_transition_guards_are_atomic_for_arm_track_and_wave(tmp_path):
     study, tracks, waves, arms = _create(repo)
     sid, wid, tid, aid = study.study_id, waves[0].wave_id, tracks[0].track_id, arms[1].arm_id
     with pytest.raises(ValueError):
-        repo.update_arm(sid, aid, expected_study_version=1, updates={"status": ArmStatus.PREFLIGHT})
+        repo.update_arm(sid, aid, expected_study_version=1, updates={"status": ArmStatus.EXECUTING})
     assert repo.get_study(sid).study.resource_version == 1
     done = repo.update_track(sid, tid, expected_study_version=1, updates={"status": TrackStatus.COMPLETED})
     assert done.status == TrackStatus.COMPLETED

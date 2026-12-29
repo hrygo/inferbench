@@ -57,13 +57,18 @@ class StudyValidator:
         tracks: Sequence[StudyTrack] | None = None,
         waves: Sequence[StudyWave] | None = None,
         arms: Sequence[StudyArm] | None = None,
+        *,
+        strict: bool = False,
+        known_service_ids: set[str] | frozenset[str] | None = None,
     ) -> ValidationResult:
         if isinstance(study, StudyBundle):
             bundle = study
             study, tracks, waves, arms = bundle.study, bundle.tracks, bundle.waves, bundle.arms
         tracks, waves, arms = list(tracks or []), list(waves or []), list(arms or [])
         out = ValidationResult()
+        effective_strict = bool(strict) or any(str(a.service_id or "").strip() for a in arms)
         self._validate_topology(study, tracks, waves, arms, out)
+        self._validate_suite_and_services(study, arms, out, strict=effective_strict, known_service_ids=known_service_ids)
         self._validate_rules_and_dag(tracks, waves, arms, out)
         self._validate_ofat(study, tracks, arms, out)
         self._validate_engine(arms, out)
@@ -78,6 +83,56 @@ class StudyValidator:
     @staticmethod
     def _warn(out: ValidationResult, code: str, message: str, arm_label: str = "") -> None:
         out.warnings.append(RuleFinding("warning", code, arm_label, message))
+
+    def _validate_suite_and_services(
+        self,
+        study: Study,
+        arms: Sequence[StudyArm],
+        out: ValidationResult,
+        *,
+        strict: bool,
+        known_service_ids: set[str] | frozenset[str] | None,
+    ) -> None:
+        from inferbench.domain.atom_registry import ATOM_DECLARATIONS
+
+        emit = self._err if strict else self._warn
+        for atom_id in study.suite_spec.atoms or ():
+            key = str(atom_id or "").strip()
+            if key == "env_probe":
+                emit(out, "INVALID_SUITE_ATOM", "env_probe is a preflight diagnostic and cannot be a Study workload atom")
+            elif key and key != "cache_cleanup" and key not in ATOM_DECLARATIONS:
+                emit(out, "UNKNOWN_SUITE_ATOM", f"unknown benchmark atom: {key}")
+        # Require non-empty and known service_id on bound/strict specs.
+        seen_by_service: dict[str, list[StudyArm]] = {}
+        for arm in arms:
+            sid = str(arm.service_id or "").strip()
+            if not sid:
+                if strict:
+                    self._warn(out, "MISSING_ARM_SERVICE_ID", f"arm {arm.label} has no bound service_id", arm.label)
+                continue
+            if known_service_ids is not None and sid not in known_service_ids:
+                self._err(out, "UNKNOWN_ARM_SERVICE_ID", f"arm {arm.label} references unknown service_id: {sid}", arm.label)
+            seen_by_service.setdefault(sid, []).append(arm)
+        # Reject identical same-service arms that have zero differentiated parameters.
+        for sid, group in seen_by_service.items():
+            if len(group) < 2:
+                continue
+            sigs: dict[str, str] = {}
+            for arm in group:
+                sig = repr((
+                    sorted((arm.cli_params or {}).items()),
+                    sorted((arm.effective_server_info or {}).items()),
+                    str(arm.engine or ""),
+                ))
+                if sig in sigs:
+                    emit(
+                        out,
+                        "IDENTICAL_SAME_SERVICE_ARMS",
+                        f"arms {sigs[sig]} and {arm.label} share service_id {sid} with identical parameters",
+                        arm.label,
+                    )
+                else:
+                    sigs[sig] = arm.label
 
     def _validate_topology(
         self,

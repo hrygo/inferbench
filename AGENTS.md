@@ -10,7 +10,7 @@ InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU�
 
 ### 1.1 运行时三段架构
 
-- **Control Plane（控制面）**：提供 HTTP/SSE Control API、零构建 8 视图 Web UI（`overview`/`compose`/`studies`/`runs`/`nodes`/`services`/`topology`/`activity`）、SQLite WAL 双库分离（业务库 `inferbench.db` + 遥测库 `telemetry.db`）、规划共享/执行独占租约看门狗、管理员/个人 Token RBAC，以及 `/v1/agent/*` 远程契约与 Skills 分发。
+- **Control Plane（控制面）**：提供 HTTP/SSE Control API、零构建 8 生产视图 + `#offline` 集中式离线工作台 Web UI（`overview`/`compose`/`studies`/`runs`/`nodes`/`services`/`topology`/`activity` + `offline`，统一 `IB_THRESHOLDS` 阈值语义）、SQLite WAL 双库分离（业务库 `inferbench.db` + 遥测库 `telemetry.db`）、规划共享/执行独占租约看门狗、管理员/个人 Token RBAC，以及 `/v1/agent/*` 远程契约与 Skills 分发。
 - **Node Agent（节点执行面）**：运行于各算力节点，负责心跳与 5s 后台遥测采集（硬件单卡 + 容器 netns 内引擎 `/metrics`）、宿主机/容器/K8s 与 SGLang/vLLM/MindIE 拓扑发现、节点租约看门狗、近端发压（`local_agent`）及校验后脱离式自升级（`self-upgrade`）。
 - **Offline Analysis & Evidence Vault（离线分析与证据仓）**：消费统一离线镜像 `inferbench.mirror.v2`（兼容旧 `handback_v2` 分析包），经 `quarantine/` 验签与白名单脱敏后入内容寻址 `vault/` 与 SQLite WAL Warehouse，支持不可变修订与 `≤ 16 KiB` `tuning-evidence-publication/v2` 摘要发布。
 
@@ -23,16 +23,16 @@ InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU�
 ### 1.3 六大核心能力
 
 1. **双模四引擎压测**：`remote` / `local_agent` × `httpx`（基于 `httpx2` 异步 SSE）/ `evalscope` / `sglang_bench` / `vllm_bench`；内置 24 Profile（+ `env_probe`/`cache_cleanup`，100% MECE 映射，含真实 `/v1/embeddings` `/v1/rerank`、多轮对话回放 `conversation_replay`、成对 `logprobs` Parity、分离式 P/D 传输、SLO 拐点搜索与多 LoRA）、26 原子实验、8 套场景配方、5 个预设。
-2. **多臂 A/B/N 对照（Study）**：支持 `two_arm_ab` / `multi_arm_matrix` / `ofat_orthogonal` / `multi_track_tournament`，涵盖声明式校验、Gate-0 Preflight、签名 `gate_token` 切臂门禁、Pareto/记分卡/Finals 及两阶段幂等采纳与回滚。
+2. **多臂 A/B/N 对照（Study）**：支持 `two_arm_ab` / `multi_arm_matrix` / `ofat_orthogonal` / `multi_track_tournament`，涵盖声明式校验、服务绑定 Gate-0 Preflight、`StudyScheduler` 自动调度、`live_reprobe` / 签名 `gate_token` 切臂门禁、3 级 Bootstrap CI / Pareto / 记分卡 / Finals、两阶段幂等采纳与回滚，以及隔离离线镜像只读 Study 报告。
 3. **自动拓扑与全栈遥测**：Hygon/Ascend/NVIDIA 单卡传感器 + 引擎 `/metrics` + K8s/CRI/Docker/多端口 PID 聚合 + SGLang/vLLM/MindIE 并行与 PD 角色识别 + Union-Find 全局图 + `raw`/`1m`/`15m` 降采样与 15s 滑窗。
 4. **离线评测与防降智证据仓**：S0 环境审计、S1 六门禁、统一 500 题 8 维度智能评测、TP4 H1–H6 质量退化根因分诊与不可变证据发布。
 5. **内网离线交付与生命周期运维**：`x86_64`/`aarch64` 统一 `installer`（原样内嵌另一架构完整独立 Agent）与独立 `agent` 包、Apple Silicon 离线分析包、原地升级（静态备份 + 60s 自动回滚）与免 SSH 批量 Agent OTA（金丝雀/并发/CAS 排空/熔断）。
-6. **Agent-First 全入口对齐**：8 生产视图 + 单一集中式 `#offline` 离线工作台、`inferbench` CLI、Control API 与 `tool_contract.json`（113 个工具）及 11 个 Agent Skills 100% 能力对齐。
+6. **Agent-First 全入口对齐**：8 生产视图 + 单一集中式 `#offline` 离线工作台、`inferbench` CLI、Control API 与 `tool_contract.json`（116 个工具）及 11 个 Agent Skills 100% 能力对齐。
 
 ## 2. 核心主流程（端到端状态与数据流）
 
 1. **单次压测闭环**：节点注册/心跳/拓扑发现 → `compose`/`plan`（落 `DRAFT` 与共享 `plan_targets`，绝不发压）→ `confirm`（校验 `If-Match`/`Idempotency-Key`/`X-Actor` 并原子抢占全部目标节点独占租约）→ `RUNNING`（远端或节点近端发压 + 15s 滑窗双写 + HBM ≥ 95% 熔断监控）→ 释放租约 & 不可变归档 → 导出脱敏离线镜像 `inferbench.mirror.v2`。
-2. **多臂 Study 闭环**：`study-create`/`study-validate`（DRAFT）→ 逐臂 Gate-0 Preflight → 签名 `gate_token` 切臂执行（复用真实 Experiment/Run）→ 可比性守卫 + Pareto/记分卡/Finals → 两阶段幂等采纳（`seal → publish`）或崩溃可恢复回滚。
+2. **多臂 Study 闭环**：`study-create`/`study-validate`（DRAFT）→ 逐臂服务绑定 Gate-0 Preflight → `StudyScheduler` 自动调度与 `live_reprobe` / 签名 `gate_token` 切臂执行（复用真实 Experiment/Run）→ 可比性守卫 + 3 级 Bootstrap CI / Pareto / 记分卡 / Finals → 两阶段幂等采纳（`seal → publish`）或崩溃可恢复回滚，并可定向导出至隔离离线镜像只读复盘。
 3. **离线分析与证据发布闭环**：`inferbench.mirror.v2`（兼容旧 `handback_v2` 证据包）→ `quarantine/` 路径校验/SHA-256 验签/白名单脱敏 → `vault/` + Warehouse 单事务提交 → 计算 S0/S1/500 题/TP4 并封板不可变修订 → 导出 `≤ 16 KiB` `tuning-evidence-publication/v2`。
 4. **交付与升级闭环**：两阶段 canonical 打包（先 `agent` 后 `installer` 原样内嵌 opposite `agent`）→ 控制面原地升级（`upgrade-readiness` 门禁 → 停服静态快照 → 切换 + 60s 看门狗/自动回滚）→ 批量 Agent OTA（`upgrade-plan` → 金丝雀 + CAS `drain_wait` → `self-upgrade` 验签与脱离式升级）。
 
@@ -43,10 +43,10 @@ InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU�
 | `inferbench/domain/`, `ports/` | 领域模型、状态机、安全阈值、Study/Upgrade/Topology/Evidence 契约与 Protocol | [inferbench/EGM.md](inferbench/EGM.md) |
 | `inferbench/application/` | 舰队、规划、执行编排、原子目录、Study 编排、拓扑/可观测、Agent OTA、离线分析用例 | [docs/architecture.md](docs/architecture.md) |
 | `inferbench/adapters/` | SQLite WAL 与迁移、多厂商/K8s 采集器、四引擎发压、导出、Vault/Warehouse、v2 发布桥、打包与 SSH 部署 | [inferbench/EGM.md](inferbench/EGM.md) |
-| `inferbench/interfaces/` | Control API（HTTP/SSE）、Node Agent API、CLI、8 生产视图 + `#offline` 集中式离线工作台、`dsh_skills/tool_contract.json`（113 个工具） | [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) |
+| `inferbench/interfaces/` | Control API（HTTP/SSE）、Node Agent API、CLI、8 生产视图 + `#offline` 集中式离线工作台、`dsh_skills/tool_contract.json`（116 个工具） | [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) |
 | `.agents/` | 独立运行时指南 `.agents/AGENTS.md` 与 11 个 Agent Skills（`.agents/skills/`） | [.agents/AGENTS.md](.agents/AGENTS.md) |
 | `deploy/` | 统一安装器、控制面/节点安装与原地升级脚本、`inferbench-service.sh`、systemd 与 `deploy/k8s/` 本地仿真 | [deploy/EGM.md](deploy/EGM.md) · [docs/deployment.md](docs/deployment.md) |
-| `tests/inferbench/` | 111 个 100% 离线测试模块、Clean Architecture 边界门禁、契约/Skills 同步与打包/升级回归 | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| `tests/inferbench/` | 116 个 100% 离线测试模块、Clean Architecture 边界门禁、契约/Skills 同步与打包/升级回归 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | `.github/`, `scripts/`, `docs/` | CI/Release 与跨架构校验脚本、压测上限/浸泡脚本、架构与部署文档及 SVG 资产 | [CONTRIBUTING.md](CONTRIBUTING.md) · [README.md](README.md) |
 
 ## 4. 开发测试与分层模拟测试方法

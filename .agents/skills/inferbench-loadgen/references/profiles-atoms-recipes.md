@@ -1,12 +1,12 @@
 # Profile、原子实验、场景配方与预设速查
 
-## 1. 24 个内置 Profile（+ 零压测 `env_probe`，100% MECE）
+## 1. 24 个内置 Profile（+ 零压测 `env_probe` 与 `cache_cleanup`，100% MECE）
 
 > 历史别名（仅受控兼容并输出弃用告警，不计入 `BUILTIN_PROFILES`）：`soak` → `soak_endurance`、`tp_quality_probe` → `tool_call_gate`、`prefix_cache_zipf` → `kv_cache_eviction_thrash`。
 
 | 分类 | Profile | 典型用途 |
 |---|---|---|
-| 探活/冒烟 | `env_probe`（非 `BUILTIN_PROFILES`）、`smoke` | 零压测探活 `/v1/models` 与基线遥测；低并发首字与非空正文冒烟 |
+| 探活/清理/冒烟 | `env_probe`、`cache_cleanup`（均非 `BUILTIN_PROFILES`）、`smoke` | 零压测探活 `/v1/models` 与基线遥测；臂间/阶段间推理缓存清理与冷却隔离；低并发首字与非空正文冒烟 |
 | 拓扑/A-B/拐点 | `ab`、`slo_knee_point_finder` | 多 Worker `session-affinity` / `round-robin` 对照；自适应二分搜索最大 SLO Goodput 拐点 |
 | KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa` | 冷热对拍、0%/50%/85% 矩阵、工作集驱逐抖动（含 Zipf）、RAG 70% 共享文档问答 |
 | 长程编码/加速 | `coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit`、`multi_lora_adapter_switch` | 多轮编码与 `tool_pause_ms`、树形分支复用、投机解码 diff 阶梯、多 LoRA 适配器动态切换 |
