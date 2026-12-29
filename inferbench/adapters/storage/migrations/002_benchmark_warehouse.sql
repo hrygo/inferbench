@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS bench_intel_results (
     http_ok_count             INTEGER NOT NULL CHECK (http_ok_count BETWEEN 0 AND total_count),
     passed_count              INTEGER NOT NULL CHECK (passed_count BETWEEN 0 AND total_count),
     pass_rate                 REAL CHECK (pass_rate IS NULL OR pass_rate BETWEEN 0 AND 1),
+    intel_score               REAL CHECK (intel_score IS NULL OR intel_score BETWEEN 0 AND 100),
     coded_count               INTEGER,
     coded_pass_rate           REAL CHECK (coded_pass_rate IS NULL OR coded_pass_rate BETWEEN 0 AND 1),
     truncated_count           INTEGER NOT NULL DEFAULT 0 CHECK (truncated_count >= 0),

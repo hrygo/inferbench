@@ -1,0 +1,4 @@
+interface:
+  display_name: "InferBench 周报助手"
+  short_description: "基于 inferbench.mirror.v2、多周历史、v2 摘要与 GitHub 产出离线交互式 HTML5 周报"
+  default_prompt: "运行 scripts/weekly_report/collect_facts.py 采集本周脱敏事实与跨周历史，提炼 narrative.json 并渲染自包含 HTML5 周报。"

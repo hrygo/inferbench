@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Review follow-up for load generation: compute parity top-5 KL on the shared token union with a relative missing-token floor, publish overlap/coverage/step-gap diagnostics, and return `None` when no comparable request pair exists instead of fabricated zero drift.
+- SLO knee search now distinguishes `bracketed`, `lower_bound_failed`, `upper_bound_saturated`, and `budget_exhausted`, reserves `converged=true` for a tolerance-sized bracket, aggregates returned stats across all probe traces, and takes the goodput summary from the same best passing step.
+- Engine capability resolution is the single enforcement point for explicit standalone-engine prerequisites and fixed-engine atoms: `env_probe_and_liveness` accepts only `auto`/`httpx`, rejecting explicit external engines globally and through per-atom overrides.
+- Atom metadata derives eval-archive profiles from declarations, removes the unregistered `intel` response validator, and tests lock the exact five preset stage shapes (including the intentional `tp_quality_probe` → `tool_call_gate` shape), validator/insight registries, and primary-profile consistency; docs and the loadgen Skill describe the corrected semantics.
+
+## 1.4.1 — 2026-12-23
+
+- Release publishing fix: download release artifacts as raw ZIPs and extract them with Python's `zipfile` instead of unzip-stream, whose false data-descriptor match could drop large stored installer archives before publication verification.
+
+## 1.4.0 — 2026-12-23
+
+- MECE release artifacts: publish exactly two unified installers, two full standalone Linux agents, the macOS ARM64 analysis bundle, wheel, sdist and `SHA256SUMS`; each installer embeds the opposite-architecture complete Agent archive byte-for-byte with an embedded manifest and checksums.
+- Full-platform Control seeding: every canonical installer validates its embedded agent bank and automatically seeds x86_64 and aarch64 complete Agents, so heterogeneous nodes deploy without manual upload; legacy `.run` and role/offline-kit profiles remain local-development only.
+- Packaging and verification: adopt shared payload pruning and explicit `agent`/`installer` profiles, add archive integrity/SHA-256 validators plus native x86_64/ARM64 Docker and mixed-architecture delivery gates, and synchronize release notes, deployment docs and all Agent Skills with the eight-asset contract.
+- Operator experience: add Web UI login/topology polish and publish the DeepSeek-V4-Flash router/Kubernetes validation plan; keep current release/version documentation aligned with the new artifact contract.
+
 ## 1.3.0 — 2026-12-23
 
 - Topology-aware atomic routing: add routing policy, classification and metrics models, server-routing metadata with SQLite migration 005, routing-aware discovery and planning, engine capability checks, a shared DP-rank/session/shard executor, a rediscovery API/CLI, and routing summaries with skew warnings in analysis reports.

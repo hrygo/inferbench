@@ -60,13 +60,36 @@ if BaseModel is not None:
 
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
-        kit_tar: str = "inferbench-offline-kit-x86_64.tar.gz"
+        kit_tar: str = "inferbench-installer-x86_64.tar.gz"
         token_file: str | None = None
         cluster_token: str | None = None
+        enroll_code: str | None = None
+        download_from_control: bool = False
         node_id: str | None = None
         host_ip: str | None = None
         vendor: str | None = None
         port: int | None = None
+
+    class EnrollmentCodeCreateRequest(BaseModel):
+        ttl_hours: int = Field(default=24, ge=1, le=72)
+        max_uses: int = Field(default=1, ge=1, le=100)
+        note: str = ""
+
+    class EnrollmentCodeVerifyRequest(BaseModel):
+        enrollment_code: str = ""
+
+    class NodeEnrollRequest(BaseModel):
+        enrollment_code: str = ""
+        node_id: str
+        host_ip: str
+        hostname: str | None = None
+        agent_port: int = 8810
+        arch: str = "x86_64"
+        vendor: str = "hygon"
+        card_count: int = 8
+        capabilities: dict[str, Any] | None = None
+        protocol_version: str = "1.0"
+        agent_version: str = __version__
 
     class NodeDeployAgentRequest(BaseModel):
         node_id: str
@@ -132,18 +155,59 @@ if BaseModel is not None:
         description: str = ""
         overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
         intensity: str = "standard"
+        concurrency_scale: float | None = None
+        sample_scale: float | None = None
         execution_policy: dict[str, Any] = Field(default_factory=dict)
+        strict_policy: bool = False
+        acceptance_criteria: dict[str, Any] = Field(default_factory=dict)
+        topology_auto: bool = True
+        routing_overrides: dict[str, Any] | None = None
         create_draft: bool = True
 
     class WaitJobRequest(BaseModel):
         max_wait_sec: float = 90.0
 
-    class ExportCreateRequest(BaseModel):
+    class MirrorExportCreateRequest(BaseModel):
+        mode: str = "recent_or_all"
+        profile: str = "standard"
+        bundle_label: str = ""
         experiment_ids: list[str] = Field(default_factory=list)
+        exclude_experiment_ids: list[str] = Field(default_factory=list)
+        study_ids: list[str] = Field(default_factory=list)
         node_ids: list[str] = Field(default_factory=list)
         since: str | None = None
         until: str | None = None
-        include_handback_compat: bool = True
+        recent_days: int | None = 7
+        origin: str | None = "local"
+        statuses: list[str] = Field(default_factory=list)
+        include_cluster_state: bool = True
+        include_metrics: bool = True
+        include_experiments: bool = True
+        include_preflight: bool = True
+        metrics_window: str = "24h"
+        metrics_since_ns: int | None = None
+        metrics_until_ns: int | None = None
+        metrics_granularity: str = "auto"
+        include_instance_wide_table: bool = True
+        auto_redact: bool = True
+        sensitivity_mode: str = "internal_raw"
+        include_offline_nodes: bool = False
+        include_stale_services: bool = False
+        dry_run: bool = False
+
+    class MirrorImportCommitRequest(BaseModel):
+        staged_token: str
+        conflict_policy: str = "skip"
+
+    class FlushCacheRequest(BaseModel):
+        target_urls: list[str] = Field(default_factory=list)
+        target_port: int | None = None
+        engine_hint: str = ""
+        load_mode: str = "remote"
+        verify_metrics: bool = True
+        cooldown_sec: int = Field(default=0, ge=0, le=30)
+        timeout_sec: float = Field(default=30.0, ge=1.0, le=60.0)
+        on_failure: str = "warn_and_continue"
 
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
@@ -151,6 +215,9 @@ else:
     NodeSamplerStartRequest = dict  # type: ignore[misc,assignment]
     NodeTopologyReportRequest = dict  # type: ignore[misc,assignment]
     BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
+    EnrollmentCodeCreateRequest = dict  # type: ignore[misc,assignment]
+    EnrollmentCodeVerifyRequest = dict  # type: ignore[misc,assignment]
+    NodeEnrollRequest = dict  # type: ignore[misc,assignment]
     NodeDeployAgentRequest = dict  # type: ignore[misc,assignment]
     NodeSshTestRequest = dict  # type: ignore[misc,assignment]
     StagePlanItem = dict  # type: ignore[misc,assignment]
@@ -158,6 +225,9 @@ else:
     ExperimentComposeRequest = dict  # type: ignore[misc,assignment]
     WaitJobRequest = dict  # type: ignore[misc,assignment]
     ExportCreateRequest = dict  # type: ignore[misc,assignment]
+    FlushCacheRequest = dict  # type: ignore[misc,assignment]
+    MirrorExportCreateRequest = dict  # type: ignore[misc,assignment]
+    MirrorImportCommitRequest = dict  # type: ignore[misc,assignment]
 
 
 def model_to_dict(payload: Any) -> dict[str, Any]:

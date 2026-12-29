@@ -122,6 +122,34 @@ class TestHttpNodeClient(unittest.TestCase):
         renewed = client.renew_lease(node, run_id="run-2", ttl_sec=30)
         self.assertEqual(renewed, Lease(node.node_id, "run-2", "run-2", "control_plane", "", ""))
 
+    def test_http_error_surfaces_agent_detail_message(self) -> None:
+        import io
+        import json
+        import urllib.error
+        from unittest import mock
+
+        from inferbench.ports.transport import NodeTransportError
+
+        client = HttpNodeClient(cluster_token="tok")
+        node = self._node()
+        remote_host = "198.51.100.99"
+        req_url = f"http://{node.host_ip}:{node.agent_port}/v1/collect/metrics"
+        bad_metrics = f"http://{remote_host}:8000/metrics"
+        payload = json.dumps({"detail": f"Disallowed metrics_url: {bad_metrics}"}).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url=req_url,
+            code=400,
+            msg="Bad Request",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(payload),
+        )
+        with mock.patch("urllib.request.OpenerDirector.open", side_effect=http_err):
+            with self.assertRaises(NodeTransportError) as ctx:
+                client.collect_metrics(node, metrics_urls=(bad_metrics,))
+        self.assertEqual(ctx.exception.envelope.code, "AGENT_HTTP_400")
+        self.assertIn("HTTP 400 on /v1/collect/metrics", ctx.exception.envelope.message)
+        self.assertIn("Disallowed metrics_url", ctx.exception.envelope.message)
+
 
 if __name__ == "__main__":
     unittest.main()

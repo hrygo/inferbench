@@ -315,6 +315,54 @@ class TestKubernetesWorkloadDiscovery(unittest.TestCase):
         self.assertTrue(any(url.startswith("http://10.244.0.142:30000") for url in probed_urls))
         self.assertTrue(any(url.startswith("http://10.244.0.143:30000") for url in probed_urls))
 
+    def test_sgl_router_container_is_discovered_without_sglang_args(self) -> None:
+        pod = {
+            "metadata": {
+                "name": "sgl-router-0",
+                "namespace": "inferbench-lab",
+                "uid": "66666666-6666-6666-6666-666666666666",
+                "labels": {"app": "sgl-router"},
+            },
+            "spec": {
+                "nodeName": "gpu-node-1",
+                "containers": [
+                    {
+                        "name": "sgl-router",
+                        "image": "<registry>/sgl-router:<verified-tag>",
+                        "args": [
+                            "--host",
+                            "0.0.0.0",
+                            "--port",
+                            "8000",
+                            "--worker-urls",
+                            "http://127.0.0.1:8001",
+                        ],
+                        "ports": [{"containerPort": 8000}, {"containerPort": 29000}],
+                    }
+                ],
+            },
+            "status": {"phase": "Running", "podIP": "10.244.2.60"},
+        }
+        payloads = {
+            "/api/v1/namespaces/inferbench-lab/pods": json.dumps({"items": [pod]}),
+            "/api/v1/namespaces/inferbench-lab/services": json.dumps({"items": []}),
+            "/api/v1/namespaces/inferbench-lab/endpoints": json.dumps({"items": []}),
+        }
+        getter, _calls = self._getter(payloads)
+        result = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        self.assertEqual(len(result.workloads), 1)
+        workload = result.workloads[0]
+        self.assertEqual(workload.primary_port, 8000)
+        self.assertEqual(workload.extra_ports, (29000,))
+        self.assertEqual(workload.engine_hint, "sglang_router")
+        self.assertEqual(workload.role_hint, "router")
+
     def test_multi_namespace_and_cluster_wide_403_fallback(self) -> None:
         pod_ns_b = _vllm_pod()
         pod_ns_b["metadata"]["namespace"] = "llm-prod"

@@ -1,13 +1,13 @@
 ---
 name: inferbench-loadgen
-description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、19 个原子实验、7 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；不负责节点扩容或离线判分。
+description: InferBench 双模四引擎发压路由与指标口径审计：选择 `remote`/`local_agent` × 四引擎与 24 Profile / 26 原子 / 8 配方，排查离线输入边界，并复核导出快照并发/吞吐/延迟口径；不负责节点扩容或入仓判分。
 ---
 
 # InferBench 双模 × 四引擎发压路由指南
 
-指导 Agent 在调用 `compose` 或 `plan`（Control Plane HTTP API，或本机 `inferbench api` 快捷方式）前正确组合 `load_mode × engine × profile`，避免因网络拓扑、离线依赖缺失或 GIL 瓶颈导致口径失真。
+指导 Agent 在调用 `POST /v1/experiments/compose` 或 `POST /v1/experiments/plan` 前正确组合 `load_mode × engine × profile`，避免因网络拓扑、离线依赖缺失或 GIL 瓶颈导致口径失真。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
+> **远程执行（HTTP API 单真源，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先读包内 `tool_contract.json`（或 `GET /v1/agent/manifest`）。
 
 ## 1. 发压模式（`load_mode`）与四引擎（`engine`）
 
@@ -18,32 +18,31 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
-| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、19 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
-| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
-| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
-| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
+| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、26 原子完整语义、门禁、A/B、长上下文、CoT、P/D 传输、SLO 拐点搜索、多 LoRA、24h 浸泡、臂间缓存清理与真实 `/v1/embeddings` `/v1/rerank`；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
+| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto` 严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
-- 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
+- `engine="auto"`（默认）严格按 26 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 23 个语义特化或内置传输原子（如 `env_probe_and_liveness`、`cache_cleanup`、冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- 多原子组合场景推荐仅使用 `engine="auto"`（按原子最佳）或 `engine="httpx"`（统一内置 `httpx`）；如需对支持多引擎的单个原子切换引擎，可通过 `overrides[atom_id].engine` 指定兼容引擎。
+- 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；`env_probe_and_liveness` / `env_probe` 仅接受 `auto` 或 `httpx`，全局 `engine` 与 `overrides[atom_id].engine` 对显式外部引擎均在 compose 阶段对称拒绝。对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
-- **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
+- **24 个内置 Profile**（另加零压测探活 `env_probe` 与 `cache_cleanup`，与 26 个原子实验达成 100% MECE 一一映射；历史别名 `soak`→`soak_endurance`、`tp_quality_probe`→`tool_call_gate`、`prefix_cache_zipf`→`kv_cache_eviction_thrash` 仅作受控兼容并输出弃用告警）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、数值 Parity（两侧 top-5 并集对称 KL、`top5_overlap_rate`/`logprobs_coverage` 与步数缺失诊断，无可比 pair 时 KL 为 `null`；突发挂起计数）、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、真实 `/v1/embeddings` 与 `/v1/rerank` 协议、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、24h 漂移监控 `soak_endurance`、分离式 `disaggregated_pd_transfer`、自适应二分 `slo_knee_point_finder`（`slo_knee_search.status` 仅 `bracketed` 时 `converged=true`，统计覆盖全轮 traces）及 `multi_lora_adapter_switch`。
+- **26 个原子实验（11 大类）+ 8 套场景配方 + 5 个 `init-spec` 预设**。支持通过 `execution_policy.cache_cleanup_mode`（`off` / `between_stages` / `between_atoms` / `before_cold_stage`）或显式插入 `cache_cleanup` 原子完成臂间/阶段间推理缓存清理与冷却隔离；支持 `intensity="single_stream"`（CLI `--single-stream`）一键锁定全部非探活/清理阶段为 `concurrency=1` 单路基线，并折叠纯并发阶梯；8 个编码与基准原子（`baseline_smoke`、`goodput_concurrency_sweep`、`context_length_ladder`、`prefix_cold_warm_pair`、`reasoning_cot_asymmetric`、`coding_multiturn_session`、`coding_branching_tree`、`spec_decode_code_edit`）均支持 `concurrency_steps` 动态网格（如 `[1, 4, 8]`）。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
-# 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）
-inferbench api atoms --category kv_cache
+# 查看目录与语义矩阵（本地仅需离线查看原子详情时可用 inferbench atoms show）：
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms?category=kv_cache"
 inferbench atoms show prefix_cold_warm_pair
-inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto --preview-only
 
-# 任意 Agent 远程 HTTP 等价写法：
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms?category=kv_cache"
-curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+# 组合规划（engine="auto" 仅对经语义验证的原子启用外部引擎，其余固定 httpx；完整参数见 tool_contract.json）：
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
-  -d '{"node_id":"<id>","recipe_id":"reasoning_model_eval","model":"<m>","engine":"auto","create_draft":false}' \
+  -d '{"node_id":"<id>","recipe_id":"reasoning_model_eval","model":"<m>","engine":"auto","intensity":"standard","concurrency_scale":1.0,"sample_scale":0.5,"strict_policy":true,"create_draft":false}' \
   "$INFERBENCH_CONTROL_URL/v1/experiments/compose"
 ```
 
@@ -51,10 +50,10 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
 
 1. **外部工具就绪度**：
    - `remote`：外部压测器运行在 Control Plane 主机，`plan` 阶段由控制面 fail-closed 校验；不可用时返回错误与 detail。若本机就是控制机，可用 `inferbench toolchain status --require evalscope --require sglang_bench`（按需追加 `--require vllm_bench`）自检；远程 Agent 无需本地 toolchain 检查。
-   - `local_agent`：`GET /v1/nodes`（CLI：`inferbench api nodes`）核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
+   - `local_agent`：`GET /v1/nodes` 核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
 2. **离线输入边界**：
    - 外部适配器默认离线合成/随机负载并设置 HF 离线环境变量。
-   - 精确 token 计数用目标机本地目录 `extra_params.tokenizer_path`；EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
+   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定（全局或 `overrides[atom_id].engine`）会在 compose/plan 被拒。`model` 为本地路径时也会校验执行主机可见且含 tokenizer 文件，有效则自动以该目录作为 `--tokenizer`，无效则同样跳过/拒绝。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
    - 仅经人工明确批准后才允许 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
    - 便携包限制：`sglang_bench` 便携包仅支持 `dataset_name=random-ids`；`evalscope` 便携包支持合成 prompt 与本地 tokenizer。
 3. **高并发发压机与 `worker_processes` 选择规则**：
@@ -63,3 +62,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
      - 闭环高并发吞吐扫描：`concurrency <= 32` 用 `1`；`33..128` 用 `min(2, usable_cpus)`；`129..256` 用 `min(4, usable_cpus)`；`> 256` 用 `min(8, usable_cpus)`（多进程分片 `httpx_multiprocess` 绕开 GIL，受限沙箱自动回退单进程）。
    - 可运行 `python3 scripts/bench_httpx_client_ceiling.py --worker-processes 1,2,4,8 --concurrencies 16,64,128` 实测目标发压机事件循环 lag 与吞吐拐点。
 4. **隐私与落盘红线**：逐请求明细仅记录 `template_id`、`prompt_sha256`、`prompt_tokens` 与延迟指标，**严禁落盘 256K 原始 prompt 正文**（`FORBIDDEN_TRACE_BODY_KEYS`）。
+
+## 4. 实验导出快照的事后口径复核
+
+收到实验导出快照并询问并发拐点、吞吐/延迟失真或客户端/服务端归因时，按 [references/metric-audit.md](references/metric-audit.md) 做只读审计：先对齐 `stage_name`、实际并发与 trace 复算 max in-flight，再核对 intensity/warmup/goodput 口径；外部引擎失败按 `inferbench-qa` 的 `ErrorEnvelope` 流程分诊，需要入库/判分再转 `inferbench-analysis`。交付时把原始报告值、复算值、确定证据与未证实的假设分开，并对 Issue/报告脱敏。

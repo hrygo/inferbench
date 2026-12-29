@@ -1,4 +1,4 @@
 interface:
-  display_name: "InferBench Admin"
-  short_description: "Manage users, roles, and personal tokens"
-  default_prompt: "Check my admin identity and manage InferBench users and personal tokens."
+  display_name: "InferBench 用户与权限管理"
+  short_description: "管理控制面用户、角色、个人 Token 创建/轮换/启停与接入交付"
+  default_prompt: "先通过 GET /v1/me 核验管理员身份，再管理 InferBench 用户与个人 Token。"

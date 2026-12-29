@@ -205,7 +205,7 @@ def _legacy_policy(
     except ValueError as exc:
         raise ValueError(f"Legacy routing configuration conflict: {exc}") from exc
     raw_mode = str(extra.get("dp_rank_mode") or "").strip().lower()
-    if str(getattr(spec, "profile", "")) == "env_probe":
+    if str(getattr(spec, "profile", "")) in ("env_probe", "cache_cleanup"):
         return DPRoutingPolicy(), "service_topology", warnings, None
     has_session_key = any(
         str((r.get("user_id") if isinstance(r, Mapping) else getattr(r, "user_id", "")) or "").strip()

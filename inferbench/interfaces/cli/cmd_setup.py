@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import io
 import json
 import os
 import stat
@@ -13,12 +12,13 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from inferbench.interfaces.cli.control_client import (
+from inferbench.interfaces.cli.client_env import (
     DEFAULT_USER_CLIENT_ENV_PATH,
     ControlApiError,
-    ControlPlaneHttpClient,
+    MinimalControlClient,
     load_client_env,
 )
+from inferbench.interfaces.cli.skills_sync import sync_remote_skills_bundle
 
 
 def _default_user_skills_dir() -> Path:
@@ -70,62 +70,6 @@ def _write_user_env_file(target: Path, control_url: str, token: str, skills_dir:
     os.replace(tmp, target)
 
 
-def _clear_symlink_chain(skills_root: Path, rel: Path) -> None:
-    """Unlink pre-existing symlinks inside ``skills_root`` (e.g. from install-control.sh)."""
-    cur = skills_root
-    for part in rel.parts:
-        cur = cur / part
-        if cur.is_symlink():
-            cur.unlink()
-
-
-def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) -> dict[str, Any]:
-    """Download `/v1/agent/bundle` and safely extract `AGENTS.md` + `inferbench-*` skills."""
-    raw = client.fetch_agent_bundle_bytes()
-    skills_root = skills_dir.expanduser().resolve()
-    skills_root.mkdir(parents=True, exist_ok=True)
-    agents_md_target: Path | None = None
-    synced_skills: set[str] = set()
-
-    with zipfile.ZipFile(io.BytesIO(raw), "r") as archive:
-        for info in archive.infolist():
-            if info.is_dir():
-                continue
-            if stat.S_ISLNK(info.external_attr >> 16):
-                raise ValueError(f"Unsafe symlink in remote skills bundle: {info.filename}")
-            rel = Path(info.filename)
-            if rel.is_absolute() or ".." in rel.parts:
-                raise ValueError(f"Unsafe path in remote skills bundle: {info.filename}")
-            if rel.as_posix() == "AGENTS.md":
-                # Mirror the documented `unzip -d .agents/skills` layout: the user then
-                # moves AGENTS.md to the working-directory root (PR #42 onboarding flow).
-                _clear_symlink_chain(skills_root, Path("AGENTS.md"))
-                dest = (skills_root / "AGENTS.md").resolve()
-                if not dest.is_relative_to(skills_root):
-                    raise ValueError(f"Unsafe AGENTS.md target: {info.filename}")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(archive.read(info))
-                agents_md_target = dest
-                continue
-            if not rel.parts or not rel.parts[0].startswith("inferbench-"):
-                continue
-            _clear_symlink_chain(skills_root, rel)
-            dest = (skills_root / rel).resolve()
-            if not dest.is_relative_to(skills_root):
-                raise ValueError(f"Unsafe skill path in bundle: {info.filename}")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(archive.read(info))
-            synced_skills.add(rel.parts[0])
-
-    return {
-        "synced": True,
-        "skills_dir": str(skills_root),
-        "agents_md": str(agents_md_target) if agents_md_target else None,
-        "skill_count": len(synced_skills),
-        "skills": sorted(synced_skills),
-    }
-
-
 def cmd_setup(args: argparse.Namespace) -> int:
     try:
         existing = load_client_env()
@@ -141,7 +85,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         sync_enabled = not bool(getattr(args, "no_sync_skills", False))
         target = Path(args.output).expanduser() if args.output else DEFAULT_USER_CLIENT_ENV_PATH
 
-        client = ControlPlaneHttpClient(
+        client = MinimalControlClient(
             base_url=control_url,
             cluster_token=token,
             actor="human",
@@ -157,7 +101,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
             sync_target = Path(explicit_skills_dir).expanduser() if explicit_skills_dir else _default_user_skills_dir()
             try:
                 skills_sync = sync_remote_skills_bundle(client, sync_target)
-                effective_skills_dir = skills_sync["skills_dir"]
+                if skills_sync.get("synced") or skills_sync.get("up_to_date"):
+                    effective_skills_dir = str(skills_sync.get("skills_dir") or effective_skills_dir)
             except (ControlApiError, zipfile.BadZipFile, OSError, ValueError) as exc:
                 skills_sync = {"synced": False, "reason": str(exc)}
 

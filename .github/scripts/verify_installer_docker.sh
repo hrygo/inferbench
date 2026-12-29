@@ -10,8 +10,8 @@ set -euo pipefail
 # 5. verify all nodes are online and `doctor --strict` passes on every node.
 #
 # Required:
-#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-<arch>-<date>.tar.gz
-#   INFERBENCH_AGENT_ARCHIVE=/path/to/inferbench-agent-<arch>-<date>.tar.gz
+#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-<arch>-<version>-<date>.tar.gz
+#   INFERBENCH_AGENT_ARCHIVE=/path/to/inferbench-agent-<arch>-<version>-<date>.tar.gz
 
 INSTALLER="${INFERBENCH_INSTALLER_ARCHIVE:-}"
 AGENT_INSTALLER="${INFERBENCH_AGENT_ARCHIVE:-}"
@@ -43,7 +43,7 @@ case "$INSTALLER_NAME" in
     VENDOR="hygon"
     ;;
   *)
-    die "installer archive must match inferbench-installer-<arch>-<date>.tar.gz: $INSTALLER_NAME"
+    die "installer archive must match inferbench-installer-<arch>-<version>-<date>.tar.gz: $INSTALLER_NAME"
     ;;
 esac
 
@@ -77,11 +77,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[1/6] Checking archive integrity ..."
+echo "[1/7] Checking archive integrity ..."
 tar -tzf "$INSTALLER" >/dev/null
 tar -tzf "$AGENT_INSTALLER" >/dev/null
 
-echo "[2/6] Starting isolated containers (${DOCKER_PLATFORM}) ..."
+echo "[2/7] Starting isolated containers (${DOCKER_PLATFORM}) ..."
 docker network create "$NETWORK" >/dev/null
 for spec in \
   "${CONTROL}:control-node" \
@@ -102,7 +102,7 @@ docker cp "$INSTALLER" "$CONTROL:/tmp/$INSTALLER_NAME"
 docker cp "$AGENT_INSTALLER" "$CONTROL:/tmp/$AGENT_INSTALLER_NAME"
 docker cp "$AGENT_INSTALLER" "$AGENT_NODE:/tmp/$AGENT_INSTALLER_NAME"
 
-echo "[3/6] Installing all-in-one control plane and local agent ..."
+echo "[3/7] Installing all-in-one control plane and local agent ..."
 docker exec "$CONTROL" bash -c '
 set -euo pipefail
 ARCHIVE="/tmp/$1"
@@ -125,11 +125,82 @@ bash deploy/install-inferbench.sh --kit-tar "$ARCHIVE" \
 docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench doctor --strict' \
   | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
 
-echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
+OPPOSITE_ARCH="aarch64"
+if [[ "$EXPECTED_ARCH" == "aarch64" ]]; then OPPOSITE_ARCH="x86_64"; fi
+echo "[3/7] Verifying installer seeded complete $EXPECTED_ARCH + $OPPOSITE_ARCH agent packages ..."
+docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+test -d "$INFERBENCH_AGENT_PACKAGES_DIR"
+for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
+  test -f "$archive"
+  tar -tzf "$archive" >/dev/null
+done
+'
+CONTAINER_PY="/opt/inferbench/current/runtime/bin/python3"
+
+ib_http() {
+  local method="$1" path="$2" body_file="${3:-}" raw_file="${4:-}" timeout="${5:-95}"
+  docker exec -i "$CONTROL" "$CONTAINER_PY" - "$method" "$path" "$body_file" "$raw_file" "$timeout" <<'PY'
+import pathlib, sys, urllib.request
+method, path, body_file, raw_file, timeout = sys.argv[1:6]
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+headers = {"X-Cluster-Token": tok, "X-Actor": "human"}
+data = None
+if raw_file:
+    p = pathlib.Path(raw_file)
+    data = p.read_bytes()
+    headers["Content-Type"] = "application/octet-stream"
+    headers["X-Filename"] = p.name
+elif body_file:
+    data = pathlib.Path(body_file).read_bytes()
+    headers["Content-Type"] = "application/json"
+req = urllib.request.Request(f"http://127.0.0.1:8800{path}", data=data, headers=headers, method=method)
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=float(timeout)) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+}
+
+for arch in "$EXPECTED_ARCH" "$OPPOSITE_ARCH"; do
+  ib_http GET "/v1/nodes/agent-packages?arch=$arch" | python3 -c '
+import json
+import sys
+
+arch = sys.argv[1]
+data = json.load(sys.stdin)
+packages = data["packages"]
+assert packages, data
+# --arch ranks matching packages first; it remains a discovery view over the
+# complete seeded bank. The first result must therefore be this architecture.
+assert packages[0]["arch"] == arch, packages
+assert packages[0]["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")), packages
+assert any(package["arch"] == arch for package in packages), packages
+' "$arch"
+done
+docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+# PR90 intentionally stops copying installer archives into the package bank.
+# The bank seeded by an all-in-one install holds both complete Agent packages.
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$1-*.tar.gz" -print -quit)"
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$2-*.tar.gz" -print -quit)"
+test -z "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-*.tar.gz" -print -quit)"
+' sh "$EXPECTED_ARCH" "$OPPOSITE_ARCH"
+
+echo "[4/7] Preparing SSH node and uploading per-architecture packages ..."
 docker exec "$CONTROL" sh -c \
-  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client' >/dev/null
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-client' >/dev/null &
+pid_ssh_client=$!
 docker exec "$SSH_NODE" sh -c \
-  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server' >/dev/null
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server' >/dev/null &
+pid_ssh_server=$!
+wait "$pid_ssh_client"
+wait "$pid_ssh_server"
 
 umask 077
 SSH_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
@@ -142,59 +213,61 @@ docker cp "$WORK_DIR/ssh-password" "$CONTROL:/tmp/inferbench-smoke-ssh.pw"
 docker exec "$CONTROL" chmod 600 /tmp/inferbench-smoke-ssh.pw
 
 UPLOADED_UNIFIED_PATH="$(
-  docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api upload-agent-package --file "/tmp/$1" --filename "$1"
-' sh "$INSTALLER_NAME" | python3 -c '
+  ib_http POST "/v1/system/installer-packages/upload?filename=$INSTALLER_NAME" "" "/tmp/$INSTALLER_NAME" 120 | python3 -c '
 import json
 import sys
 
 data = json.load(sys.stdin)
 path = data.get("path", "")
+assert data.get("filename") == sys.argv[1], data
+assert data.get("arch") == sys.argv[2], data
 assert isinstance(path, str) and path, data
 print(path)
-'
+' "$INSTALLER_NAME" "$EXPECTED_ARCH"
 )"
-[[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "upload-agent-package returned empty path"
+[[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "installer-package upload returned empty path"
 
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api upload-agent-package --file "/tmp/$1" --filename "$1" >/dev/null
-inferbench api agent-packages --arch "$2"
-' sh "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
+ib_http GET "/v1/system/installer-packages" | python3 -c '
 import json
 import sys
 
-expected_arch, installer_name, agent_name = sys.argv[1:]
+name, arch = sys.argv[1:3]
+data = json.load(sys.stdin)
+packages = {item["filename"]: item for item in data.get("packages", [])}
+assert name in packages, packages
+assert packages[name]["arch"] == arch, packages[name]
+' "$INSTALLER_NAME" "$EXPECTED_ARCH"
+
+ib_http POST "/v1/nodes/agent-packages/upload?filename=$AGENT_INSTALLER_NAME" "" "/tmp/$AGENT_INSTALLER_NAME" 120 >/dev/null
+ib_http GET "/v1/nodes/agent-packages?arch=$EXPECTED_ARCH" | python3 -c '
+import json
+import sys
+
+expected_arch, agent_name = sys.argv[1:]
 data = json.load(sys.stdin)
 packages = {item["filename"]: item for item in data["packages"]}
-assert installer_name in packages, packages
 assert agent_name in packages, packages
-assert packages[installer_name]["arch"] == expected_arch, packages[installer_name]
 assert packages[agent_name]["arch"] == expected_arch, packages[agent_name]
-' "$EXPECTED_ARCH" "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME"
+assert not any(name.startswith("inferbench-installer-") for name in packages), packages
+' "$EXPECTED_ARCH" "$AGENT_INSTALLER_NAME"
 
 SSH_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$SSH_NODE")"
 AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$AGENT_NODE")"
 [[ -n "$SSH_NODE_IP" ]] || die "failed to resolve SSH node IP"
 [[ -n "$AGENT_NODE_IP" ]] || die "failed to resolve agent node IP"
 
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api ssh-test \
-  --ssh-host "$1" \
-  --ssh-user root \
-  --ssh-password-file /tmp/inferbench-smoke-ssh.pw
-' sh "$SSH_NODE_IP" | python3 -c '
+SSH_TEST_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$SSH_NODE_IP" <<'PY'
+import json, pathlib, sys, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+pw = pathlib.Path("/tmp/inferbench-smoke-ssh.pw").read_text().strip()
+payload = json.dumps({"ssh_host": sys.argv[1], "ssh_user": "root", "ssh_password": pw}).encode("utf-8")
+req = urllib.request.Request("http://127.0.0.1:8800/v1/nodes/ssh-test", data=payload, headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+)"
+printf '%s' "$SSH_TEST_RAW" | python3 -c '
 import json
 import sys
 
@@ -205,23 +278,29 @@ assert data["uid"] == 0 and data["is_root"] is True, data
 assert data["arch"] == expected_arch, data
 ' "$EXPECTED_ARCH"
 
-echo "[5/6] Deploying unified installer via Control Plane SSH API ..."
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api deploy-agent \
-  --node-id node-ssh \
-  --host-ip "$1" \
-  --ssh-user root \
-  --arch "$2" \
-  --vendor "$3" \
-  --target-control-url "http://$4:8800" \
-  --package-path "$5" \
-  --ssh-password-file /tmp/inferbench-smoke-ssh.pw \
-  --wait --max-wait 90
-' sh "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" | python3 -c '
+echo "[5/7] Deploying unified installer via Control Plane SSH API ..."
+DEPLOY_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" <<'PY'
+import json, pathlib, sys, time, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+host_ip, arch, vendor, ctrl, pkg_path = sys.argv[1:6]
+pw = pathlib.Path("/tmp/inferbench-smoke-ssh.pw").read_text().strip()
+payload = json.dumps({"node_id": "node-ssh", "host_ip": host_ip, "ssh_host": host_ip, "ssh_user": "root", "arch": arch, "vendor": vendor, "control_url": f"http://{ctrl}:8800", "package_path": pkg_path, "ssh_password": pw}).encode("utf-8")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req = urllib.request.Request("http://127.0.0.1:8800/v1/nodes/deploy-agent", data=payload, headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with opener.open(req, timeout=95) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+did = data.get("deploy_id", "")
+deadline = time.monotonic() + 90.0
+while str(data.get("status", "")).lower() == "running" and did and time.monotonic() < deadline:
+    time.sleep(1.5)
+    poll = urllib.request.Request(f"http://127.0.0.1:8800/v1/nodes/deploy-agent/{did}", headers={"X-Cluster-Token": tok})
+    with opener.open(poll, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+sys.stdout.write(json.dumps(data))
+PY
+)"
+printf '%s' "$DEPLOY_RAW" | python3 -c '
 import json
 import sys
 
@@ -232,7 +311,7 @@ assert data["agent_verified"] is True, data
 assert data["package_name"] == sys.argv[1], data
 ' "$INSTALLER_NAME"
 
-echo "[6/6] Installing dedicated agent archive on a third node ..."
+echo "[6/7] Installing dedicated agent archive on a third node ..."
 docker exec "$CONTROL" sh -c \
   'set -a; . /etc/inferbench/control.env; set +a; printf "%s\n" "$INFERBENCH_CLUSTER_TOKEN"' \
   | docker exec -i "$AGENT_NODE" sh -c 'umask 077; cat > /root/inferbench.token'
@@ -268,8 +347,7 @@ for container in "$CONTROL" "$SSH_NODE" "$AGENT_NODE"; do
   docker exec "$container" /opt/inferbench/bin/inferbench-service agent status >/dev/null
 done
 
-docker exec "$CONTROL" sh -c \
-  'set -a; . /etc/inferbench/control.env; set +a; inferbench api health' \
+ib_http GET "/v1/health" \
   | python3 -c '
 import json
 import sys
@@ -279,8 +357,7 @@ assert data["status"] == "ok", data
 assert data["node_count"] == 3, data
 '
 
-docker exec "$CONTROL" sh -c \
-  'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
+ib_http GET "/v1/nodes" \
   | python3 -c '
 import json
 import sys
@@ -292,5 +369,55 @@ for node_id in ("control-node", "node-ssh", "node-agent"):
     node = nodes[node_id]
     assert node["status"] == "online", node
     assert node["arch"] == expected_arch, node
-print("Docker installer smoke passed: 3 nodes online, all doctor --strict checks PASS")
+' "$EXPECTED_ARCH"
+
+echo "[7/7] Verifying in-place Control Plane platform upgrade closed loop ..."
+UPGRADE_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$INSTALLER_NAME" <<'PY'
+import json, pathlib, sys, time, urllib.error, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+pkg = sys.argv[1]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req = urllib.request.Request("http://127.0.0.1:8800/v1/system/platform-upgrade", data=json.dumps({"package_filename": pkg}).encode("utf-8"), headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with opener.open(req, timeout=30) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+deadline = time.monotonic() + 120.0
+while str(data.get("status", "")).lower() in {"pending", "running", "in_progress", "restarting", "queued", ""} and time.monotonic() < deadline:
+    time.sleep(2.0)
+    try:
+        poll = urllib.request.Request("http://127.0.0.1:8800/v1/system/platform-upgrade/status", headers={"X-Cluster-Token": tok})
+        with opener.open(poll, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (OSError, urllib.error.URLError):
+        continue
+sys.stdout.write(json.dumps(data))
+PY
+)"
+printf '%s' "$UPGRADE_RAW" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+assert data.get("status") == "succeeded", data
+assert data.get("package_filename") == sys.argv[1], data
+' "$INSTALLER_NAME"
+
+docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench doctor --strict' \
+  | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
+docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service control status >/dev/null
+docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service agent status >/dev/null
+
+ib_http GET "/v1/nodes" \
+  | python3 -c '
+import json
+import sys
+
+expected_arch = sys.argv[1]
+nodes = {node["node_id"]: node for node in json.load(sys.stdin)}
+for node_id in ("control-node", "node-ssh", "node-agent"):
+    assert node_id in nodes, (node_id, nodes)
+    node = nodes[node_id]
+    assert node["status"] == "online", node
+    assert node["arch"] == expected_arch, node
+print("Docker installer smoke passed: 3 nodes online, in-place platform upgrade succeeded, all doctor --strict checks PASS")
 ' "$EXPECTED_ARCH"

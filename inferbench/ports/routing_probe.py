@@ -21,6 +21,8 @@ class RoutingProbeResult:
     warnings: tuple[str, ...] = ()
     skipped_due_auth: bool = False
     conflict: bool = False
+    cross_rank_isolation_ok: bool | None = None
+    cross_rank_detail: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +37,8 @@ class RoutingProbeResult:
             "warnings": list(self.warnings),
             "skipped_due_auth": self.skipped_due_auth,
             "conflict": self.conflict,
+            "cross_rank_isolation_ok": self.cross_rank_isolation_ok,
+            "cross_rank_detail": self.cross_rank_detail,
         }
 
 
@@ -50,6 +54,7 @@ class RoutingProbePort(Protocol):
         timeout_sec: float = 3.0,
         engine: str = "",
         wire_mode: str = "",
+        verify_cross_rank_isolation: bool = False,
     ) -> RoutingProbeResult:
         ...
 

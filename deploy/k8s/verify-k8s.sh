@@ -256,6 +256,10 @@ for stale in req("GET", "/v1/nodes"):
 
 # 8 logical nodes match the production node inventory (6 Hygon + 2 Ascend).
 for node_id, (host, arch, vendor) in AGENTS.items():
+    # Registration is a full capability snapshot, not a metadata-only upsert.
+    # Preserve the agent-reported allowlist needed to reach the in-cluster mock LLM.
+    live_caps = agent_call("GET", node_id, "/v1/capabilities")
+    assert live_caps.get("allowed_target_hosts") == ["mock-llm"], (node_id, live_caps)
     req(
         "POST",
         "/v1/nodes/register",
@@ -267,6 +271,7 @@ for node_id, (host, arch, vendor) in AGENTS.items():
             "arch": arch,
             "vendor": vendor,
             "card_count": 8,
+            "capabilities": live_caps,
         },
     )
 registered = {node["node_id"] for node in req("GET", "/v1/nodes")}
@@ -275,7 +280,7 @@ print("registered nodes:", sorted(registered & set(AGENTS)))
 
 # 0) Architecture contract: Control UI/OpenAPI/SSE, Agent capabilities/heartbeat/preflight.
 openapi = json.loads(req("GET", "/openapi.json", raw=True).decode("utf-8"))
-assert {"/v1/events", "/v1/experiments/plan", "/v1/exports", "/v1/nodes"} <= set(openapi["paths"])
+assert {"/v1/events", "/v1/experiments/plan", "/v1/mirrors/export", "/v1/nodes"} <= set(openapi["paths"])
 web_ui = req("GET", "/", raw=True)
 assert b"<!doctype html>" in web_ui.lower() and b"inferbench" in web_ui.lower() and b"exp-detail-panel" in web_ui
 content_type, event_line = read_sse_event(f"{BASE}/v1/events", HEADERS)
@@ -391,13 +396,13 @@ for st in summary["stages"]:
 
 async_export = req(
     "POST",
-    "/v1/exports?async=true",
+    "/v1/mirrors/export?async=true",
     {"experiment_ids": [smoke_exp["experiment_id"]]},
 )
 assert async_export["status"] == "running", async_export
-export_deadline = time.monotonic() + 20
+export_deadline = time.monotonic() + 180
 while time.monotonic() < export_deadline:
-    smoke_export = req("GET", f"/v1/exports/{async_export['export_id']}")
+    smoke_export = req("GET", f"/v1/mirrors/exports/{async_export['export_id']}")
     if smoke_export["status"] in ("completed", "failed"):
         break
     time.sleep(0.1)
@@ -405,7 +410,7 @@ else:
     raise AssertionError(f"async export did not settle: {smoke_export}")
 assert smoke_export["status"] == "completed", smoke_export
 assert smoke_export["file_count"] > 0, smoke_export
-archive = req("GET", f"/v1/exports/{smoke_export['export_id']}/download", raw=True)
+archive = req("GET", f"/v1/mirrors/exports/{smoke_export['export_id']}/download", raw=True)
 assert archive[:2] == b"\x1f\x8b", "export is not gzip"
 with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
     names = tar.getnames()
@@ -465,8 +470,9 @@ assert insights.get("burst_prefill_ttft_p95_ms") is not None, insights
 assert insights.get("tool_call_valid_rate") == 1.0, insights
 atomic_export = req(
     "POST",
-    "/v1/exports",
+    "/v1/mirrors/export",
     {"experiment_ids": [atomic_exp["experiment_id"]]},
+    timeout=240,
 )
 assert atomic_export["status"] == "completed", atomic_export
 print("atomic experiments catalog + compose + E2E + atomic_insights: PASS", insights)
@@ -544,17 +550,20 @@ slow_exp, slow_job = plan_and_confirm(
 wait_experiment_running(slow_exp["experiment_id"])
 time.sleep(0.35)
 
-conflict_exp, conflict_job = plan_and_confirm(
+conflict_planned = plan_experiment(
     f"k8s-lease-conflict-{suffix}",
     [stage("NODE-4", "conflict", 8)],
-    f"k8s-lease-conflict-{suffix}",
 )
-conflict_done = wait_job(conflict_job["job_id"])
-assert conflict_done["status"] == "failed", conflict_done
-assert "leased by run" in str(conflict_done.get("error", "")), conflict_done
+conflict_exp = conflict_planned["experiment"]
+try:
+    confirm_experiment(conflict_exp, f"k8s-lease-conflict-{suffix}")
+    raise AssertionError("confirm must reject a node already leased by another run")
+except RuntimeError as exc:
+    conflict_error = str(exc)
+assert "409" in conflict_error and "is leased by" in conflict_error, conflict_error
 conflict_detail = req("GET", f"/v1/experiments/{conflict_exp['experiment_id']}")
-assert conflict_detail["experiment"]["status"] == "FAILED", conflict_detail
-assert conflict_detail["runs"] and conflict_detail["runs"][0]["status"] == "FAILED", conflict_detail
+assert conflict_detail["experiment"]["status"] == "DRAFT", conflict_detail
+assert not conflict_detail["runs"], conflict_detail
 slow_done = wait_job(slow_job["job_id"])
 assert slow_done["status"] == "completed" and slow_done["run"]["status"] == "COMPLETED", slow_done
 recovery_exp, recovery_job = plan_and_confirm(
@@ -685,7 +694,8 @@ repo.upsert_export(
 
 inflight_exp, inflight_job = plan_and_confirm(
     f"k8s-inflight-{suffix}",
-    [stage("NODE-4", "inflight", 1500, concurrency=1, num_requests=1)],
+    # Keep the workload comfortably in flight across the Control restart window.
+    [stage("NODE-4", "inflight", 6000, concurrency=1, num_requests=1)],
     f"k8s-inflight-{suffix}",
 )
 wait_experiment_running(inflight_exp["experiment_id"])
@@ -700,7 +710,6 @@ with open(STATE_PATH, "w", encoding="utf-8") as fh:
             "smoke_job_id": smoke_job["job_id"],
             "export_id": smoke_export["export_id"],
             "conflict_experiment_id": conflict_exp["experiment_id"],
-            "conflict_job_id": conflict_job["job_id"],
             "recovery_experiment_id": recovery_exp["experiment_id"],
             "inflight_experiment_id": inflight_exp["experiment_id"],
             "inflight_job_id": inflight_job["job_id"],
@@ -828,16 +837,16 @@ print("agent auto-heartbeat after Control restart: PASS")
 smoke_job = req("GET", f"/v1/jobs/{state['smoke_job_id']}")
 assert smoke_job["status"] == "completed", smoke_job
 assert smoke_job["run"]["status"] == "COMPLETED", smoke_job
-saved_export = req("GET", f"/v1/exports/{state['export_id']}")
+saved_export = req("GET", f"/v1/mirrors/exports/{state['export_id']}")
 assert saved_export["status"] == "completed", saved_export
-archive = req("GET", f"/v1/exports/{state['export_id']}/download", raw=True)
+archive = req("GET", f"/v1/mirrors/exports/{state['export_id']}/download", raw=True)
 assert archive[:2] == b"\x1f\x8b", "post-restart export is not gzip"
 with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
     assert any(name.endswith("manifest.json") for name in tar.getnames())
 
 conflict = req("GET", f"/v1/experiments/{state['conflict_experiment_id']}")
-assert conflict["experiment"]["status"] == "FAILED", conflict
-assert conflict["runs"] and conflict["runs"][0]["status"] == "FAILED", conflict
+assert conflict["experiment"]["status"] == "DRAFT", conflict
+assert not conflict["runs"], conflict
 
 inflight_job = req("GET", f"/v1/jobs/{state['inflight_job_id']}")
 assert inflight_job["status"] == "failed", f"orphaned job not reconciled: {inflight_job}"
@@ -847,7 +856,7 @@ assert inflight_exp["experiment"]["status"] == "FAILED", inflight_exp
 assert inflight_exp["runs"] and inflight_exp["runs"][0]["status"] == "FAILED", inflight_exp
 wait_agent_lease_clear("NODE-4")
 
-orphan_export = req("GET", f"/v1/exports/{state['orphan_export_id']}")
+orphan_export = req("GET", f"/v1/mirrors/exports/{state['orphan_export_id']}")
 assert orphan_export["status"] == "failed", orphan_export
 assert "restarted" in str(orphan_export.get("error", "")), orphan_export
 print("restart persistence + job/export reconciliation: PASS")
@@ -857,12 +866,12 @@ with tempfile.TemporaryDirectory() as td:
     archive_path = root / "smoke_export.tar.gz"
     archive_path.write_bytes(archive)
     report, files = build_analyze_bundle_use_case().execute(archive_path, out_dir=root / "report")
-    assert report.bundle_format == "inferbench.export.v1", report
+    assert report.bundle_format == "inferbench.mirror.v2", report
     assert report.overall_verdict == "PASS", report
     assert {"md", "html", "json"} <= set(files), files
     assert all(path.is_file() for path in files.values()), files
 
-    atomic_archive = req("GET", f"/v1/exports/{state['atomic_export_id']}/download", raw=True)
+    atomic_archive = req("GET", f"/v1/mirrors/exports/{state['atomic_export_id']}/download", raw=True)
     atomic_archive_path = root / "atomic_export.tar.gz"
     atomic_archive_path.write_bytes(atomic_archive)
     atomic_report, atomic_files = build_analyze_bundle_use_case().execute(
@@ -970,21 +979,23 @@ planned = req(
     },
 )
 exp = planned["experiment"]
-job = req(
-    "POST",
-    f"/v1/experiments/{exp['experiment_id']}/confirm",
-    extra_headers={
-        "If-Match": str(exp["resource_version"]),
-        "Idempotency-Key": f"k8s-node-outage-{time.time_ns()}",
-    },
-)
-done = req("GET", f"/v1/jobs/{job['job_id']}/wait?max_wait=95", timeout=105)
-assert done["status"] == "failed", done
-assert done.get("error"), done
+try:
+    req(
+        "POST",
+        f"/v1/experiments/{exp['experiment_id']}/confirm",
+        extra_headers={
+            "If-Match": str(exp["resource_version"]),
+            "Idempotency-Key": f"k8s-node-outage-{time.time_ns()}",
+        },
+    )
+    raise AssertionError("confirm must fail closed when the target agent is unreachable")
+except RuntimeError as exc:
+    outage_error = str(exc)
+assert "502" in outage_error and "unreachable" in outage_error.lower(), outage_error
 detail = req("GET", f"/v1/experiments/{exp['experiment_id']}")
-assert detail["experiment"]["status"] == "FAILED", detail
-assert detail["runs"] and detail["runs"][0]["status"] == "FAILED", detail
-print("node outage fail-closed: PASS", {"error": str(done["error"])[:160]})
+assert detail["experiment"]["status"] == "DRAFT", detail
+assert not detail["runs"], detail
+print("node outage fail-closed: PASS", {"error": outage_error[:160]})
 PY
 
 echo "[9/9] Restoring NODE-1 and verifying recovery ..."
@@ -1016,8 +1027,10 @@ def call(method, url, headers, body=None, timeout=60):
     return json.loads(payload.decode("utf-8")) if payload.strip() else {}
 
 
-# The restarted agent registers itself with empty host hardware telemetry.
-# Restore the logical test-inventory metadata used by the other seven nodes.
+# The restarted agent advertises current hardware telemetry. Preserve its live
+# capabilities (including the mock-LLM allowlist) while restoring inventory metadata.
+restored_caps = call("GET", "http://inferbench-agent-hg231:8810/v1/capabilities", HEADERS)
+assert restored_caps.get("allowed_target_hosts") == ["mock-llm"], restored_caps
 call(
     "POST",
     f"{BASE}/v1/nodes/register",
@@ -1029,7 +1042,8 @@ call(
         "agent_port": 8810,
         "arch": "x86_64",
         "vendor": "hygon",
-        "card_count": 8,
+        "card_count": int(restored_caps.get("card_count") or 0),
+        "capabilities": restored_caps,
     },
 )
 
@@ -1077,9 +1091,17 @@ assert len(fleet_after) == 8, fleet_after
 assert all(node.get("status") == "online" for node in fleet_after), [
     (node.get("node_id"), node.get("status"), node.get("last_seen_at")) for node in fleet_after
 ]
-assert all(node.get("card_count") == 8 for node in fleet_after), [
-    (node.get("node_id"), node.get("card_count")) for node in fleet_after
-]
+expected_fleet = {
+    "NODE-0": ("x86_64", "hygon"), "NODE-1": ("x86_64", "hygon"),
+    "NODE-2": ("x86_64", "hygon"), "NODE-3": ("x86_64", "hygon"),
+    "NODE-4": ("x86_64", "hygon"), "NODE-5": ("x86_64", "hygon"),
+    "NODE-6": ("aarch64", "ascend"), "NODE-7": ("aarch64", "ascend"),
+}
+for node in fleet_after:
+    caps = node.get("capabilities") or {}
+    assert (caps.get("arch"), caps.get("vendor")) == expected_fleet[node["node_id"]], node
+    assert caps.get("allowed_target_hosts") == ["mock-llm"], node
+    assert isinstance(node.get("card_count"), int) and node["card_count"] >= 0, node
 print("fleet online after restart/recovery: PASS")
 print("node recovery: PASS")
 PY

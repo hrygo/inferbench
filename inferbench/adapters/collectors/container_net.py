@@ -80,6 +80,44 @@ def read_proc_listen_ports(fs_root: Path, pid: int) -> tuple[int, ...]:
     return tuple(sorted(ports))
 
 
+def read_proc_descendant_pids(fs_root: Path, pid: int, *, max_depth: int = 4, limit: int = 64) -> tuple[int, ...]:
+    """Return host PIDs of descendant processes below ``pid`` (best-effort)."""
+    root = int(pid)
+    if root <= 0:
+        return ()
+    seen: set[int] = {root}
+    found: list[int] = []
+    frontier = [root]
+    for _ in range(max_depth):
+        nxt: list[int] = []
+        for parent in frontier:
+            task_dir = Path(fs_root) / "proc" / str(parent) / "task"
+            try:
+                children_files = sorted(p / "children" for p in task_dir.iterdir() if p.name.isdigit())
+            except OSError:
+                continue
+            for path in children_files:
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                for raw in text.split():
+                    if not raw.isdigit():
+                        continue
+                    child = int(raw)
+                    if child in seen:
+                        continue
+                    seen.add(child)
+                    found.append(child)
+                    nxt.append(child)
+                    if len(found) >= limit:
+                        return tuple(found)
+        if not nxt:
+            break
+        frontier = nxt
+    return tuple(found)
+
+
 def read_proc_local_ip(fs_root: Path, pid: int) -> str:
     """Best-effort non-loopback IPv4 address for a process network namespace (pod IP)."""
     net_dir = Path(fs_root) / "proc" / str(int(pid)) / "net"

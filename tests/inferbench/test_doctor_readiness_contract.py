@@ -10,15 +10,15 @@ import json
 def test_doctor_strict_passes_with_live_health_shape_and_detected_toolchains(monkeypatch, tmp_path):
     from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, ToolAvailability
     from inferbench.domain.models import LoadGenEngine
-    from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
+    from inferbench.interfaces.cli.client_env import MinimalControlClient
     from inferbench.interfaces.cli.main import main as cli_main
 
     monkeypatch.setattr(
-        ControlPlaneHttpClient,
+        MinimalControlClient,
         "health",
         lambda self: {"status": "ok", "version": "0.1.0", "protocol_version": "1.0", "node_count": 0},
     )
-    monkeypatch.setattr(ControlPlaneHttpClient, "list_nodes", lambda self: [])
+    monkeypatch.setattr(MinimalControlClient, "list_nodes", lambda self: [])
     monkeypatch.setattr(
         ExternalToolchain,
         "detect",

@@ -11,8 +11,16 @@ from inferbench.ports.analysis import (
     SandboxScorerPort,
     TPQualityTriagePort,
 )
+from inferbench.ports.cache_cleanup import EngineCacheCleanerPort
 from inferbench.ports.collector import CollectorPort
-from inferbench.ports.export import BundleExporterPort, ExportScope
+from inferbench.ports.export import (
+    MirrorExporterPort,
+    MirrorExportScope,
+    MirrorImporterPort,
+    MirrorImportResult,
+    MirrorPreviewResult,
+    MirrorStageResult,
+)
 from inferbench.ports.loadgen import LoadGenExecutionResult, LoadGenPort, LoadGenRouterPort
 from inferbench.ports.runner import CancellableCommandRunnerPort, CommandResult, CommandRunnerPort
 from inferbench.ports.storage import (
@@ -34,15 +42,14 @@ __all__ = [
     "AnalyzerPort",
     "ArtifactStorePort",
     "AuditRepoPort",
-    "BundleExporterPort",
     "BundleIngestorPort",
     "CancellableCommandRunnerPort",
     "CollectorPort",
     "CommandResult",
     "CommandRunnerPort",
+    "EngineCacheCleanerPort",
     "ExperimentPlanRepoPort",
     "ExperimentRepoPort",
-    "ExportScope",
     "IngestedBundle",
     "JobExportRepoPort",
     "LeaseRepoPort",
@@ -51,6 +58,12 @@ __all__ = [
     "LoadGenExecutionResult",
     "LoadGenPort",
     "LoadGenRouterPort",
+    "MirrorExportScope",
+    "MirrorExporterPort",
+    "MirrorImportResult",
+    "MirrorImporterPort",
+    "MirrorPreviewResult",
+    "MirrorStageResult",
     "NodeRepoPort",
     "NodeTransportError",
     "NodeTransportPort",

@@ -1,3 +1,4 @@
 interface:
-  display_name: "InferBench 拓扑发现"
-  short_description: "节点与全局推理拓扑图、TP/PP/DP/EP 与 PD 角色解析及变更审计"
+  display_name: "InferBench 拓扑与服务治理"
+  short_description: "生产与离线镜像的推理拓扑图、服务解析、并行/PD 角色与变更审计"
+  default_prompt: "查询全局推理拓扑、逻辑服务清单与近期 revision 变更事件。"

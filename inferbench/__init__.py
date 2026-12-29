@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-__version__ = "1.3.0"
+__version__ = "2.2.0"
 PROTOCOL_VERSION = "1.0"
-EXPORT_SCHEMA_VERSION = "inferbench.export.v1"
+MIRROR_SCHEMA_VERSION = "inferbench.mirror.v2"
+EXPORT_SCHEMA_VERSION = MIRROR_SCHEMA_VERSION
 
 __all__ = [
     "EXPORT_SCHEMA_VERSION",
+    "MIRROR_SCHEMA_VERSION",
     "PROTOCOL_VERSION",
     "__version__",
 ]

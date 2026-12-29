@@ -213,12 +213,20 @@ class ExternalToolchain:
         *,
         root: Path | None = None,
         python_executable: str | None = None,
-        probe_timeout_sec: float = 30.0,
+        probe_timeout_sec: float | None = None,
         cache_ttl_sec: float = 300.0,
     ) -> None:
         self.root = Path(root).resolve() if root is not None else self._default_root()
         self.python_executable = python_executable or self._default_tool_python()
-        self.probe_timeout_sec = float(probe_timeout_sec)
+        if probe_timeout_sec is None:
+            raw_timeout = os.environ.get("INFERBENCH_TOOLCHAIN_PROBE_TIMEOUT_SEC", "").strip()
+            try:
+                resolved_timeout = float(raw_timeout) if raw_timeout else 90.0
+            except ValueError:
+                resolved_timeout = 90.0
+            self.probe_timeout_sec = max(5.0, resolved_timeout)
+        else:
+            self.probe_timeout_sec = float(probe_timeout_sec)
         self.cache_ttl_sec = max(0.0, float(cache_ttl_sec))
         self._cache_lock = threading.RLock()
         self._availability_cache: dict[LoadGenEngine, tuple[float, ToolAvailability]] = {}

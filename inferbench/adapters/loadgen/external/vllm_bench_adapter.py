@@ -13,6 +13,7 @@ from inferbench.adapters.loadgen.external.base import (
     offline_model_env,
     pick_float,
     pick_int,
+    require_bench_tokenizer,
     resolve_tokenizer_path,
 )
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
@@ -27,6 +28,7 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         target = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=False)
         extra = spec.extra_params
         tokenizer_path = resolve_tokenizer_path(spec)
+        require_bench_tokenizer(spec, tokenizer_path=tokenizer_path, engine_name=self.engine_name.value)
         dataset_name = str(extra.get("dataset_name") or "random").strip()
         dataset_path = str(extra.get("dataset_path") or "").strip()
         cmd = [
@@ -75,6 +77,19 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         seed = extra.get("seed")
         if seed is not None:
             cmd.extend(["--seed", str(int(seed))])
+        burstiness = extra.get("burstiness")
+        if burstiness is not None and float(burstiness) > 0:
+            cmd.extend(["--burstiness", str(float(burstiness))])
+        prefix_len = extra.get("random_prefix_len")
+        if prefix_len is None and extra.get("shared_prefix_ratio"):
+            ratio = float(extra["shared_prefix_ratio"])
+            if 0.0 < ratio < 1.0 and spec.prompt_tokens > 0:
+                prefix_len = int(round(spec.prompt_tokens * ratio))
+        if prefix_len is not None and int(prefix_len) > 0:
+            cmd.extend(["--random-prefix-len", str(int(prefix_len))])
+        warmups = extra.get("warmup_requests")
+        if warmups is not None and int(warmups) > 0:
+            cmd.extend(["--num-warmups", str(int(warmups))])
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:
@@ -101,6 +116,21 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         failed_value = pick_int(raw, "failed", "failed_requests", "error_count")
         err_cnt = max(0, failed_value) if failed_value is not None else max(0, total - ok_cnt)
         duration = pick_float(raw, "duration", "wall_sec")
+        tpot_p50 = pick_float(raw, "median_tpot_ms", "p50_tpot_ms")
+        out_tps = pick_float(raw, "output_throughput")
+        agg_tps = out_tps if out_tps is not None else pick_float(raw, "total_token_throughput")
+        ref_tpot_ms = pick_float(raw, "mean_tpot_ms") or tpot_p50
+        if ok_cnt <= 0:
+            single_stream_tps: float | None = None
+        elif ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps = round(1000.0 / ref_tpot_ms, 2)
+        elif int(spec.concurrency or 0) == 1 and out_tps is not None:
+            single_stream_tps = round(float(out_tps), 2)
+        else:
+            single_stream_tps = None
+        extra_meta: dict[str, object] = {}
+        if out_tps is None and agg_tps is not None:
+            extra_meta["agg_tps_includes_input"] = True
         return NormalizedBenchResult(
             engine=LoadGenEngine.VLLM_BENCH,
             profile=spec.profile,
@@ -114,12 +144,14 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             ttft_p50_ms=pick_float(raw, "median_ttft_ms", "p50_ttft_ms"),
             ttft_p95_ms=pick_float(raw, "p95_ttft_ms"),
             ttft_p99_ms=pick_float(raw, "p99_ttft_ms"),
-            tpot_p50_ms=pick_float(raw, "median_tpot_ms"),
+            tpot_p50_ms=tpot_p50,
             tpot_p95_ms=pick_float(raw, "p95_tpot_ms"),
             tpot_p99_ms=pick_float(raw, "p99_tpot_ms"),
             itl_p95_ms=pick_float(raw, "p95_itl_ms"),
             e2e_p95_ms=pick_float(raw, "p95_e2el_ms", "p95_e2e_latency_ms", "e2e_p95_ms"),
-            agg_output_tps=pick_float(raw, "output_throughput", "total_token_throughput"),
+            agg_output_tps=agg_tps,
+            single_stream_tps=single_stream_tps,
+            extra=extra_meta,
         )
 
     def parse_traces(

@@ -12,79 +12,18 @@ Covers the 4 core thin gap profiles plus httpx fallbacks for multi-engine atoms:
 
 from __future__ import annotations
 
+import json
 import random
+from pathlib import Path
+from typing import Any
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, round_robin_route
+from inferbench.adapters.loadgen.profiles._common import apply_thinking_control as _apply_thinking_control
+from inferbench.adapters.loadgen.profiles._common import build_chat_payload as _chat_payload
+from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
+from inferbench.adapters.loadgen.profiles._common import default_urls as _default_urls
+from inferbench.adapters.loadgen.profiles._common import pad_prompt_tokens as _pad_prompt_tokens
 from inferbench.domain.models import StageSpec
-
-
-def _default_urls(spec: StageSpec) -> tuple[str, ...]:
-    if spec.target_urls:
-        return spec.target_urls
-    loopback = "127.0.0.1"
-    port = int(spec.extra_params.get("target_port", 30000))
-    return (f"http://{loopback}:{port}",)
-
-
-def _build_repo_context(target_tokens: int, *, seed: int = 42, salt: str = "") -> str:
-    """Deterministic synthetic repository context (~4 chars/token) for DRY prompt construction."""
-
-    target_chars = max(64, int(target_tokens) * 4)
-    header = f"# Repo Snapshot seed={seed} {salt}\n"
-    snippet = (
-        "class SchedulerQueue:\n"
-        "    def __init__(self, max_batch: int = 64):\n"
-        "        self.max_batch = max_batch\n"
-        "        self.pending = []\n"
-        "    def admit(self, req_id: str, tokens: int) -> bool:\n"
-        "        if len(self.pending) >= self.max_batch:\n"
-        "            return False\n"
-        "        self.pending.append((req_id, tokens))\n"
-        "        return True\n\n"
-    )
-    body = (snippet * (target_chars // len(snippet) + 2))[: max(0, target_chars - len(header))]
-    return header + body
-
-
-def _pad_prompt_tokens(base_text: str, target_tokens: int, *, seed: int = 42, salt: str = "context") -> str:
-    """Pad a deterministic prompt so its ~4-char/token size matches the stage budget."""
-
-    target_chars = max(0, int(target_tokens)) * 4
-    # Reserve room for JSON/message framing used by the OpenAI-compatible payload.
-    need_chars = target_chars - len(base_text) - 24
-    if need_chars <= 0:
-        return base_text
-    filler = _build_repo_context(max(1, (need_chars + 3) // 4), seed=seed, salt=salt)
-    return f"{base_text}\n\n{filler[:need_chars]}"
-
-
-def _chat_payload(
-    *,
-    model: str,
-    content: str,
-    max_tokens: int,
-    system: str = "",
-) -> dict[str, object]:
-    messages: list[dict[str, str]] = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": content})
-    return {
-        "model": model,
-        "stream": True,
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-        "messages": messages,
-    }
-
-
-def _apply_thinking_control(payload: dict[str, object], spec: StageSpec) -> dict[str, object]:
-    """Disable chain-of-thought for strict structured-output gates unless overridden."""
-    flag = spec.extra_params.get("disable_thinking", True)
-    if flag is False or str(flag).strip().lower() in ("0", "false", "no", "off"):
-        return payload
-    payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
-    return payload
 
 
 def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
@@ -158,47 +97,82 @@ def build_prefix_ratio_matrix_requests(spec: StageSpec) -> list[PlannedRequest]:
 
 
 def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """1 shared repo root context branching into K parallel coding exploration paths."""
+    """1 shared repo root context branching into K parallel coding exploration paths with depth."""
 
     urls = _default_urls(spec)
     branch_factor = max(1, int(spec.extra_params.get("branch_factor", 4)))
+    branch_depth = max(1, int(spec.extra_params.get("branch_depth", 2)))
+    root_barrier = bool(spec.extra_params.get("root_warmup_barrier", True))
     seed = int(spec.extra_params.get("seed", 77))
-    root_tokens = max(64, int(spec.prompt_tokens * 0.75))
-    branch_tokens = max(32, spec.prompt_tokens - root_tokens)
+    root_tokens = max(64, int(spec.prompt_tokens * 0.70))
+    depth_budget = max(32, spec.prompt_tokens - root_tokens)
+    per_level_tokens = max(16, depth_budget // branch_depth)
     root_context = _build_repo_context(root_tokens, seed=seed, salt="repo-tree-root")
 
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         branch_id = i % branch_factor
-        depth_idx = i // branch_factor
-        branch_prefix = _build_repo_context(branch_tokens, seed=seed + branch_id, salt=f"branch-{branch_id}")
-        step_prompt = f"Branch {branch_id} depth {depth_idx}: implement unit test and edge-case validation."
+        depth_idx = min(branch_depth - 1, i // branch_factor)
+        depth_segments = [
+            _build_repo_context(
+                per_level_tokens,
+                seed=seed + branch_id * 31 + level,
+                salt=f"branch-{branch_id}-d{level}",
+            )
+            for level in range(depth_idx + 1)
+        ]
+        branch_prefix = "\n".join(depth_segments)
+        used_branch_tokens = per_level_tokens * (depth_idx + 1)
+        remaining_tokens = max(0, depth_budget - used_branch_tokens)
+        step_prompt = (
+            f"Branch {branch_id} depth {depth_idx}/{branch_depth - 1}: "
+            "implement unit test and edge-case validation."
+        )
+        if remaining_tokens >= 16:
+            step_prompt += "\n" + _build_repo_context(
+                remaining_tokens,
+                seed=seed + branch_id * 97 + depth_idx,
+                salt=f"branch-{branch_id}-task-{i}",
+            )
         content = f"{root_context}\n{branch_prefix}\n{step_prompt}"
+        is_root = i == 0
+        req_extra: dict[str, Any] = {
+            "branch_id": branch_id,
+            "depth_idx": depth_idx,
+            "branch_depth": branch_depth,
+        }
+        if is_root and root_barrier:
+            req_extra["root_warmup_barrier"] = True
         requests.append(
             PlannedRequest(
                 req_id=f"tree_b{branch_id}_d{depth_idx}_{i:03d}",
-                template_id="coding_tree_root" if i == 0 else f"coding_tree_branch_{branch_id}",
+                template_id="coding_tree_root" if is_root else f"coding_tree_branch_{branch_id}",
                 worker_url=round_robin_route(branch_id, urls),
                 payload=_chat_payload(model=spec.model, content=content, max_tokens=spec.max_tokens),
                 prompt_tokens_est=spec.prompt_tokens,
                 user_id=f"tree_branch_{branch_id}",
                 turn_idx=depth_idx,
-                is_cold=(i == 0),
-                extra={"branch_id": branch_id, "depth_idx": depth_idx},
+                is_cold=is_root,
+                extra=req_extra,
+                causal_group_key=f"tree_branch_{branch_id}",
             )
         )
     return requests
 
 
 def build_spec_decode_code_edit_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Highly predictable code-edit / diff workload to measure speculative decoding speedup."""
+    """Highly predictable code-edit / diff workload with unique contexts to avoid cache confounding."""
 
     urls = _default_urls(spec)
-    base_code = _build_repo_context(max(64, spec.prompt_tokens), seed=202, salt="code-edit-source")
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
+        unique_code = _build_repo_context(
+            max(64, spec.prompt_tokens),
+            seed=202 + i,
+            salt=f"code-edit-source-{i}",
+        )
         content = (
-            f"{base_code}\n\n"
+            f"{unique_code}\n\n"
             f"Task #{i}: Rewrite the exact class above adding Python type annotations, docstrings, "
             "and keeping all method names and logic identical."
         )
@@ -211,7 +185,7 @@ def build_spec_decode_code_edit_requests(spec: StageSpec) -> list[PlannedRequest
                 prompt_tokens_est=spec.prompt_tokens,
                 user_id=f"spec_u{i % max(1, spec.concurrency)}",
                 turn_idx=0,
-                is_cold=(i == 0),
+                is_cold=True,
             )
         )
     return requests
@@ -256,13 +230,85 @@ def build_prefill_decode_interference_requests(spec: StageSpec) -> list[PlannedR
     return requests
 
 
+_NATIVE_TOOL_DEFS: tuple[dict[str, Any], ...] = (
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a line range from a workspace file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer"},
+                    "end_line": {"type": "integer"},
+                },
+                "required": ["path", "start_line", "end_line"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_pytest",
+            "description": "Execute pytest on a target test module.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string"},
+                    "verbose": {"type": "boolean"},
+                },
+                "required": ["target", "verbose"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "Search codebase symbols or literals inside a directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "directory": {"type": "string"},
+                },
+                "required": ["query", "directory"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "patch_file",
+            "description": "Update a configuration key inside a YAML file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "key": {"type": "string"},
+                    "value": {"type": "integer"},
+                },
+                "required": ["path", "key", "value"],
+            },
+        },
+    },
+)
+
+
 def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Structured JSON tool-call & zero-tag-leak regression gate."""
+    """Native OpenAI ``tools`` (default) or fallback JSON tool-call regression gate."""
 
     urls = _default_urls(spec)
+    use_native_tools = bool(spec.extra_params.get("use_native_tools", True))
     system = (
-        "You are a precise coding tool router. Respond ONLY with a valid JSON object "
-        'matching {"tool": "<name>", "arguments": {...}}. Do not emit raw </think> tags.'
+        "You are a precise coding tool router. Call the appropriate tool with exact arguments. "
+        "Do not emit raw </think> tags."
+        if use_native_tools
+        else (
+            "You are a precise coding tool router. Respond ONLY with a valid JSON object "
+            'matching {"tool": "<name>", "arguments": {...}}. Do not emit raw </think> tags.'
+        )
     )
     prompts = (
         'Call `read_file` for path="inferbench/domain/models.py", start_line=1, end_line=80.',
@@ -283,6 +329,9 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
             _chat_payload(model=spec.model, system=system, content=padded_prompt, max_tokens=spec.max_tokens),
             spec,
         )
+        if use_native_tools:
+            payload["tools"] = [dict(t) for t in _NATIVE_TOOL_DEFS]
+            payload["tool_choice"] = "required"
         requests.append(
             PlannedRequest(
                 req_id=f"tool_gate_{i:03d}",
@@ -293,22 +342,77 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
                 user_id=f"tool_u{i}",
                 turn_idx=0,
                 is_cold=True,
-                extra={"expect_json": True},
+                extra={"expect_json": True, "use_native_tools": use_native_tools},
             )
         )
     return requests
 
 
+def _load_heavy_tail_trace_lengths(trace_path: str, limit: int) -> list[tuple[int, int]]:
+    path = Path(trace_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"heavy_tail_replay trace_path not found: {path}")
+    rows: list[tuple[int, int]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for line_no, raw in enumerate(fh, start=1):
+            s = raw.strip()
+            if not s or s.startswith("#"):
+                continue
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"heavy_tail_replay invalid JSON at {path}:{line_no}: {exc.msg}") from exc
+            if not isinstance(obj, dict):
+                continue
+            in_tok = int(obj.get("input_length") or obj.get("prompt_tokens") or 0)
+            out_tok = int(obj.get("output_length") or obj.get("max_tokens") or obj.get("completion_tokens") or 0)
+            if in_tok > 0:
+                rows.append((in_tok, max(1, out_tok)))
+            if len(rows) >= limit:
+                break
+    if not rows:
+        raise ValueError(f"heavy_tail_replay trace_path contains no usable length records: {path}")
+    return rows
+
+
 def build_heavy_tail_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Mooncake-style 90% normal / 8% medium-long / 2% heavy-tail (>40K) distribution."""
+    """Mooncake-style 90%/8%/2% distribution or direct JSONL ``trace_path`` replay."""
 
     urls = _default_urls(spec)
     seed = int(spec.extra_params.get("seed", 42))
-    rng = random.Random(seed)
     tail_tokens = max(16384, int(spec.extra_params.get("tail_prompt_tokens", 40960)))
+    total = max(1, spec.num_requests)
+    trace_path = str(spec.extra_params.get("trace_path") or "").strip()
+    if trace_path:
+        length_rows = _load_heavy_tail_trace_lengths(trace_path, total)
+        requests: list[PlannedRequest] = []
+        for i in range(total):
+            ptok, mtok = length_rows[i % len(length_rows)]
+            eff_out = mtok or spec.max_tokens
+            bucket = (
+                "tail_gt40k"
+                if ptok >= tail_tokens
+                else ("medium_long" if ptok >= tail_tokens // 2 else "normal")
+            )
+            content = _build_repo_context(ptok, seed=seed + i, salt=f"ht-trace-{bucket}-{i}")
+            requests.append(
+                PlannedRequest(
+                    req_id=f"ht_{bucket}_{i:03d}",
+                    template_id=f"heavy_tail_{bucket}",
+                    worker_url=round_robin_route(i, urls),
+                    payload=_chat_payload(model=spec.model, content=content, max_tokens=eff_out),
+                    prompt_tokens_est=ptok,
+                    user_id=f"ht_u{i % max(1, spec.concurrency)}",
+                    turn_idx=0,
+                    is_cold=True,
+                    extra={"tail_bucket": bucket, "trace_source": "jsonl"},
+                )
+            )
+        return requests
+
+    rng = random.Random(seed)
     normal_tokens = max(512, spec.prompt_tokens)
     medium_tokens = max(normal_tokens * 2, tail_tokens // 2)
-    total = max(1, spec.num_requests)
 
     # Use deterministic stratification instead of low-sample Bernoulli draws so
     # 25-request runs still reflect the documented 90/8/2 workload shape.
@@ -322,7 +426,7 @@ def build_heavy_tail_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
     buckets = ["normal"] * normal_count + ["medium_long"] * medium_count + ["tail_gt40k"] * tail_count
     rng.shuffle(buckets)
 
-    requests: list[PlannedRequest] = []
+    requests = []
     for i in range(total):
         bucket = buckets[i]
         ptok = {"tail_gt40k": tail_tokens, "medium_long": medium_tokens, "normal": normal_tokens}[bucket]

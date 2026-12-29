@@ -66,6 +66,42 @@ class LocalArtifactStore:
                     samples.append(TelemetrySample.from_dict(payload))
         return samples
 
+    def read_sampled_request_traces(
+        self, run_dir: Path, *, max_per_stage: int = 2000, max_bytes: int = 131072
+    ) -> dict[str, list[dict[str, float]]]:
+        """Read bounded per-request latency samples grouped by stage for offline CI fallback."""
+        target = self._safe_child(run_dir, "requests.jsonl.gz")
+        if not target.is_file():
+            return {}
+        out: dict[str, list[dict[str, float]]] = {}
+        bytes_read = 0
+        try:
+            with gzip.open(target, "rt", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    bytes_read += len(line)
+                    if bytes_read > max_bytes:
+                        break
+                    raw = line.strip()
+                    if not raw:
+                        continue
+                    row = json.loads(raw)
+                    if not isinstance(row, dict) or row.get("error_code"):
+                        continue
+                    stage = str(row.get("stage_name") or row.get("stage") or "default")
+                    bucket = out.setdefault(stage, [])
+                    if len(bucket) >= max_per_stage:
+                        continue
+                    sample: dict[str, float] = {}
+                    for k in ("ttft_ms", "tpot_ms", "output_tokens", "completion_tokens"):
+                        val = row.get(k)
+                        if isinstance(val, (int, float)) and not isinstance(val, bool):
+                            sample[k] = float(val)
+                    if sample:
+                        bucket.append(sample)
+        except Exception:
+            return out
+        return out
+
     def write_raw_bytes(self, run_dir: Path, relative_name: str, data: bytes) -> Path:
         target = self._safe_child(run_dir, relative_name)
         target.parent.mkdir(parents=True, exist_ok=True)

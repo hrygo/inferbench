@@ -18,7 +18,7 @@ Environment=INFERBENCH_TOOLCHAIN_ROOT=__INSTALL_ROOT__/current/toolchains
 Environment=PATH=/usr/local/hyhal/bin:/opt/hyhal/bin:/opt/dtk/bin:/usr/local/hygon/bin:/opt/hygon/bin:/usr/local/Ascend/driver/tools:/usr/local/HiAI/driver/tools:/usr/local/nvidia/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-EnvironmentFile=-/etc/inferbench/agent.env
+EnvironmentFile=-__ENV_FILE__
 ExecStart=__PYTHON_BIN__ -m inferbench.interfaces.cli.main agent --node-id __NODE_ID__ --vendor __VENDOR__ --host 0.0.0.0 --port __AGENT_PORT__ --work-dir __WORK_DIR__
 Restart=always
 RestartSec=3
