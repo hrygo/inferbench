@@ -9,6 +9,7 @@
 ## Unreleased
 
 ### 新增
+- **执行蓝图多阶段独立调参与阶段数自定义（#208、#216）**：后端 `compose_experiment_spec` 新增 `overrides[atom_id]["stages"]`（`1..32` 阶段，工具类原子上限 `1` 阶段）支持逐阶段独立配置并发、请求数、Prompt/Max Tokens、标签与 `extra_params`；Web UI 调参界面升级为居中模态弹窗，分离公共参数与逐行阶段表，支持区间/步长快捷生成阶梯（如 `1-10`、`2-20:2`）、多模板正交展开、子阶段直达入口及复刻实验完整还原。
 - **中文 `CHANGELOG.md` 双层校验门禁（#212）**：新增 `.github/scripts/verify_changelog.py`（支持结构校验、版本核验与 `--extract` 正文提取），并同时接入 PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions`（`Validate release` job），防止发版遗漏版本章节、重复/乱序或提交空章节。
 
 ### 修复

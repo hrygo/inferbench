@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261229r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261229r13" />
+  <link rel="stylesheet" href="./styles.css?v=20261229r14" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1837,7 +1837,6 @@
 
               <div id="blueprint-warnings" class="blueprint-warnings" hidden role="status"></div>
               <div id="blueprint-policy-chip" class="blueprint-policy-chip" hidden></div>
-              <div id="atom-override-panel" class="override-card" hidden></div>
               <ol id="blueprint-preview" class="blueprint-list"></ol>
 
               <div class="blueprint-footer">
@@ -3771,13 +3770,19 @@
     </div>
   </dialog>
 
+  <!-- Dialog: Blueprint Per-Stage Parameter Tuning Modal -->
+  <dialog id="atom-tune-dialog" class="action-dialog modal--lg tune-dialog" closedby="any" aria-labelledby="atom-tune-dialog-title">
+    <div id="atom-override-panel" class="modal-shell tune-dialog-shell"></div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
   <script src="./app-refresh-dom.js?v=20261227r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
-  <script src="./app-blueprint.js?v=20261228r2"></script>
+  <script src="./app-blueprint.js?v=20261229r1"></script>
   <script src="./app-compose-helpers.js?v=20261228r5"></script>
+  <script src="./app-compose-tune.js?v=20261229r1"></script>
   <script src="./app-compose.js?v=20261228r4"></script>
   <script src="./app-observe.js?v=20261229r12"></script>
   <script src="./app-node-observe-alerts.js?v=20261229r12"></script>

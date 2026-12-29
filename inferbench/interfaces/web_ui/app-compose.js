@@ -96,6 +96,7 @@ function initComposeUi() {
   ui.bpStatMode = $("bp-stat-mode");
   ui.blueprintWarnings = $("blueprint-warnings");
   ui.blueprintPolicyChip = $("blueprint-policy-chip");
+  ui.atomTuneDialog = $("atom-tune-dialog");
   ui.atomOverridePanel = $("atom-override-panel");
   ui.blueprintPreview = $("blueprint-preview");
 }
@@ -636,6 +637,7 @@ function cloneExperimentToCompose(data) {
       }
     }
   }
+  if (typeof restoreOverridesFromClonedStages === "function") restoreOverridesFromClonedStages(stages, atomMap);
   if (atomIds.length) { ui.qpRecipe.value = ""; state.selectedAtoms = atomIds; setScenarioMode("atoms"); }
   renderNodeSelect(); renderRecipeCards(); renderAtomCards(); updateAtomSummary(); syncStrategyControls(); syncJourney();
   if (ui.detailPanel && ui.detailPanel.open) void closeDialogSmooth(ui.detailPanel);
@@ -738,16 +740,20 @@ function wireComposeEvents() {
       if (i >= 0 && j >= 0 && j < arr.length) { [arr[i], arr[j]] = [arr[j], arr[i]]; state.selectedAtoms = arr; ui.qpRecipe.value = ""; resetFlowForChoiceChange(); renderRecipeCards(); syncJourney(); }
       return;
     }
+    const tnStage = el.closest("[data-bp-tune-stage]");
+    if (tnStage) { openAtomTuneDialog(tnStage.getAttribute("data-bp-tune-stage"), Number(tnStage.getAttribute("data-bp-stage-idx"))); return; }
     const tn = el.closest("[data-bp-tune]");
-    if (tn) { editingOverrideAtomId = tn.getAttribute("data-bp-tune"); renderAtomOverridePanel(); return; }
+    if (tn) { openAtomTuneDialog(tn.getAttribute("data-bp-tune"), -1); return; }
     const rm = el.closest("[data-bp-remove]");
     if (rm) {
       const aid = rm.getAttribute("data-bp-remove");
       state.selectedAtoms = getCheckedAtomIds().filter((x) => x !== aid);
-      delete state.atomOverrides[aid]; if (editingOverrideAtomId === aid) editingOverrideAtomId = null;
-      ui.qpRecipe.value = ""; renderAtomOverridePanel(); resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
+      if (typeof clearAtomOverridesFor === "function") clearAtomOverridesFor(aid); else delete state.atomOverrides[aid];
+      if (editingOverrideAtomId === aid && typeof closeAtomTuneDialog === "function") closeAtomTuneDialog();
+      ui.qpRecipe.value = ""; resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
     }
   });
+  if (ui.atomTuneDialog) ui.atomTuneDialog.addEventListener("close", () => { editingOverrideAtomId = null; if (typeof tuneDraftState !== "undefined") tuneDraftState = null; });
   ui.loadModeGroup.addEventListener("change", (ev) => {
     if (ev.target && ev.target.name === "load_mode") { state.loadMode = ev.target.value; resetFlowForChoiceChange(); syncStrategyControls(); syncJourney(); }
   });
