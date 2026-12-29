@@ -55,8 +55,10 @@ jobs:
           PY
 
       - name: Verify CHANGELOG.md entry for release version
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         shell: bash
-        run: python .github/scripts/verify_changelog.py --version "${{ steps.version.outputs.version }}"
+        run: python .github/scripts/verify_changelog.py --version "$RELEASE_VERSION"
 
   python-distributions:
     name: Python distributions

@@ -115,6 +115,7 @@ git diff --check
 | Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`；仅面向 ≥ 13 寸桌面屏，不做更小屏幕/移动端冗余适配） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
 | 运行时指引或 Agent Skills | `.agents/AGENTS.md`、`.agents/skills/<name>/SKILL.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_agent_remote_api.py` |
 | 跨层依赖或新增模块 | `pyproject.toml`（若新增包/依赖）、`inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
+| 版本升级与发布（`inferbench/__init__.py`） | `CHANGELOG.md`（迁移 `Unreleased` 为带日期中文版本章节）、`CONTRIBUTING.md`（若改发版流） | `test_verify_changelog.py`、`test_release_workflow.py` |
 
 ## 7. 权威文档索引
 
