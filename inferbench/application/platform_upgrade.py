@@ -346,11 +346,27 @@ class PlatformUpgradeService:
                 if rec is not None:
                     packages.append(rec)
         packages.sort(key=lambda item: float(item.get("mtime") or 0.0), reverse=True)
+        disk_free_bytes: int | None = None
+        disk_ok = True
+        try:
+            usage = self._disk_usage_fn(self.state_dir)
+            disk_free_bytes = int(getattr(usage, "free", 0))
+            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
+        except OSError:
+            disk_free_bytes = None
+            disk_ok = True
+        privilege_ok = bool(self._privilege_check_fn())
         return {
             "packages": packages,
             "host_arch": self._host_arch,
             "current_version": __version__,
             "installer_dir": str(self.installer_dir),
+            "preflight": {
+                "disk_free_bytes": disk_free_bytes,
+                "disk_required_bytes": self._min_free_disk_bytes,
+                "disk_ok": disk_ok,
+                "privilege_ok": privilege_ok,
+            },
         }
 
     async def save_installer_package_stream(

@@ -25,6 +25,25 @@ const UPGRADE_NODE_LABELS = {
   cancelled: "已取消"
 };
 
+const UPGRADE_ROLLOUT_STATUS_ZH = {
+  running: "进行中",
+  paused: "已暂停",
+  cancelling: "正在取消",
+  cancelled: "已取消",
+  completed: "已完成",
+  failed: "失败",
+  partial_failed: "部分失败",
+};
+
+const _UPGRADE_ACTIVE_ROLLOUT_STATES = new Set(["running", "paused", "cancelling"]);
+
+function _upgradeActorHeader() {
+  if (typeof _puSafeActorHeader === "function") return _puSafeActorHeader();
+  const raw = String((typeof state !== "undefined" && state.currentUser) || "human").trim();
+  if (!raw || /[^\x20-\x7E]/.test(raw)) return "human";
+  return raw;
+}
+
 function upgradeTargetVersion() {
   if (upgradeUi.plan && upgradeUi.plan.target_version) return String(upgradeUi.plan.target_version);
   if (state.health && (state.health.version || state.health.inferbench_version)) {
@@ -120,7 +139,7 @@ function renderUpgradeNodeActions(node) {
   const behind = target && node && node.agent_version && compareUpgradeVersions(node.agent_version, target) < 0;
   const eligible = (row && row.classification === "eligible") || (!row && online && !coLocated && behind);
   if (!online || coLocated || !eligible) return "";
-  return '<button class="btn btn--primary btn--small" type="button" data-upgrade-node="' + esc(nid) + '">' + iconSvg("ic-upload", "ui-icon--xs") + '<span class="btn-label">更新 Agent</span></button>';
+  return '<button class="btn btn--primary btn--small" type="button" data-upgrade-node="' + esc(nid) + '">' + iconSvg("ic-upgrade", "ui-icon--xs") + '<span class="btn-label">更新 Agent</span></button>';
 }
 
 function upgradeIsAdmin() {
@@ -129,15 +148,15 @@ function upgradeIsAdmin() {
 
 function renderUpgradeBanner() {
   const banner = $("upgrade-drift-banner");
-  if (!banner) return;
-  const plan = upgradeUi.plan;
-  const active = upgradeUi.rollout && ["running", "paused", "cancelling"].includes(String(upgradeUi.rollout.status || "").toLowerCase());
-  if (!upgradeIsAdmin()) {
-    banner.hidden = true;
+  if (!banner) {
+    if (typeof syncPlatformUpgradeEntry === "function") syncPlatformUpgradeEntry();
     return;
   }
-  if (!plan) {
+  const plan = upgradeUi.plan;
+  const active = upgradeUi.rollout && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(upgradeUi.rollout.status || "").toLowerCase());
+  if (!upgradeIsAdmin() || !plan) {
     banner.hidden = true;
+    if (typeof syncPlatformUpgradeEntry === "function") syncPlatformUpgradeEntry();
     return;
   }
   const rows = Array.isArray(plan.nodes) ? plan.nodes : [];
@@ -145,18 +164,40 @@ function renderUpgradeBanner() {
   const selectable = eligible.length + rows.filter((row) => row.classification === "ahead" && row.selectable).length;
   if (!selectable && !active) {
     banner.hidden = true;
+    if (typeof syncPlatformUpgradeEntry === "function") syncPlatformUpgradeEntry();
     return;
   }
   const target = String(plan.target_version || upgradeTargetVersion() || "—");
   const summary = "控制面 v" + target + " · " + eligible.length + " / " + rows.length + " 台节点可一键升级";
   const text = $("upgrade-drift-text");
-  if (text) text.textContent = active ? (summary + " · 当前批次 " + (upgradeUi.rollout.rollout_id || "") + " " + (UPGRADE_NODE_LABELS[upgradeUi.rollout.status] || upgradeUi.rollout.status)) : summary;
+  if (text) {
+    const rStatus = active ? String(upgradeUi.rollout.status || "").toLowerCase() : "";
+    const statusZh = UPGRADE_ROLLOUT_STATUS_ZH[rStatus] || UPGRADE_NODE_LABELS[rStatus] || rStatus;
+    text.textContent = active ? (summary + " · 当前批次 " + (upgradeUi.rollout.rollout_id || "") + " " + statusZh) : summary;
+  }
   const btn = $("btn-upgrade-all");
   if (btn) {
     btn.hidden = false;
     setBtnLabel(btn, active ? "查看升级进度" : "一键批量更新 Agent");
   }
   banner.hidden = false;
+  if (typeof syncPlatformUpgradeEntry === "function") syncPlatformUpgradeEntry();
+}
+
+async function _restoreActiveUpgradeRollout() {
+  if (upgradeUi.rollout && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(upgradeUi.rollout.status || "").toLowerCase())) {
+    return;
+  }
+  try {
+    const listRes = await fetchJson("/v1/nodes/upgrade-rollouts?limit=5");
+    const items = Array.isArray(listRes && listRes.rollouts) ? listRes.rollouts : [];
+    const activeItem = items.find((r) => _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(r.status || "").toLowerCase()));
+    if (activeItem && activeItem.rollout_id) {
+      upgradeUi.rollout = await fetchJson("/v1/nodes/upgrade-rollouts/" + encodeURIComponent(String(activeItem.rollout_id)));
+    }
+  } catch (_err) {
+    /* best effort */
+  }
 }
 
 async function loadUpgradePlan(force) {
@@ -166,6 +207,7 @@ async function loadUpgradePlan(force) {
   try {
     upgradeUi.plan = await fetchJson("/v1/nodes/upgrade-plan");
     upgradeUi.planLoadedAt = Date.now();
+    await _restoreActiveUpgradeRollout();
     renderUpgradeBanner();
     if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
   } catch (_err) {
@@ -179,7 +221,8 @@ async function loadUpgradePlan(force) {
 function packageSummaryHtml(plan) {
   const packages = plan && Array.isArray(plan.packages) ? plan.packages : [];
   if (!packages.length) {
-    return '<p class="upgrade-warning">未找到目标版本的完整 canonical Agent 包；请先上传对应架构的 inferbench-agent-&lt;arch&gt;-&lt;version&gt;-&lt;date&gt;.tar.gz。</p>';
+    return '<div class="upgrade-warning">未找到目标版本的完整 canonical Agent 包；请先上传对应架构的 inferbench-agent-&lt;arch&gt;-&lt;version&gt;-&lt;date&gt;.tar.gz，或通过 All-in-One 平台升级包自动同步。' +
+      '<div class="upgrade-empty-pkg-actions"><button class="btn btn--secondary btn--small" type="button" data-open-platform-upgrade-from-ota="1">打开平台升级上传包</button></div></div>';
   }
   return '<div class="upgrade-package-list">' + packages.map((pkg) => {
     const sha = String(pkg.sha256 || "").slice(0, 12);
@@ -213,6 +256,26 @@ function upgradeGroupHtml(title, rows, selectable) {
     }).join("") + '</div></section>';
 }
 
+function _syncUpgradeConfirmSelection() {
+  const body = $("upgrade-confirm-body");
+  const btn = $("btn-upgrade-confirm");
+  const summary = $("upgrade-confirm-summary");
+  const toggleBtn = $("btn-upgrade-toggle-all");
+  if (!body) return;
+  const boxes = Array.from(body.querySelectorAll("[data-upgrade-select]:not(:disabled)"));
+  const checked = boxes.filter((el) => el.checked).length;
+  if (btn) {
+    btn.disabled = checked === 0;
+    setBtnLabel(btn, checked > 0 ? ("确认更新 " + checked + " 台节点") : "请选择可升级节点");
+  }
+  if (summary) {
+    summary.textContent = boxes.length ? ("已选 " + checked + " / " + boxes.length + " 台可升级节点") : "暂无可升级节点";
+  }
+  if (toggleBtn) {
+    toggleBtn.textContent = checked === boxes.length && boxes.length > 0 ? "取消全选" : "全选可升节点";
+  }
+}
+
 function openUpgradeConfirmDialog(nodeId) {
   if (!upgradeIsAdmin()) { showToast("批量更新 Agent 需要管理员 Token。", "error"); return; }
   upgradeUi.selectedNodeId = String(nodeId || "");
@@ -226,15 +289,18 @@ function openUpgradeConfirmDialog(nodeId) {
   if (!dialog || !body) return;
   const rows = Array.isArray(plan.nodes) ? plan.nodes : [];
   const eligible = rows.filter((row) => row.classification === "eligible");
-  const busy = eligible.filter((row) => row.busy && row.classification !== "eligible");
   const normal = eligible.filter((row) => !row.busy);
+  const activeBusy = eligible.filter((row) => row.busy);
   const blocked = rows.filter((row) => ["offline", "blocked", "co_located", "ahead", "up_to_date"].includes(row.classification));
-  const activeBusy = rows.filter((row) => row.classification === "eligible" && row.busy);
+  const selectBar = eligible.length > 1
+    ? '<div class="upgrade-select-bar"><span>勾选需要本批升级的节点</span><button class="btn btn--link" type="button" id="btn-upgrade-toggle-all">取消全选</button></div>'
+    : "";
   body.innerHTML =
     '<div class="upgrade-confirm-head"><div><strong>目标版本 v' + esc(plan.target_version || upgradeTargetVersion() || "—") + '</strong>' +
     '<p class="field-hint">免 SSH 原生 OTA：控制面通过已鉴权的集群通道分发并校验安装包；本弹窗不接收任何 SSH 密码。</p></div>' +
     '<span class="upgrade-count">' + eligible.length + ' 台可升级</span></div>' +
     packageSummaryHtml(plan) +
+    selectBar +
     upgradeGroupHtml("可一键 OTA", normal, true) +
     upgradeGroupHtml("当前实验 / 活跃租约", activeBusy, true) +
     upgradeGroupHtml("离线 / 阻塞 / 同宿同步 / 版本策略", blocked, false) +
@@ -245,8 +311,7 @@ function openUpgradeConfirmDialog(nodeId) {
       '<label><input id="upgrade-pause-on-failure" type="checkbox" checked> 遇错暂停</label>' +
     '</div>' +
     '<p class="upgrade-warning" id="upgrade-confirm-warning" hidden></p>';
-  const btn = $("btn-upgrade-confirm");
-  if (btn) { btn.disabled = false; setBtnLabel(btn, "确认并开始升级"); }
+  _syncUpgradeConfirmSelection();
   dialog.showModal();
   const first = body.querySelector("[data-upgrade-select]:not(:disabled)");
   if (first && upgradeUi.selectedNodeId) first.focus();
@@ -286,7 +351,7 @@ async function submitUpgradeRollout() {
   try {
     const rollout = await fetchJson("/v1/nodes/upgrade-rollouts", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Actor": "human", "Idempotency-Key": key },
+      headers: { "Content-Type": "application/json", "X-Actor": _upgradeActorHeader(), "Idempotency-Key": key },
       body: JSON.stringify(payload)
     });
     upgradeUi.rollout = rollout;
@@ -300,7 +365,7 @@ async function submitUpgradeRollout() {
     if (warning) { warning.textContent = friendlyError(err); warning.hidden = false; }
     showToast("创建升级批次失败：" + friendlyError(err), "error");
   } finally {
-    if (btn) { btn.disabled = false; setBtnLabel(btn, "确认并开始升级"); }
+    _syncUpgradeConfirmSelection();
   }
 }
 
@@ -322,14 +387,23 @@ function renderUpgradeProgress(rollout) {
   const body = $("upgrade-progress-body");
   if (!dialog || !body || !rollout) return;
   const status = String(rollout.status || "running").toLowerCase();
+  const statusZh = UPGRADE_ROLLOUT_STATUS_ZH[status] || status;
   const tasks = Array.isArray(rollout.tasks) ? rollout.tasks : [];
   const summary = rollout.summary && typeof rollout.summary === "object" ? rollout.summary : {};
   const retryable = tasks.some((task) => ["failed", "rolled_back", "skipped"].includes(String(task.status || "")));
   const terminal = ["completed", "partial_failed", "cancelled"].includes(status);
+  const total = Math.max(tasks.length, Number(summary.total || 0));
+  const doneCount = Number(summary.succeeded || 0) + Number(summary.failed || 0) + Number(summary.rolled_back || 0) + Number(summary.skipped || 0) + Number(summary.cancelled || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((doneCount / total) * 100)) : 0;
+  const barCls = status === "completed" ? "is-ok" : (status === "partial_failed" || status === "failed" ? "is-error" : "");
   body.innerHTML =
     '<div class="upgrade-progress-head"><div><strong>' + esc(rollout.rollout_id || "") + '</strong>' +
     '<p class="field-hint">目标 v' + esc(rollout.target_version || "—") + ' · ' + esc(rollout.actor_name || "admin") + '</p></div>' +
-    '<span class="upgrade-badge ' + (terminal ? (status === "completed" ? "is-ok" : "is-error") : "is-busy") + '">' + esc(status) + '</span></div>' +
+    '<span class="upgrade-badge ' + (terminal ? (status === "completed" ? "is-ok" : "is-error") : "is-busy") + '">' + esc(statusZh) + '</span></div>' +
+    '<div class="upgrade-progress-bar-wrap">' +
+      '<progress class="pu-progress ' + barCls + '" max="100" value="' + (total > 0 ? pct : 0) + '" aria-label="批量升级整体进度"></progress>' +
+      '<span class="pu-progress-text">已完成 ' + doneCount + ' / ' + (total || 0) + ' 台（' + pct + '%）</span>' +
+    '</div>' +
     '<div class="upgrade-progress-stats">' +
       '<span>成功 <b>' + esc(summary.succeeded || 0) + '</b></span>' +
       '<span>失败 <b>' + esc(summary.failed || 0) + '</b></span>' +
@@ -343,6 +417,7 @@ function renderUpgradeProgress(rollout) {
       (status === "paused" ? '<button class="btn btn--primary btn--small" type="button" data-upgrade-action="resume">继续</button>' : "") +
       ((status === "running" || status === "paused") ? '<button class="btn btn--danger-ghost btn--small" type="button" data-upgrade-action="cancel">取消批次</button>' : "") +
       ((retryable && ["paused", "partial_failed", "completed"].includes(status)) ? '<button class="btn btn--primary btn--small" type="button" data-upgrade-action="retry-failed">重试失败节点</button>' : "") +
+      '<button class="btn btn--secondary btn--small" type="button" data-upgrade-refresh="1">刷新状态</button>' +
       '<button class="btn btn--ghost btn--small" type="button" data-close-upgrade-progress>关闭</button>' +
     '</div>';
 }
@@ -378,7 +453,7 @@ function openUpgradeProgress(rollout) {
   renderUpgradeProgress(rollout);
   if (!dialog.open) dialog.showModal();
   stopUpgradePoll();
-  if (rollout && ["running", "paused", "cancelling"].includes(String(rollout.status || "").toLowerCase())) {
+  if (rollout && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(rollout.status || "").toLowerCase())) {
     upgradeUi.pollTimer = window.setInterval(() => { void refreshUpgradeRollout(); }, 3000);
   }
 }
@@ -393,16 +468,6 @@ async function openUpgradeProgressById(rolloutId) {
     showToast("获取 Agent 升级批次失败：" + friendlyError(err), "error");
   }
 }
-
-const UPGRADE_ROLLOUT_STATUS_ZH = {
-  running: "进行中",
-  paused: "已暂停",
-  cancelling: "正在取消",
-  cancelled: "已取消",
-  completed: "已完成",
-  failed: "失败",
-  partial_failed: "部分失败",
-};
 
 async function runUpgradeAction(action, triggerBtn) {
   const rollout = upgradeUi.rollout;
@@ -438,10 +503,11 @@ async function runUpgradeAction(action, triggerBtn) {
   try {
     const fresh = await fetchJson("/v1/nodes/upgrade-rollouts/" + encodeURIComponent(String(rollout.rollout_id)) + "/" + encodeURIComponent(action), {
       method: "POST",
-      headers: { "X-Actor": "human" }
+      headers: { "X-Actor": _upgradeActorHeader() }
     });
     upgradeUi.rollout = fresh;
     renderUpgradeProgress(fresh);
+    renderUpgradeBanner();
     const statusKey = String(fresh.status || action).toLowerCase();
     showToast("批次状态已更新：" + (UPGRADE_ROLLOUT_STATUS_ZH[statusKey] || fresh.status || action), "ok");
   } catch (err) {
@@ -454,12 +520,36 @@ async function runUpgradeAction(action, triggerBtn) {
 function wireUpgradeEvents() {
   const all = $("btn-upgrade-all");
   if (all) all.addEventListener("click", () => {
-    if (upgradeUi.rollout && ["running", "paused", "cancelling"].includes(String(upgradeUi.rollout.status || "").toLowerCase())) {
+    if (upgradeUi.rollout && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(upgradeUi.rollout.status || "").toLowerCase())) {
       openUpgradeProgress(upgradeUi.rollout);
     } else {
       openUpgradeConfirmDialog("");
     }
   });
+  const confirmDlg = $("upgrade-confirm-dialog");
+  if (confirmDlg && typeof bindDialogLightDismiss === "function") bindDialogLightDismiss(confirmDlg);
+  if (confirmDlg) {
+    confirmDlg.addEventListener("change", (ev) => {
+      if (ev.target instanceof Element && ev.target.matches("[data-upgrade-select]")) {
+        _syncUpgradeConfirmSelection();
+      }
+    });
+    confirmDlg.addEventListener("click", (ev) => {
+      const el = ev.target instanceof Element ? ev.target : null;
+      if (!el) return;
+      if (el.closest("#btn-upgrade-toggle-all")) {
+        const boxes = Array.from(confirmDlg.querySelectorAll("[data-upgrade-select]:not(:disabled)"));
+        const allChecked = boxes.length > 0 && boxes.every((b) => b.checked);
+        boxes.forEach((b) => { b.checked = !allChecked; });
+        _syncUpgradeConfirmSelection();
+        return;
+      }
+      if (el.closest("[data-open-platform-upgrade-from-ota]")) {
+        void closeDialogSmooth(confirmDlg);
+        if (typeof openPlatformUpgradeModal === "function") void openPlatformUpgradeModal();
+      }
+    });
+  }
   const confirm = $("btn-upgrade-confirm");
   if (confirm) confirm.addEventListener("click", () => { void submitUpgradeRollout(); });
   ["btn-upgrade-confirm-cancel", "btn-upgrade-confirm-cancel-footer"].forEach((id) => {
@@ -468,16 +558,21 @@ function wireUpgradeEvents() {
   });
   const progress = $("upgrade-progress-dialog");
   if (progress) {
+    if (typeof bindDialogLightDismiss === "function") bindDialogLightDismiss(progress);
     progress.addEventListener("click", (ev) => {
       const el = ev.target instanceof Element ? ev.target : null;
       if (!el) return;
       const action = el.closest("[data-upgrade-action]");
       if (action) { void runUpgradeAction(String(action.getAttribute("data-upgrade-action") || ""), action); return; }
+      if (el.closest("[data-upgrade-refresh]")) { void refreshUpgradeRollout(); void loadUpgradePlan(true); return; }
       if (el.closest("[data-close-upgrade-progress]")) void closeDialogSmooth(progress);
     });
     progress.addEventListener("close", () => {
       stopUpgradePoll();
-      upgradeUi.rollout = null;
+      const status = String((upgradeUi.rollout && upgradeUi.rollout.status) || "").toLowerCase();
+      if (!_UPGRADE_ACTIVE_ROLLOUT_STATES.has(status)) {
+        upgradeUi.rollout = null;
+      }
       renderUpgradeBanner();
     });
   }

@@ -427,6 +427,7 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
 
     # B3: offline_kit_builder includes new JS modules and all web_ui required paths exist
     assert "inferbench/interfaces/web_ui/app-topology-helpers.js" in CONTROL_PLANE_REQUIRED_PATHS
+    assert "inferbench/interfaces/web_ui/app-platform-upgrade-render.js" in CONTROL_PLANE_REQUIRED_PATHS
     assert "inferbench/interfaces/web_ui/app-platform-upgrade.js" in CONTROL_PLANE_REQUIRED_PATHS
     for rel in CONTROL_PLANE_REQUIRED_PATHS:
         if rel.startswith("inferbench/"):
@@ -448,6 +449,10 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     assert 'accept=".run' not in index_html
     assert "优先 .run" not in index_html
     assert 'id="platform-upgrade-dialog"' in index_html
+    assert 'id="ic-upgrade"' in index_html
+    assert 'id="ic-upload-pkg"' in index_html
+    assert "↥" not in index_html
+    assert "app-platform-upgrade-render.js" in index_html
     assert "app-platform-upgrade.js" in index_html
 
     # M2: _versioned_index_html preserves existing v= revision tag as v={__version__}-{existing_v}
@@ -455,8 +460,9 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     with TestClient(create_control_fastapi_app(svc)) as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert f"app-platform-upgrade.js?v={__version__}-20261224r2" in resp.text
-        assert f"app-upgrade.js?v={__version__}-20261224r37" in resp.text
+        assert f"app-platform-upgrade-render.js?v={__version__}-20261229r1" in resp.text
+        assert f"app-platform-upgrade.js?v={__version__}-20261229r3" in resp.text
+        assert f"app-upgrade.js?v={__version__}-20261229r38" in resp.text
         assert f"app-core.js?v={__version__}-20261224r35" in resp.text
 
 
@@ -1425,3 +1431,227 @@ def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
     except Exception as exc:
         assert getattr(exc, "code", "") == "INSUFFICIENT_DISK_SPACE"
         assert getattr(exc, "status_code", 0) == 507
+
+
+def test_preflight_metadata_and_webui_upgrade_closed_loop_behavior(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    # 1. Backend list_installer_packages exposes preflight disk/privilege checks
+    svc = _make_service(tmp_path / "pf_ok")
+    svc.platform_upgrade._min_free_disk_bytes = 1024
+    svc.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=4096)  # type: ignore[method-assign]
+    svc.platform_upgrade._privilege_check_fn = lambda: True  # type: ignore[method-assign]
+    pf_ok = svc.list_installer_packages()["preflight"]
+    assert pf_ok == {
+        "disk_free_bytes": 4096,
+        "disk_required_bytes": 1024,
+        "disk_ok": True,
+        "privilege_ok": True,
+    }
+
+    svc.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=512)  # type: ignore[method-assign]
+    svc.platform_upgrade._privilege_check_fn = lambda: False  # type: ignore[method-assign]
+    pf_bad = svc.list_installer_packages()["preflight"]
+    assert pf_bad["disk_ok"] is False
+    assert pf_bad["privilege_ok"] is False
+    assert pf_bad["disk_free_bytes"] == 512
+
+    # 2. Frontend Node.js behavior verification across upgrade & render modules
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const elements = new Map();
+function makeEl(id) {
+  if (!elements.has(id)) {
+    elements.set(id, {
+      id,
+      innerHTML: "",
+      textContent: "",
+      className: "",
+      value: "",
+      title: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      checked: false,
+      dataset: {},
+      style: {},
+      listeners: {},
+      classList: {
+        _set: new Set(),
+        add(...xs) { xs.forEach((x) => this._set.add(x)); },
+        remove(...xs) { xs.forEach((x) => this._set.delete(x)); },
+        toggle(x, f) { if (f === undefined) { this._set.has(x) ? this._set.delete(x) : this._set.add(x); } else if (f) { this._set.add(x); } else { this._set.delete(x); } },
+        contains(x) { return this._set.has(x); },
+      },
+      setAttribute(k, v) { this[k] = String(v); },
+      getAttribute(k) { return this[k]; },
+      removeAttribute(k) { delete this[k]; },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      showModal() { this.open = true; },
+      close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn()); },
+    });
+  }
+  return elements.get(id);
+}
+
+const toasts = [];
+const sandbox = {
+  console,
+  Math,
+  Date,
+  Set,
+  Map,
+  Array,
+  Object,
+  String,
+  Number,
+  Boolean,
+  RegExp,
+  JSON,
+  encodeURIComponent,
+  clearTimeout,
+  setTimeout,
+  window: { setInterval: () => 1, clearInterval: () => {}, setTimeout, clearTimeout, location: { reload() {} } },
+  document: {
+    getElementById: (id) => makeEl(id),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  },
+  Element: class Element {},
+  state: { connected: true, currentUser: "ops", isAdmin: true, health: { version: "2.4.0" }, nodes: [] },
+  isAdmin: () => true,
+  esc: (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  formatBytes: (n) => `${n} B`,
+  iconSvg: (id) => `<svg>${id}</svg>`,
+  setBtnLabel: (b, t) => { b.textContent = t; },
+  showToast: (msg, tone) => toasts.push({ msg, tone }),
+  friendlyError: (e) => String(e && e.message || e),
+  getToken: () => "tok",
+  fetchJson: async () => ({}),
+  closeDialogSmooth: async (d) => d.close(),
+  XMLHttpRequest: function XMLHttpRequest() { throw new Error("XHR must not fire for agent pkg"); },
+};
+sandbox.$ = sandbox.document.getElementById;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+for (const file of process.argv.slice(1)) {
+  vm.runInContext(fs.readFileSync(file, "utf8"), sandbox, { filename: file });
+}
+
+// A. _puClassifyPackageRelation
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.5.0" }, "2.4.0", "x86_64").kind,
+  "upgrade"
+);
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.4.0" }, "2.4.0", "x86_64").kind,
+  "reinstall"
+);
+const downRel = sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.3.0" }, "2.4.0", "x86_64");
+assert.strictEqual(downRel.kind, "downgrade");
+assert.strictEqual(downRel.needsDowngradeFlag, true);
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "aarch64", inferbench_version: "2.5.0" }, "2.4.0", "x86_64").kind,
+  "arch_mismatch"
+);
+
+// B. _puPickRecommendedPackage picks highest matching upgrade
+const picked = sandbox._puPickRecommendedPackage(
+  [
+    { filename: "a.tar.gz", arch: "aarch64", inferbench_version: "9.0.0" },
+    { filename: "b.tar.gz", arch: "x86_64", inferbench_version: "2.5.0" },
+    { filename: "c.tar.gz", arch: "x86_64", inferbench_version: "2.6.0" },
+  ],
+  "2.4.0",
+  "x86_64"
+);
+assert.strictEqual(picked.filename, "c.tar.gz");
+
+// C. puComputeActionSummary gates
+const pkgUp = { filename: "inferbench-installer-x86_64-2.5.0.tar.gz", arch: "x86_64", inferbench_version: "2.5.0" };
+const pkgDown = { filename: "inferbench-installer-x86_64-2.3.0.tar.gz", arch: "x86_64", inferbench_version: "2.3.0" };
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: false }, preflight: { disk_ok: true, privilege_ok: true } }).blockReason,
+  "cluster_busy"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: true }, preflight: { disk_ok: false, disk_required_bytes: 2048, privilege_ok: true } }).blockReason,
+  "disk_low"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: false } }).blockReason,
+  "no_privilege"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgDown, currentVersion: "2.4.0", hostArch: "x86_64", allowDowngrade: false, readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: true } }).blockReason,
+  "downgrade_blocked"
+);
+const okDecision = sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", autoAgents: true, readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: true } });
+assert.strictEqual(okDecision.disabled, false);
+assert.ok(okDecision.buttonLabel.includes("2.5.0"));
+
+// D. Stepper & embedded OTA progress & completion banner
+const stOtaRunning = {
+  status: "succeeded",
+  new_version: "2.5.0",
+  agent_rollout: { rollout_id: "upg_1", status: "running", summary: { total: 4, succeeded: 2, in_flight: 1, failed: 0, rolled_back: 0, skipped: 0 } },
+};
+const stepperHtml = sandbox.puRenderStepper(stOtaRunning, { selectedPkg: pkgUp, readinessOk: true, diskOk: true, privilegeOk: true });
+assert.ok(stepperHtml.includes("Agent OTA"));
+assert.ok(stepperHtml.includes("is-active"));
+const embed = sandbox.puRenderOtaEmbed(stOtaRunning);
+assert.strictEqual(embed.visible, true);
+assert.ok(embed.html.includes("进行中"));
+assert.ok(embed.html.includes("2/4"));
+assert.strictEqual(sandbox.puRenderCompleteBanner(stOtaRunning, true).visible, false);
+const banner = sandbox.puRenderCompleteBanner({ status: "succeeded", new_version: "2.5.0" }, true);
+assert.strictEqual(banner.visible, true);
+assert.ok(banner.html.includes("刷新页面加载新版界面"));
+
+// E. Mis-uploaded agent tarball triggers smart redirect notice without firing XHR
+sandbox.handlePlatformInstallerUpload({ name: "inferbench-agent-x86_64-2.5.0.tar.gz", size: 1024 });
+assert.strictEqual(makeEl("pu-upload-notice").hidden, false);
+assert.ok(makeEl("pu-upload-notice").innerHTML.includes("前往算力节点部署"));
+
+// F. renderUpgradeProgress uses localized Chinese rollout status & closing active dialog keeps rollout
+sandbox.wireUpgradeEvents();
+const activeRollout = { rollout_id: "upg_9", status: "running", target_version: "2.5.0", tasks: [], summary: { total: 2, succeeded: 1, in_flight: 1 } };
+sandbox.openUpgradeProgress(activeRollout);
+assert.ok(makeEl("upgrade-progress-body").innerHTML.includes("进行中"));
+assert.ok(!makeEl("upgrade-progress-body").innerHTML.includes(">running<"));
+makeEl("upgrade-progress-dialog").close();
+const currentUpgradeUi = vm.runInContext("upgradeUi", sandbox);
+assert.ok(currentUpgradeUi.rollout && currentUpgradeUi.rollout.rollout_id === "upg_9");
+
+// Partial failed status localized
+sandbox.renderUpgradeProgress({ rollout_id: "upg_10", status: "partial_failed", target_version: "2.5.0", tasks: [], summary: { total: 2, succeeded: 1, failed: 1 } });
+assert.ok(makeEl("upgrade-progress-body").innerHTML.includes("部分失败"));
+console.log("OK");
+"""
+    res = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            harness,
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-upgrade.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-render.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert res.stdout.strip() == "OK"

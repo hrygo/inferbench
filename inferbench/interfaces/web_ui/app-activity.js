@@ -30,7 +30,16 @@ const EVENT_TYPE_META = {
   node_deploy_started: { label: "Agent 部署", cat: "node" },
   node_deploy_completed: { label: "部署完成", cat: "node" },
   export_created: { label: "快照导出", cat: "export" },
-  snapshot_imported: { label: "快照导入", cat: "export" }
+  snapshot_imported: { label: "快照导入", cat: "export" },
+  installer_package_uploaded: { label: "更新包上传", cat: "system" },
+  agent_package_uploaded: { label: "Agent 包上传", cat: "node" },
+  platform_upgrade_started: { label: "平台升级启动", cat: "system" },
+  platform_upgrade_finalized: { label: "平台升级完成", cat: "system" },
+  platform_upgrade_reconciled: { label: "平台升级对账", cat: "system" },
+  upgrade_rollout_started: { label: "Agent OTA 启动", cat: "node" },
+  upgrade_rollout_updated: { label: "Agent OTA 进度", cat: "node" },
+  upgrade_rollout_completed: { label: "Agent OTA 完成", cat: "node" },
+  upgrade_node_updated: { label: "节点升级状态", cat: "node" }
 };
 
 let activityItems = [];
@@ -71,7 +80,7 @@ function classifyEvent(parsed) {
   const type = String((parsed && parsed.type) || "event");
   if (EVENT_TYPE_META[type]) return EVENT_TYPE_META[type];
   if (type.includes("exp") || type.includes("stage") || type.includes("job") || type.includes("run")) return { label: type, cat: "experiment" };
-  if (type.includes("node") || type.includes("preflight") || type.includes("deploy")) return { label: type, cat: "node" };
+  if (type.includes("node") || type.includes("preflight") || type.includes("deploy") || type.includes("upgrade_rollout") || type.includes("upgrade_node")) return { label: type, cat: "node" };
   if (type.includes("export")) return { label: type, cat: "export" };
   return { label: type, cat: "system" };
 }
@@ -92,6 +101,8 @@ function resolveEventSummary(item) {
     return stageText ? (title + " · " + stageText) : title;
   }
   if (item.nodeId) return item.nodeId;
+  if (item.rolloutId) return "批次 " + item.rolloutId;
+  if (item.upgradeId) return "平台升级 " + item.upgradeId;
   if (item.filename) return item.filename;
   return item.status ? ("状态 " + item.status) : item.type;
 }
@@ -124,6 +135,8 @@ function pushActivityEvent(raw) {
     stageName: parsed && parsed.stage_name ? String(parsed.stage_name) : "",
     atomId: parsed && parsed.atom_id ? String(parsed.atom_id) : "",
     nodeId: parsed && parsed.node_id ? String(parsed.node_id) : "",
+    rolloutId: parsed && parsed.rollout_id ? String(parsed.rollout_id) : "",
+    upgradeId: parsed && parsed.upgrade_id ? String(parsed.upgrade_id) : "",
     filename: parsed && parsed.filename ? String(parsed.filename) : "",
     status: parsed && parsed.status ? String(parsed.status) : "",
     raw: typeof raw === "string" ? raw : JSON.stringify(parsed, null, 2)
@@ -194,6 +207,12 @@ function _renderActivityJumps(it, liveExpIds, liveNodeIds) {
     } else {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点</button>');
     }
+  }
+  if (it.rolloutId) {
+    jumps.push('<button class="ev-jump-btn" type="button" data-ev-rollout="' + esc(it.rolloutId) + '">查看 OTA 进度</button>');
+  }
+  if (it.upgradeId || it.type === "installer_package_uploaded") {
+    jumps.push('<button class="ev-jump-btn" type="button" data-ev-platform-upgrade="1">查看平台升级</button>');
   }
   return jumps.join("");
 }
@@ -320,7 +339,10 @@ function wireActivityEvents() {
     const expBtn = el.closest("[data-ev-exp]");
     if (expBtn) { void loadExperimentDetail(expBtn.getAttribute("data-ev-exp")); return; }
     const nodeBtn = el.closest("[data-ev-node]");
-    if (nodeBtn) highlightNode(nodeBtn.getAttribute("data-ev-node"));
+    if (nodeBtn) { highlightNode(nodeBtn.getAttribute("data-ev-node")); return; }
+    const rolloutBtn = el.closest("[data-ev-rollout]");
+    if (rolloutBtn && typeof openUpgradeProgressById === "function") { void openUpgradeProgressById(rolloutBtn.getAttribute("data-ev-rollout")); return; }
+    if (el.closest("[data-ev-platform-upgrade]") && typeof openPlatformUpgradeModal === "function") { void openPlatformUpgradeModal(); }
   });
   if (typeof InferBenchStageDisplay !== "undefined") {
     InferBenchStageDisplay.onCatalogReady(() => {
