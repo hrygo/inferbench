@@ -14,7 +14,10 @@ except ImportError:  # pragma: no cover
     Request = Any
 
 from inferbench import __version__
-from inferbench.interfaces.control_api.routes_agent import build_agent_router
+from inferbench.interfaces.control_api.routes_agent import (
+    build_agent_router,
+    get_skills_version_headers,
+)
 from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
 from inferbench.interfaces.control_api.routes_mirrors import build_mirrors_router
 from inferbench.interfaces.control_api.routes_nodes import (
@@ -80,6 +83,13 @@ def create_control_fastapi_app(
         principal = getattr(request.state, "principal", None)
         if principal is not None:
             response.headers["X-InferBench-User"] = quote(principal.name, safe="")
+        if request.url.path.startswith("/v1/"):
+            try:
+                for header_name, header_val in get_skills_version_headers(skills_dir).items():
+                    if header_name not in response.headers:
+                        response.headers[header_name] = header_val
+            except Exception:
+                pass
         return response
 
     def _extract_token(

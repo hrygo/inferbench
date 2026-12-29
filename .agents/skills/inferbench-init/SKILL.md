@@ -207,7 +207,7 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/sy
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
 ```
 
-五步安全切换（`df` + 在途门禁 → 停旧进程 → `0700` SQLite/配置静态快照 → 原子切 `current` → 60s 版本看门狗）、分阶段自动回滚、All-in-One handoff 及零 CLI 纯 `curl` 命令见 [references/installer-and-env-matrix.md](references/installer-and-env-matrix.md)。升级成功后按 `$inferbench-fleet` 的 `upgrade-plan → 人工确认 → upgrade-agents` 完成在线 Agent 批量 OTA（同宿 Agent 随控制面同步升级）。
+五步安全切换（`df` + 在途门禁 → 停旧进程 → `0700` SQLite/配置静态快照 → 原子切 `current` → 60s 版本看门狗）、分阶段自动回滚、All-in-One handoff 及零 CLI 纯 `curl` 命令见 [references/installer-and-env-matrix.md](references/installer-and-env-matrix.md)。升级成功后 `/v1/agent/manifest` 与全部 `/v1/*` 响应头（`X-InferBench-Version` / `X-InferBench-Skills-Digest`）会自动刷新，远程客户端 Agent 下次连接时将自动感知并拉取匹配的新版 Skills（也可显式执行 `inferbench skills sync` 或 `python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync`）。随后按 `$inferbench-fleet` 的 `upgrade-plan → 人工确认 → upgrade-agents` 完成在线 Agent 批量 OTA（同宿 Agent 随控制面同步升级）。
 
 ## 4. 按安装形态的验收门禁
 
