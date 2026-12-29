@@ -65,6 +65,7 @@ class FleetObservabilityService:
         alert_cooldown_sec: float = 60.0,
         sync_max_workers: int = 12,
         event_callback: EventCallback | None = None,
+        storage_maintenance_fn: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self._node_repo = node_repo
         self._lease_repo = lease_repo
@@ -78,6 +79,7 @@ class FleetObservabilityService:
         self._alert_cooldown_sec = max(0.0, float(alert_cooldown_sec))
         self._sync_max_workers = max(1, int(sync_max_workers))
         self._emit = event_callback or (lambda _ev: None)
+        self._storage_maintenance_fn = storage_maintenance_fn
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -404,9 +406,19 @@ class FleetObservabilityService:
             for payload in sse_node_events:
                 self._emit(payload)
 
-        maintenance: dict[str, int] = {}
+        maintenance: dict[str, Any] = {}
         if self._claim_maintenance_due(now_mono):
-            maintenance = self._telemetry_repo.run_rollup_and_retention()
+            maintenance = dict(self._telemetry_repo.run_rollup_and_retention())
+            if self._storage_maintenance_fn is not None:
+                try:
+                    gc_res = dict(self._storage_maintenance_fn() or {})
+                    maintenance["storage_gc"] = gc_res
+                    maintenance["storage_gc_reclaimed_bytes"] = int(
+                        gc_res.get("total_reclaimed_bytes") or 0
+                    )
+                except Exception as exc:
+                    logger.warning("Storage lifecycle maintenance failed: %s", exc)
+                    maintenance["storage_gc_error"] = str(exc)
 
         return {
             "synced_nodes": synced_nodes,

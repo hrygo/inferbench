@@ -77,11 +77,13 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import generate_id
+from inferbench.domain.retention_policy import StorageRetentionPolicy
 from inferbench.domain.study import StudyStatus
 from inferbench.interfaces.composition import (
     build_export_mirror_use_case,
     build_fleet_observability_service,
     build_import_mirror_use_case,
+    build_storage_garbage_collector,
     build_telemetry_store,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
@@ -95,6 +97,7 @@ from inferbench.interfaces.control_api.reconciler import (
 from inferbench.ports.export import (
     MirrorArchiveTooLargeError,
     MirrorExportScope,
+    MirrorStageGoneError,
     MirrorValidationError,
 )
 from inferbench.ports.transport import NodeTransportPort
@@ -133,6 +136,7 @@ class ControlPlaneService:
         max_cached_exports: int = 200,
         auto_start_fleet_observer: bool = False,
         telemetry_sync_interval_sec: float = 15.0,
+        telemetry_maintenance_interval_sec: float = 300.0,
         study_runner: Any | None = None,
         study_lease_acquirer: Any | None = None,
         study_is_node_busy: Any | None = None,
@@ -147,6 +151,7 @@ class ControlPlaneService:
         upgrade_poll_interval_sec: float = 1.0,
         auto_start_upgrade_workers: bool = True,
         runtime_mode: str = "online",
+        storage_retention_policy: StorageRetentionPolicy | None = None,
     ) -> None:
         self.runtime_mode = "offline" if str(runtime_mode or "").strip().lower() == "offline" else "online"
         if self.runtime_mode == "offline":
@@ -209,11 +214,13 @@ class ControlPlaneService:
             catalog_db_path=self.db_path,
             state_dir=self.state_dir,
         )
+        self.storage_retention_policy = storage_retention_policy or StorageRetentionPolicy.from_env(os.environ)
         self.mirror_exporter = build_export_mirror_use_case(
             self.repo,
             artifact_root=self.artifacts_dir,
             telemetry_db_path=self.telemetry_db_path,
             service_repo=self.service_repo,
+            preflight_keep_per_node=self.storage_retention_policy.export_preflight_keep_per_node,
         )
         self.mirror_importer = build_import_mirror_use_case(
             self.repo,
@@ -231,6 +238,7 @@ class ControlPlaneService:
         self._max_cached_exports = max(1, int(max_cached_exports))
         self._jobs: dict[str, dict[str, Any]] = {}
         self._exports: dict[str, dict[str, Any]] = {}
+        self._active_export_scopes: dict[str, dict[str, Any]] = {}
         self._deploys: dict[str, dict[str, Any]] = {}
         self._deploy_cancels: dict[str, threading.Event] = {}
         self._job_terminal_listeners: list[Callable[[str, dict[str, Any]], Any]] = []
@@ -240,6 +248,22 @@ class ControlPlaneService:
         )
         self._job_terminal_thread.start()
 
+        self.storage_gc = build_storage_garbage_collector(
+            state_dir=self.state_dir,
+            db_path=self.db_path,
+            write_lock=self.repo.write_lock,
+            policy=self.storage_retention_policy,
+            cleanup_staging_fn=lambda now_iso, part_age: self.mirror_repo.cleanup_staging_dir(
+                self.artifacts_dir / ".staging",
+                now_iso=now_iso,
+                part_max_age_sec=part_age,
+            ),
+            active_export_scopes_fn=self._list_active_export_scopes,
+            on_export_expired=self._sync_expired_export_cache,
+            list_offline_snapshots_fn=self.mirror_store.list_snapshots,
+            delete_offline_snapshot_fn=self.mirror_store.delete_snapshot,
+        )
+
         self.fleet_observer = build_fleet_observability_service(
             node_repo=self.repo,
             lease_repo=self.repo,
@@ -248,7 +272,9 @@ class ControlPlaneService:
             lifecycle_transport=self.transport,
             telemetry_transport=self.transport,
             sync_interval_sec=telemetry_sync_interval_sec,
+            maintenance_interval_sec=telemetry_maintenance_interval_sec,
             event_callback=self._publish_event,
+            storage_maintenance_fn=lambda: self.run_storage_gc(emit_event=True),
         )
 
         self.cache_cleanup = CacheCleanupService(
@@ -3246,13 +3272,21 @@ class ControlPlaneService:
         export_id: str | None = None,
         progress_cb: Any | None = None,
     ) -> dict[str, Any]:
-        archive_path, manifest = self.mirror_exporter.execute(
-            scope,
-            output_dir=self.exports_dir,
-            actor=actor,
-            export_id=export_id,
-            progress_cb=progress_cb,
-        )
+        scope_key = str(export_id or generate_id("exp_inflight"))
+        scope_dict = scope.to_dict()
+        with self._lock:
+            self._active_export_scopes[scope_key] = scope_dict
+        try:
+            archive_path, manifest = self.mirror_exporter.execute(
+                scope,
+                output_dir=self.exports_dir,
+                actor=actor,
+                export_id=export_id,
+                progress_cb=progress_cb,
+            )
+        finally:
+            with self._lock:
+                self._active_export_scopes.pop(scope_key, None)
         eid = str(manifest.get("export_id") or export_id or "")
         counts = dict(manifest.get("counts") or {})
         rec: dict[str, Any] = {
@@ -3271,7 +3305,7 @@ class ControlPlaneService:
             "experiment_count": int(counts.get("experiments") or 0),
             "run_count": int(counts.get("runs") or 0),
             "study_count": int(counts.get("studies") or 0),
-            "scope": scope.to_dict(),
+            "scope": scope_dict,
         }
         with self._lock:
             self._exports[eid] = rec
@@ -3302,6 +3336,7 @@ class ControlPlaneService:
             "file_count": 0,
             "domains": list(scope.effective_domains()),
             "counts": {},
+            "scope": scope.to_dict(),
             "error_code": None,
             "error_message": None,
             "error": None,
@@ -3433,12 +3468,22 @@ class ControlPlaneService:
         import asyncio
 
         rec = self.get_mirror_export(export_id)
-        if str(rec.get("status") or "") != "completed":
-            raise MirrorValidationError(f"Mirror export not ready: {rec.get('status')}")
+        status = str(rec.get("status") or "")
+        if status == "expired":
+            raise MirrorStageGoneError(f"Mirror export expired and archive reclaimed: {export_id}")
+        if status != "completed":
+            raise MirrorValidationError(f"Mirror export not ready: {status}")
         exports_root = self.exports_dir.resolve()
-        target = Path(str(rec.get("archive_path") or "")).resolve()
-        if not target.is_relative_to(exports_root) or not target.is_file():
+        raw_archive = str(rec.get("archive_path") or "")
+        if not raw_archive:
+            self.expire_missing_mirror_export(export_id)
+            raise MirrorStageGoneError(f"Mirror export expired and archive reclaimed: {export_id}")
+        target = Path(raw_archive).resolve()
+        if not target.is_relative_to(exports_root):
             raise KeyError(f"Mirror archive not found on disk: {export_id}")
+        if not target.is_file():
+            self.expire_missing_mirror_export(export_id)
+            raise MirrorStageGoneError(f"Mirror export expired and archive reclaimed: {export_id}")
 
         def _stage() -> dict[str, Any]:
             return self.mirror_importer.stage_file(
@@ -3501,6 +3546,7 @@ class ControlPlaneService:
         items: list[dict[str, Any]] = []
         if eff_kind in ("all", "export"):
             seen_ids: set[str] = set()
+            exports_root = self.exports_dir.resolve()
             with self._lock:
                 mem_exports = list(self._exports.values())
             for raw in [*mem_exports, *self.repo.list_exports()]:
@@ -3508,14 +3554,23 @@ class ControlPlaneService:
                 if not eid or eid in seen_ids:
                     continue
                 seen_ids.add(eid)
+                if str(raw.get("status") or "") == "completed":
+                    raw_archive = str(raw.get("archive_path") or "")
+                    if not raw_archive:
+                        raw = self.expire_missing_mirror_export(eid)
+                    else:
+                        resolved_arc = Path(raw_archive).resolve()
+                        if resolved_arc.is_relative_to(exports_root) and not resolved_arc.is_file():
+                            raw = self.expire_missing_mirror_export(eid)
+                status_str = str(raw.get("status") or "completed")
                 scope = raw.get("scope") if isinstance(raw.get("scope"), dict) else {}
                 items.append(
                     {
                         "kind": "export",
                         "id": eid,
                         "export_id": eid,
-                        "status": str(raw.get("status") or "completed"),
-                        "progress_pct": int(raw.get("progress_pct") or (100 if raw.get("status") == "completed" else 0)),
+                        "status": status_str,
+                        "progress_pct": int(raw.get("progress_pct") or (100 if status_str in ("completed", "expired") else 0)),
                         "stage_label": str(raw.get("stage_label") or raw.get("stage") or ""),
                         "started_at": str(raw.get("started_at") or raw.get("updated_at") or ""),
                         "updated_at": str(raw.get("updated_at") or ""),
@@ -3525,7 +3580,7 @@ class ControlPlaneService:
                         "filename": str(raw.get("filename") or ""),
                         "size_bytes": int(raw.get("size_bytes") or 0),
                         "sha256": str(raw.get("sha256") or ""),
-                        "download_url": f"/v1/mirrors/exports/{eid}/download" if raw.get("status") == "completed" else "",
+                        "download_url": f"/v1/mirrors/exports/{eid}/download" if status_str == "completed" else "",
                         "domains": list(raw.get("domains") or ()),
                         "counts": dict(raw.get("counts") or {}),
                         "is_active": False,
@@ -3701,3 +3756,65 @@ class ControlPlaneService:
         self, batch_id: str, *, display_name: str | None = None, notes: str | None = None
     ) -> dict[str, Any]:
         return self.mirror_store.update_snapshot_meta(batch_id, display_name=display_name, notes=notes)
+
+    def _list_active_export_scopes(self) -> list[dict[str, Any]]:
+        with self._lock:
+            scopes = [dict(s) for s in self._active_export_scopes.values()]
+            for rec in self._exports.values():
+                if str(rec.get("status") or "").lower() in ("running", "pending", "queued"):
+                    sc = rec.get("scope")
+                    if isinstance(sc, Mapping):
+                        scopes.append(dict(sc))
+        return scopes
+
+    def _sync_expired_export_cache(self, export_id: str, updated_payload: Mapping[str, Any]) -> None:
+        with self._lock:
+            updated = dict(updated_payload)
+            updated.pop("download_url", None)
+            updated["status"] = "expired"
+            updated["archive_path"] = ""
+            self._exports[export_id] = updated
+            self._prune_cache_locked(self._exports, self._max_cached_exports)
+
+    def expire_missing_mirror_export(self, export_id: str, *, reason: str = "missing_archive_file") -> dict[str, Any]:
+        """Atomically transition a completed export whose archive file vanished on disk to `expired`."""
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self._lock:
+            cur = dict(self._exports.get(export_id) or self.repo.get_export(export_id) or {"export_id": export_id})
+            cur["export_id"] = export_id
+            cur["status"] = "expired"
+            cur["stage"] = "expired"
+            cur["stage_label"] = "归档已过期回收"
+            cur["archive_path"] = ""
+            cur["expired_at"] = now_iso
+            cur["expired_reason"] = reason
+            cur.pop("download_url", None)
+            self._exports[export_id] = cur
+            self._prune_cache_locked(self._exports, self._max_cached_exports)
+            self._persist_export(export_id, cur)
+            return dict(cur)
+
+    def run_storage_gc(
+        self,
+        *,
+        dry_run: bool = False,
+        force: bool = False,
+        now_epoch: float | None = None,
+        policy_override: StorageRetentionPolicy | None = None,
+        emit_event: bool = False,
+    ) -> dict[str, Any]:
+        report = self.storage_gc.run_once(
+            dry_run=dry_run,
+            force=force,
+            now_epoch=now_epoch,
+            policy_override=policy_override,
+        )
+        payload = report.to_dict()
+        if emit_event and (report.total_reclaimed_bytes > 0 or report.exports_expired > 0 or report.low_disk_warning):
+            self._publish_event({"type": "storage_gc_completed", **payload})
+        return payload
+
+    def get_storage_lifecycle_status(self, *, now_epoch: float | None = None) -> dict[str, Any]:
+        return self.storage_gc.inspect_status(now_epoch=now_epoch)

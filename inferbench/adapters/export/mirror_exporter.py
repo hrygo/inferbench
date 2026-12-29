@@ -26,6 +26,10 @@ from inferbench.adapters.export.cluster_metrics_mirror import (
 from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
 from inferbench.domain.fleet_snapshot import DeterministicAnonymizer, sanitize_telemetry_row
 from inferbench.domain.policies import redact_text, scan_text_for_secrets
+from inferbench.domain.retention_policy import (
+    attribute_preflight_filename,
+    sanitize_preflight_token,
+)
 from inferbench.domain.topology import is_conforming_topology_instance
 from inferbench.ports.export import (
     MirrorExportScope,
@@ -154,12 +158,128 @@ class MirrorExporter:
         artifact_root: Path,
         telemetry_db_path: Path | None = None,
         service_repo: Any | None = None,
+        preflight_keep_per_node: int = 1,
     ) -> None:
         self._repo = repo
         self._control_db_path = Path(getattr(repo, "db_path", getattr(repo, "_db_path", "")))
         self._artifact_root = Path(artifact_root)
         self._telemetry_db_path = Path(telemetry_db_path) if telemetry_db_path else None
         self._service_repo = service_repo
+        self._preflight_keep_per_node = max(1, int(preflight_keep_per_node))
+
+    def _known_node_identities_and_online(self) -> tuple[list[tuple[str, str]], set[str]]:
+        known: list[tuple[str, str]] = []
+        online_ids: set[str] = set()
+        list_nodes = getattr(self._repo, "list_nodes", None)
+        if callable(list_nodes):
+            try:
+                for node in list_nodes():
+                    nid = str(getattr(node, "node_id", "") or "").strip()
+                    hip = str(getattr(node, "host_ip", "") or "").strip()
+                    raw_st = getattr(node, "status", "")
+                    st = str(getattr(raw_st, "value", raw_st) or "").strip().lower()
+                    if nid:
+                        known.append((nid, hip))
+                        if st == "online":
+                            online_ids.add(nid)
+            except Exception:
+                pass
+        return known, online_ids
+
+    def _select_preflight_files(
+        self,
+        *,
+        scope: MirrorExportScope,
+        selected_exps: list[Any],
+        runs: list[Any],
+        cluster_state: Mapping[str, Any],
+    ) -> list[Path]:
+        domains = scope.effective_domains()
+        if "preflight" not in domains or scope.sensitivity_mode == "redacted":
+            return []
+        pf_dir = self._artifact_root / "_preflight"
+        if not pf_dir.is_dir():
+            return []
+
+        known_nodes, repo_online_ids = self._known_node_identities_and_online()
+        allowed_node_ids: set[str] | None = None
+        strict_node_filter = False
+
+        if scope.node_ids:
+            allowed_node_ids = {str(n).strip() for n in scope.node_ids if str(n).strip()}
+            strict_node_filter = True
+        elif scope.mode in ("experiments", "studies") or scope.experiment_ids or scope.study_ids:
+            exp_nodes: set[str] = set()
+            get_plan = getattr(self._repo, "get_latest_plan", None)
+            if callable(get_plan):
+                for exp in selected_exps:
+                    try:
+                        plan = get_plan(exp.experiment_id)
+                    except Exception:
+                        plan = None
+                    if plan is not None:
+                        for st in getattr(plan, "stages", ()) or ():
+                            if hasattr(st, "effective_node_ids"):
+                                exp_nodes.update(str(n) for n in st.effective_node_ids() if n)
+                            elif getattr(st, "node_id", ""):
+                                exp_nodes.add(str(st.node_id))
+            list_stages = getattr(self._repo, "list_run_stages", None)
+            if callable(list_stages):
+                for run in runs:
+                    try:
+                        for rs in list_stages(run.run_id):
+                            rnid = str(getattr(rs, "node_id", "") or "").strip()
+                            if rnid:
+                                exp_nodes.add(rnid)
+                    except Exception:
+                        pass
+            if exp_nodes or scope.mode in ("experiments", "studies"):
+                allowed_node_ids = exp_nodes
+                strict_node_filter = scope.mode in ("experiments", "studies")
+        elif not scope.include_offline_nodes:
+            cs_nodes = cluster_state.get("nodes")
+            if isinstance(cs_nodes, list):
+                allowed_node_ids = {
+                    str(n.get("node_id") or "")
+                    for n in cs_nodes
+                    if isinstance(n, Mapping) and n.get("node_id")
+                }
+            elif known_nodes:
+                allowed_node_ids = repo_online_ids
+
+        allowed_sanitized = {
+            sanitize_preflight_token(n, fallback="node") for n in (allowed_node_ids or ())
+        }
+        by_group: dict[str, list[tuple[int, str, Path]]] = {}
+        for entry in pf_dir.iterdir():
+            try:
+                if not entry.is_file():
+                    continue
+                st_info = entry.stat()
+            except OSError:
+                continue
+            attr = attribute_preflight_filename(entry.name, known_nodes)
+            if attr is None:
+                continue
+            if allowed_node_ids is not None:
+                matches = (
+                    (attr.matched_node_id is not None and attr.matched_node_id in allowed_node_ids)
+                    or attr.group_key in allowed_node_ids
+                    or attr.group_key in allowed_sanitized
+                )
+                if strict_node_filter:
+                    if not matches:
+                        continue
+                elif (attr.matched_node_id is not None or attr.is_pf_format) and known_nodes and not matches:
+                    continue
+            by_group.setdefault(attr.group_key, []).append((int(st_info.st_mtime_ns), entry.name, entry))
+
+        selected: list[Path] = []
+        for candidates in by_group.values():
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            selected.extend(item[2] for item in candidates[: self._preflight_keep_per_node])
+        selected.sort(key=lambda p: p.name)
+        return selected
 
     def _resolve_metrics_bounds(self, scope: MirrorExportScope) -> tuple[int, int]:
         now_ns = time.time_ns()
@@ -606,20 +726,21 @@ class MirrorExporter:
             est_bytes += len(study_ids) * 2048
             file_count += len(study_ids)
 
-        # 5. Preflight archives (skipped in redacted mode, already gzipped)
-        preflight_count = 0
+        # 5. Preflight archives (node-scoped + latest-N per node, skipped in redacted mode)
+        selected_preflights = self._select_preflight_files(
+            scope=scope,
+            selected_exps=selected_exps,
+            runs=runs,
+            cluster_state=cluster_state,
+        )
+        preflight_count = len(selected_preflights)
         preflight_bytes = 0
-        if "preflight" in domains and scope.sensitivity_mode != "redacted":
-            pf_dir = self._artifact_root / "_preflight"
-            if pf_dir.is_dir():
-                for f in pf_dir.glob("*_raw.tar.gz"):
-                    if f.is_file():
-                        preflight_count += 1
-                        file_count += 1
-                        try:
-                            preflight_bytes += f.stat().st_size
-                        except OSError:
-                            pass
+        for f in selected_preflights:
+            file_count += 1
+            try:
+                preflight_bytes += f.stat().st_size
+            except OSError:
+                pass
         est_bytes += preflight_bytes
 
         # 6. Tar header & manifest framing overhead
@@ -713,11 +834,12 @@ class MirrorExporter:
                 )
                 cluster_state = anonymizer.apply(cluster_state)
 
-        preflight_files: list[Path] = []
-        if "preflight" in domains and scope.sensitivity_mode != "redacted":
-            pf_dir = self._artifact_root / "_preflight"
-            if pf_dir.is_dir():
-                preflight_files = [f for f in sorted(pf_dir.glob("*_raw.tar.gz")) if f.is_file()]
+        preflight_files = self._select_preflight_files(
+            scope=scope,
+            selected_exps=selected_exps,
+            runs=runs,
+            cluster_state=cluster_state,
+        )
 
         # Allocate continuous progress bands across active domains over [10%, 95%]
         domain_weights: list[tuple[str, float]] = []
