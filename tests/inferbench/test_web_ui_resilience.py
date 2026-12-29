@@ -3179,12 +3179,19 @@ process.stdout.write("OK");
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_systemic_line_wrapping_and_atomic_token_css_contracts(self) -> None:
         css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        css_no_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
 
-        def _rule_body(selector_pattern: str) -> str:
-            m = re.search(rf"^{selector_pattern}\s*\{{([^}}]+)\}}", css, re.MULTILINE)
-            self.assertIsNotNone(m, f"missing CSS rule for {selector_pattern}")
-            assert m is not None
-            return m.group(1)
+        def _last_decl(selector: str, prop: str) -> str | None:
+            target = " ".join(selector.split())
+            value: str | None = None
+            for m in re.finditer(r"([^{}]+)\{([^{}]+)\}", css_no_comments):
+                sel_group = m.group(1).strip()
+                if sel_group.startswith("@"):
+                    continue
+                if any(" ".join(part.split()) == target for part in sel_group.split(",")):
+                    for dm in re.finditer(rf"(?<![\w-]){re.escape(prop)}\s*:\s*([^;}}]+)", m.group(2)):
+                        value = dm.group(1).strip()
+            return value
 
         # 1. Section 16 container group must not inherit overflow-wrap: anywhere.
         sec16_marker = "/* 16. Platform-Wide Card Content Anti-Overflow System */"
@@ -3196,26 +3203,55 @@ process.stdout.write("OK");
         self.assertNotIn("overflow-wrap: anywhere;", sec16_head)
 
         # 2. Text / command rules must not misuse word-break: break-all.
-        for sel_pat in (
-            r"\.deploy-cmd-box code",
-            r"\.token-secret-value",
-            r"\.users-terminal-card pre",
-            r"\.study-trace-grid dd",
-            r"\.pu-pkg-name",
+        for sel in (
+            ".deploy-cmd-box code",
+            ".token-secret-value",
+            ".users-terminal-card pre",
+            ".study-trace-grid dd",
+            ".pu-pkg-name",
         ):
-            self.assertNotIn("word-break: break-all", _rule_body(sel_pat), sel_pat)
+            self.assertNotEqual(_last_decl(sel, "word-break"), "break-all", sel)
 
-        # 3. Core atomic tokens & stage disclosure layout contracts.
-        for sel_pat in (r"\.stage-seq", r"\.badge", r"\.stage-badges", r"\.stage-quick-metrics"):
-            body = _rule_body(sel_pat)
-            self.assertIn("white-space: nowrap" if sel_pat != r"\.stage-badges" else "flex-wrap: nowrap", body, sel_pat)
-            self.assertIn("flex-shrink: 0", body, sel_pat)
+        # 3. Core atomic tokens & stage disclosure layout contracts (last effective decl).
+        for sel in (".stage-seq", ".badge", ".stage-badges", ".stage-quick-metrics"):
+            if sel == ".stage-badges":
+                self.assertEqual(_last_decl(sel, "flex-wrap"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "0", sel)
+            elif sel == ".stage-quick-metrics":
+                self.assertEqual(_last_decl(sel, "white-space"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "1", sel)
+            else:
+                self.assertEqual(_last_decl(sel, "white-space"), "nowrap", sel)
+                self.assertEqual(_last_decl(sel, "flex-shrink"), "0", sel)
 
-        disc_main = _rule_body(r"\.stage-disclosure-main")
-        self.assertIn("flex: 1 0 auto", disc_main)
-        self.assertIn("max-width: 100%", disc_main)
-        disc_tail = _rule_body(r"\.stage-disclosure-tail")
-        self.assertIn("margin-left: auto", disc_tail)
+        self.assertEqual(_last_decl(".stage-disclosure", "grid-template-columns"), "minmax(0, 1fr)")
+        self.assertEqual(_last_decl(".stage-disclosure-main", "flex"), "1 0 auto")
+        self.assertEqual(_last_decl(".stage-disclosure-main", "max-width"), "100%")
+        self.assertEqual(_last_decl(".stage-disclosure-tail", "margin-left"), "auto")
+        self.assertEqual(_last_decl(".stage-disclosure-tail", "min-width"), "0")
+
+        # 3b. Dynamic-content tokens carry max-width / truncation / wrap bounds.
+        for sel in (".svc-tag", ".study-live-chip", ".stage-quick-metrics"):
+            self.assertEqual(_last_decl(sel, "max-width"), "100%", sel)
+            self.assertEqual(_last_decl(sel, "overflow"), "hidden", sel)
+            self.assertEqual(_last_decl(sel, "text-overflow"), "ellipsis", sel)
+
+        self.assertEqual(_last_decl(".detail-copy-id", "max-width"), "100%")
+        self.assertEqual(_last_decl(".detail-copy-id", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "text-overflow"), "ellipsis")
+        self.assertEqual(_last_decl(".detail-copy-id > span", "white-space"), "nowrap")
+
+        self.assertEqual(_last_decl(".study-sel-chip", "max-width"), "100%")
+        self.assertEqual(_last_decl(".study-sel-chip", "overflow"), "hidden")
+        self.assertEqual(_last_decl(".study-sel-chip", "text-overflow"), "ellipsis")
+        self.assertEqual(_last_decl(".study-sel-chip button", "position"), "absolute")
+
+        self.assertEqual(_last_decl(".off-anomaly-chip", "max-width"), "100%")
+        self.assertEqual(_last_decl(".off-anomaly-chip", "white-space"), "normal")
+        self.assertEqual(_last_decl(".off-anomaly-chip", "flex-wrap"), "wrap")
+        self.assertEqual(_last_decl(".off-anomaly-chip b", "white-space"), "nowrap")
+        self.assertEqual(_last_decl(".off-anomaly-chip span", "white-space"), "nowrap")
 
         # 4. Section 16b atomic guard block and typography balance rules exist.
         sec16b = css[sec16b_idx:css.index("/* 17. Topology Studio", sec16b_idx)]
@@ -3224,6 +3260,7 @@ process.stdout.write("OK");
         self.assertIn("text-wrap: balance;", sec16b)
         self.assertIn("text-wrap: pretty;", sec16b)
         self.assertNotIn(".service-card-sub-actions", sec16b)
+        self.assertNotIn(".off-anomaly-chip", sec16b)
 
         # 5. Leaf-node overflow-wrap: anywhere remains present for long unbroken tokens.
         self.assertIn("overflow-wrap: anywhere;", css)

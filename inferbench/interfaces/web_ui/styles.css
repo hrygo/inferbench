@@ -2614,8 +2614,12 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .detail-meta > span { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .detail-copy-id {
   display: inline-flex; align-items: center; gap: var(--space-1); padding: 1px var(--space-1-5);
+  max-width: 100%; min-width: 0; overflow: hidden;
   border: 1px solid var(--border-default); border-radius: var(--radius-xs);
   background: var(--surface-subtle); font-family: var(--font-mono); font-size: var(--text-2xs); color: var(--ink-secondary);
+}
+.detail-copy-id > span {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .detail-copy-id:hover { border-color: var(--accent); color: var(--accent-text); }
 
@@ -4572,11 +4576,14 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .study-selected-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
 .study-selected-atoms { display: flex; flex-wrap: wrap; gap: var(--space-1-5); min-width: 0; flex: 1; }
 .study-sel-chip {
-  display: inline-flex; align-items: center; gap: var(--space-1); height: 24px; padding: 0 var(--space-1) 0 var(--space-2-5);
+  display: inline-block; position: relative; max-width: 100%; min-width: 0; height: 24px;
+  padding: 0 22px 0 var(--space-2-5); line-height: 22px;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
   border-radius: var(--radius-pill); background: var(--accent-soft); border: 1px solid var(--accent-border);
   color: var(--accent-text); font-size: var(--text-2xs); font-weight: var(--weight-semibold);
 }
 .study-sel-chip button {
+  position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
   border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 var(--space-1);
   line-height: var(--leading-none); font-size: var(--text-xs); border-radius: var(--radius-pill);
 }
@@ -4673,7 +4680,10 @@ details[open] > summary .study-chevron { transform: rotate(90deg); }
 .study-live-title { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-sm); color: var(--ink-primary); }
 .study-live-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
 .study-live-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
-.study-live-chip { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-card); border: 1px solid var(--border-subtle); font-size: var(--text-2xs); color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.study-live-chip {
+  display: inline-block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+  padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-card); border: 1px solid var(--border-subtle); font-size: var(--text-2xs); color: var(--ink-secondary); font-variant-numeric: tabular-nums;
+}
 .study-arm-live { display: flex; flex-direction: column; gap: 5px; font-size: var(--text-2xs); color: var(--accent-text); font-weight: var(--weight-medium); }
 .offline-export-done { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--ink-primary); }
 progress.study-progress {
@@ -5059,9 +5069,12 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 }
 
 .svc-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 3px var(--space-2);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);
@@ -5642,7 +5655,6 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .off-temp-pill,
 .off-slot-pill,
 .off-delta-pill,
-.off-anomaly-chip,
 .study-role-tag,
 .study-verdict,
 .study-ofat-pill,
@@ -6508,6 +6520,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .stage-disclosure {
   padding: 0;
   gap: 0;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
 }
 .stage-disclosure-summary {
@@ -6556,21 +6569,24 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: auto;
   max-width: 100%;
   flex-wrap: wrap;
 }
 .stage-quick-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  flex-shrink: 0;
+  flex-shrink: 1;
 }
 .stage-disclosure-body {
   display: grid;
@@ -8162,13 +8178,17 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
 }
 .off-hw-card-head strong { font-size: var(--text-xs); color: var(--ink-primary); }
 .off-anomaly-chip {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px;
+  max-width: 100%; min-width: 0; text-align: left;
+  white-space: normal; overflow-wrap: break-word;
   padding: var(--space-1) var(--space-2-5); border-radius: var(--radius-pill);
   border: 1px solid var(--warn-border); background: var(--warn-soft);
   color: var(--warn); font-size: var(--text-2xs); cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 .off-anomaly-chip:hover { box-shadow: var(--shadow-xs); }
+.off-anomaly-chip b,
+.off-anomaly-chip span { white-space: nowrap; flex-shrink: 0; }
 .off-anomaly-chip span { color: var(--ink-secondary); font-family: var(--font-mono); }
 .off-event-timeline {
   display: flex; flex-direction: column;
