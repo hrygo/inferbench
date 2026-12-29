@@ -90,6 +90,8 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         warmups = extra.get("warmup_requests")
         if warmups is not None and int(warmups) > 0:
             cmd.extend(["--num-warmups", str(int(warmups))])
+        if as_bool(extra.get("ignore_eos")):
+            cmd.append("--ignore-eos")
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:
@@ -128,7 +130,9 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             single_stream_tps = round(float(out_tps), 2)
         else:
             single_stream_tps = None
-        extra_meta: dict[str, object] = {}
+        extra_meta: dict[str, object] = {
+            "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
+        }
         if out_tps is None and agg_tps is not None:
             extra_meta["agg_tps_includes_input"] = True
         return NormalizedBenchResult(

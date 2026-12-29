@@ -811,6 +811,7 @@ class RequestTraceRecord:
     reasoning_tokens: int | None = None
     cache_hit_tokens: int | None = None
     cache_hit_rate: float | None = None
+    prompt_token_source: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -828,6 +829,7 @@ class RequestTraceRecord:
             "worker_url",
             "user_id",
             "token_count_source",
+            "prompt_token_source",
             "tpot_basis",
             "itl_basis",
         ):

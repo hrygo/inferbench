@@ -85,6 +85,15 @@ class CircuitBreaker:
             return self._tripped
 
 
+def is_burst_index(index: int, *, burst_every: int, burst_window: int = 1) -> bool:
+    """Return True when 0-based request index falls in the trailing burst window of a period."""
+    period = int(burst_every)
+    if period <= 0:
+        return False
+    win = max(1, min(int(burst_window), period))
+    return (int(index) % period) >= (period - win)
+
+
 class PoissonPacer:
     """Monotonic open-loop Poisson/Gamma request scheduler with optional burst windows."""
 
@@ -117,10 +126,8 @@ class PoissonPacer:
         with self._lock:
             self._seq += 1
             eff_rate = self._rate
-            if self._burst_every > 0:
-                pos = (self._seq - 1) % self._burst_every
-                if pos < self._burst_window:
-                    eff_rate = self._rate * self._burst_mult
+            if is_burst_index(self._seq - 1, burst_every=self._burst_every, burst_window=self._burst_window):
+                eff_rate = self._rate * self._burst_mult
             if abs(self._burstiness - 1.0) < 1e-6:
                 inter = self._rng.expovariate(eff_rate)
             else:

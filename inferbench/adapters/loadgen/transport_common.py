@@ -342,6 +342,70 @@ def build_warmup_requests(
     return out
 
 
+def build_prefix_prime_requests(planned: list[PlannedRequest]) -> list[PlannedRequest]:
+    """Build serial shared-prefix prime barrier requests (one per unique worker_url)."""
+    seen_urls: set[str] = set()
+    primes: list[PlannedRequest] = []
+    for req in planned:
+        extra = req.extra if isinstance(req.extra, dict) else {}
+        if extra.get("prefix_prime_barrier") is not True:
+            continue
+        url_key = str(req.worker_url or "")
+        if url_key in seen_urls:
+            continue
+        seen_urls.add(url_key)
+        payload = copy.deepcopy(req.payload)
+        prime_chars = int(extra.get("prefix_prime_chars", 0) or 0)
+        messages = payload.get("messages")
+        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+            orig = str(messages[0].get("content") or "")
+            prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
+            messages[0]["content"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
+        elif isinstance(payload.get("prompt"), str):
+            orig = str(payload["prompt"])
+            prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
+            payload["prompt"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
+        payload["max_tokens"] = min(16, max(1, int(payload.get("max_tokens") or 16)))
+        primes.append(
+            PlannedRequest(
+                req_id=f"{req.req_id}__prefix_prime_{len(primes)}",
+                template_id=req.template_id,
+                worker_url=req.worker_url,
+                payload=payload,
+                prompt_tokens_est=max(1, prime_chars // 4) if prime_chars > 0 else req.prompt_tokens_est,
+                user_id=req.user_id,
+                turn_idx=0,
+                is_cold=True,
+                extra={"prefix_prime_probe": True},
+            )
+        )
+    return primes
+
+
+def should_measure_event_loop_lag(spec: StageSpec) -> bool:
+    """Enable event-loop lag monitoring automatically at high concurrency or RPS."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    raw = extra.get("measure_event_loop_lag")
+    if raw is not None:
+        if isinstance(raw, bool):
+            return raw
+        low = str(raw).strip().lower()
+        if low in ("0", "false", "no", "off"):
+            return False
+        if low in ("1", "true", "yes", "on"):
+            return True
+    eff_conc = 1 if bool(extra.get("single_stream")) else max(1, int(spec.concurrency or 0))
+    req_rate = float(extra.get("request_rate", 0.0) or 0.0)
+    return eff_conc >= 16 or req_rate >= 10.0
+
+
+def format_client_saturation_warning(lag_summary: dict[str, Any]) -> str:
+    return (
+        f"Load generator event loop saturated (lag_p95={lag_summary.get('lag_p95_ms')}ms, "
+        f"lag_max={lag_summary.get('lag_max_ms')}ms); consider increasing worker_processes or lowering concurrency."
+    )
+
+
 def has_dual_streams(planned: list[PlannedRequest]) -> bool:
     """Return True when planned requests contain both ``bg_decode`` and ``burst_prefill`` roles."""
     roles = {
@@ -405,6 +469,7 @@ class TransportExecutionContext:
     window_sec: float
     warmup_n: int
     warmup_reqs: list[PlannedRequest]
+    prefix_prime_reqs: list[PlannedRequest]
     max_retry: int
     api_key: str
     headers: dict[str, str]
@@ -436,6 +501,13 @@ def init_execution_context(
         if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
         else []
     )
+    prefix_prime_reqs = (
+        build_prefix_prime_requests(planned)
+        if spec.profile not in ("env_probe", "intel", "cache_cleanup")
+        and extra.get("prefix_prime_barrier") is not False
+        and planned
+        else []
+    )
     max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
     cb = (
         CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15))
@@ -454,6 +526,7 @@ def init_execution_context(
         window_sec=window_sec,
         warmup_n=warmup_n,
         warmup_reqs=warmup_reqs,
+        prefix_prime_reqs=prefix_prime_reqs,
         max_retry=max_retry,
         api_key=api_key,
         headers=headers,
@@ -476,6 +549,7 @@ def finalize_execution_meta(
     acc: Any,
     include_zero_warmup: bool = False,
     lag_summary: dict[str, Any] | None = None,
+    prefix_prime_sec: float = 0.0,
 ) -> dict[str, Any]:
     """Assemble standardized transport result metadata shared by httpx2 and urllib paths."""
     meta: dict[str, Any] = {
@@ -485,11 +559,16 @@ def finalize_execution_meta(
     }
     if include_zero_warmup or ctx.warmup_reqs:
         meta["warmup_requests"] = len(ctx.warmup_reqs)
+    if ctx.prefix_prime_reqs:
+        meta["prefix_prime_requests"] = len(ctx.prefix_prime_reqs)
+        meta["prefix_prime_sec"] = round(prefix_prime_sec, 4)
     if measurement_wall_sec is not None:
         meta["_measurement_wall_sec"] = measurement_wall_sec
     meta = attach_routing_metadata(meta, prepared)
     if lag_summary is not None:
         meta["event_loop_lag"] = lag_summary
+        if bool(lag_summary.get("saturated")):
+            meta["client_saturation_warning"] = format_client_saturation_warning(lag_summary)
     if stream_options_fallback_count > 0:
         meta["stream_options_rejected"] = True
         meta["stream_options_fallback_count"] = int(stream_options_fallback_count)

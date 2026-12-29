@@ -757,7 +757,8 @@ function renderExecutionBlueprint() {
         engine: eng,
         concurrency: c,
         num_requests: n,
-        estimated_duration_sec: dur
+        estimated_duration_sec: dur,
+        extra_params: Object.assign({}, tmpl.extra_params || {}, ov.extra_params || {}, tmpl.profile === "soak_endurance" ? { duration_sec: dur } : {})
       };
       if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
         totalSec += autoCleanCooldown;

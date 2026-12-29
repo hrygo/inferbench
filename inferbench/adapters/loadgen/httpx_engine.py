@@ -53,7 +53,9 @@ from inferbench.adapters.loadgen.transport_common import (
     build_pacer,
     check_open_file_limit,
     crc32_session_route,
+    format_client_saturation_warning,
     round_robin_route,
+    should_measure_event_loop_lag,
 )
 from inferbench.adapters.loadgen.transport_common import build_causal_queues as _build_causal_queues
 from inferbench.adapters.loadgen.transport_common import build_warmup_requests as _build_warmup_requests
@@ -358,7 +360,7 @@ class HttpxAsyncLoadGen:
         prepared = prepared_routing or prepare_runtime_executor(spec, planned)
         raw_workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
         conc_val = int(spec.concurrency or 0)
-        workers = min(raw_workers, max(1, conc_val))
+        workers = min(raw_workers, max(1, conc_val), max(1, len(planned)))
         duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
         request_rate = max(0.0, float(spec.extra_params.get("request_rate", 0.0) or 0.0))
         can_mp = (
@@ -371,6 +373,7 @@ class HttpxAsyncLoadGen:
             and duration_sec <= 0
             and request_rate <= 0
             and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
+            and not any(isinstance(getattr(r, "extra", None), dict) and r.extra.get("prefix_prime_barrier") for r in planned)
             and not _has_causal_groups(planned)
         )
         if can_mp:
@@ -415,16 +418,17 @@ class HttpxAsyncLoadGen:
         prepared: PreparedRouting,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         chunks = _partition_requests(planned, workers)
-        per_worker_conc = max(1, (spec.concurrency + len(chunks) - 1) // len(chunks))
+        base_conc, rem_conc = divmod(max(1, spec.concurrency), len(chunks))
+        shard_concs = [base_conc + (1 if i < rem_conc else 0) for i in range(len(chunks))]
         timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0 if httpx2 is not None else 120.0))
         api_key = str(spec.extra_params.get("api_key") or "").strip()
-        measure_lag = bool(spec.extra_params.get("measure_event_loop_lag", False))
+        measure_lag = should_measure_event_loop_lag(spec)
         entry_urls = normalize_entry_urls([str(u) for u in (spec.target_urls or ())])
         num_shards = len(chunks)
         tasks = [
             (
                 chunk,
-                per_worker_conc,
+                shard_concs[shard_idx],
                 timeout_sec,
                 api_key,
                 measure_lag,
@@ -475,6 +479,8 @@ class HttpxAsyncLoadGen:
                     "saturated": any(bool(m.get("saturated", False)) for m in lag_metas),
                     "shards_measured": len(lag_metas),
                 }
+                if mp_meta["event_loop_lag"]["saturated"]:
+                    mp_meta["client_saturation_warning"] = format_client_saturation_warning(mp_meta["event_loop_lag"])
             shard_metrics = [
                 m.get("routing_shard_metrics")
                 for _t, m in results

@@ -298,6 +298,7 @@ def execute_urllib(
 
     traces: list[RequestTraceRecord] = []
     warmup_sec = 0.0
+    prefix_prime_sec = 0.0
     measurement_wall_sec: float | None = None
     if not ctx.soak_state.already_completed:
         if ctx.warmup_reqs:
@@ -305,6 +306,13 @@ def execute_urllib(
             with ThreadPoolExecutor(max_workers=max(1, min(conc, len(ctx.warmup_reqs)))) as wpool:
                 list(wpool.map(lambda r: _send_one(r, record_trace=False), ctx.warmup_reqs))
             warmup_sec = max(0.0, time.monotonic() - warmup_started)
+        if ctx.prefix_prime_reqs and not stop_ev.is_set():
+            prime_started = time.monotonic()
+            for p_req in ctx.prefix_prime_reqs:
+                if stop_ev.is_set():
+                    break
+                _send_one(p_req, record_trace=False)
+            prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
         measurement_started = time.monotonic()
         if acc is not None:
             acc.t0 = measurement_started
@@ -505,5 +513,6 @@ def execute_urllib(
         reasoning_tokens=int(totals["reasoning"]),
         acc=acc,
         include_zero_warmup=False,
+        prefix_prime_sec=prefix_prime_sec,
     )
     return traces, meta

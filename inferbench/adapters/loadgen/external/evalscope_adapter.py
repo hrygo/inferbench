@@ -114,6 +114,19 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
                 prompt_file = out_dir / "inferbench_prompt.txt"
                 prompt_file.write_text(_synthetic_prompt(spec.prompt_tokens), encoding="utf-8")
                 cmd.extend(["--prompt", f"@{prompt_file.resolve()}"])
+        merged_extra_args: dict[str, object] = {}
+        raw_extra_args = extra.get("extra_args")
+        if isinstance(raw_extra_args, dict):
+            merged_extra_args.update(raw_extra_args)
+        elif isinstance(raw_extra_args, str) and raw_extra_args.strip():
+            parsed_extra = json.loads(raw_extra_args)
+            if not isinstance(parsed_extra, dict):
+                raise ValueError("extra_params.extra_args must be a JSON object")
+            merged_extra_args.update(parsed_extra)
+        if as_bool(extra.get("ignore_eos")):
+            merged_extra_args.setdefault("ignore_eos", True)
+        if merged_extra_args:
+            cmd.extend(["--extra-args", json.dumps(merged_extra_args, sort_keys=True)])
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:
@@ -195,7 +208,10 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
             agg_output_tps=round(tps, 2) if tps is not None else None,
             single_stream_tps=single_stream_tps,
             cache_hit_rate=round(cache_hit, 4) if cache_hit is not None else None,
-            extra={"raw_summary_keys": sorted(raw.keys())},
+            extra={
+                "raw_summary_keys": sorted(raw.keys()),
+                "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
+            },
         )
 
     def parse_traces(
