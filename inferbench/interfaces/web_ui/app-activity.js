@@ -76,11 +76,20 @@ function classifyEvent(parsed) {
   return { label: type, cat: "system" };
 }
 
+function _activityStageLabel(stageName, atomId) {
+  if (!stageName) return "";
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    return InferBenchStageDisplay.formatStageLabel({ stage_name: stageName, atom_id: atomId || "" });
+  }
+  return String(stageName);
+}
+
 function resolveEventSummary(item) {
   if (item.experimentId) {
     const exp = state.experiments.find((e) => String(e.experiment_id) === item.experimentId);
     const title = exp && exp.name ? String(exp.name) : item.experimentId;
-    return item.stageName ? (title + " · " + item.stageName) : title;
+    const stageText = _activityStageLabel(item.stageName, item.atomId);
+    return stageText ? (title + " · " + stageText) : title;
   }
   if (item.nodeId) return item.nodeId;
   if (item.filename) return item.filename;
@@ -113,6 +122,7 @@ function pushActivityEvent(raw) {
     actor: parsed && parsed.actor_name ? String(parsed.actor_name) : (parsed && parsed.actor ? actorLabel(parsed.actor) : ""),
     experimentId: parsed && parsed.experiment_id ? String(parsed.experiment_id) : "",
     stageName: parsed && parsed.stage_name ? String(parsed.stage_name) : "",
+    atomId: parsed && parsed.atom_id ? String(parsed.atom_id) : "",
     nodeId: parsed && parsed.node_id ? String(parsed.node_id) : "",
     filename: parsed && parsed.filename ? String(parsed.filename) : "",
     status: parsed && parsed.status ? String(parsed.status) : "",
@@ -217,7 +227,7 @@ function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
   const badgeLabel = group.isStageBurst ? "阶段流水" : head.label;
   const exp = head.experimentId ? state.experiments.find((e) => String(e.experiment_id) === head.experimentId) : null;
   const titleText = group.isStageBurst
-    ? ((exp && exp.name ? String(exp.name) : head.experimentId) + " · 最近 " + (head.stageName || head.label))
+    ? ((exp && exp.name ? String(exp.name) : head.experimentId) + " · 最近 " + (_activityStageLabel(head.stageName, head.atomId) || head.label))
     : resolveEventSummary(head);
   const timeRange = formatClock(tail.ts) === formatClock(head.ts)
     ? formatClock(head.ts)
@@ -229,7 +239,7 @@ function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
     return '<li class="ev-sub-row">' +
       '<div class="ev-sub-head">' +
         '<span class="ev-type-badge">' + esc(it.label) + '</span>' +
-        '<span class="ev-sub-text">' + esc(it.stageName || resolveEventSummary(it)) + '</span>' +
+        '<span class="ev-sub-text">' + esc(_activityStageLabel(it.stageName, it.atomId) || resolveEventSummary(it)) + '</span>' +
         '<time class="ev-time">' + esc(formatClock(it.ts)) + '</time>' +
       '</div>' +
       '<details class="ev-raw"><summary>JSON' + (it.seq !== undefined ? (' #' + esc(it.seq)) : "") + '</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
@@ -312,4 +322,9 @@ function wireActivityEvents() {
     const nodeBtn = el.closest("[data-ev-node]");
     if (nodeBtn) highlightNode(nodeBtn.getAttribute("data-ev-node"));
   });
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    InferBenchStageDisplay.onCatalogReady(() => {
+      if (state.view === "activity" && activityItems.length) renderActivityTimeline();
+    });
+  }
 }

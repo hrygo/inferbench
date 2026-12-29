@@ -129,6 +129,15 @@ ATOM_CATALOG = {
 }
 
 
+_CLEAN_CATALOG_TITLE_RE = re.compile(r"\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$")
+
+
+def clean_catalog_title(title: str) -> str:
+    """Strip a trailing ASCII/English parenthetical suffix to yield a clean Chinese display title."""
+    raw = str(title or "")
+    return _CLEAN_CATALOG_TITLE_RE.sub("", raw).strip() or raw.strip()
+
+
 def get_atom(atom_id: str) -> AtomSpec:
     if atom_id not in ATOM_CATALOG:
         raise ValueError(f"Unknown atom_id {atom_id!r}; supported={sorted(ATOM_CATALOG)}")
@@ -301,6 +310,7 @@ def compose_experiment_spec(
     *,
     node_id: str,
     service_id: str = "",
+    target_display_name: str = "",
     isolation_policy: str = "",
     atom_ids: Sequence[str] | None = None,
     recipe_id: str | None = None,
@@ -680,12 +690,13 @@ def compose_experiment_spec(
             seq += 1
 
     compose_warnings.extend(collect_stage_semantic_warnings(stages))
-    target_label = service_id or node_id
-    default_name = (
-        f"{recipe_obj.recipe_id}-{target_label}"
-        if recipe_obj is not None
-        else f"composed-{'-'.join(selected_ids[:3])}-{target_label}"
-    )
+    eff_target = str(target_display_name or "").strip() or service_id or node_id
+    if recipe_obj is not None:
+        default_name = f"{clean_catalog_title(recipe_obj.title)} · {eff_target}"
+    else:
+        head = " / ".join(clean_catalog_title(a.title) for a in atoms[:2])
+        tail = f" 等{len(atoms)}项" if len(atoms) > 2 else ""
+        default_name = f"{head}{tail} · {eff_target}"
     default_desc = (
         recipe_obj.description
         if recipe_obj is not None

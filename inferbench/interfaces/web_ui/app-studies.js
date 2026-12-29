@@ -20,6 +20,7 @@ const IDEMPOTENT_ACTIONS = new Set([
 function _studyRender() { return typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender : null; }
 function _studyCharts() { return typeof InferBenchStudyCharts !== "undefined" ? InferBenchStudyCharts : null; }
 function _studyWizard() { return typeof InferBenchStudyWizard !== "undefined" ? InferBenchStudyWizard : null; }
+function _studyCatalog() { return typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.getCatalog(studyUi.atomCatalog) : (studyUi.atomCatalog || (typeof catalogCache !== "undefined" ? catalogCache : null)); }
 
 function studyCanMutate(study) {
   if (!study || String(study.origin || "local") === "imported") return false;
@@ -119,7 +120,7 @@ function _studyLiveByExp(expId) { return typeof getLiveExperimentSummary === "fu
 function renderStudyLiveMission() {
   const el = $("study-live-banner"), r = _studyRender();
   if (!el || !r || typeof r.renderStudyLiveMissionHtml !== "function") return;
-  const html = r.renderStudyLiveMissionHtml(studyUi.currentStudy, _studyLiveByExp, studyUi.atomCatalog);
+  const html = r.renderStudyLiveMissionHtml(studyUi.currentStudy, _studyLiveByExp, _studyCatalog());
   el.hidden = !html;
   el.innerHTML = html;
 }
@@ -145,12 +146,12 @@ function setStudyBusyButtons(busy) {
     document.querySelectorAll("[data-orig-disabled]").forEach((b) => { b.disabled = b.dataset.origDisabled === "1"; delete b.dataset.origDisabled; });
   }
 }
-function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study), { liveByExp: _studyLiveByExp, atomCatalog: studyUi.atomCatalog }); }
+function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study), { liveByExp: _studyLiveByExp, atomCatalog: _studyCatalog() }); }
 function renderStudyParetoSvg(card) { const c = _studyCharts(); if (c && $("study-svg")) $("study-svg").innerHTML = c.renderStudyParetoSvgHtml(card); }
 function renderStudyScorecard(card) {
   const r = _studyRender();
   if (r && $("study-l1-banner") && typeof r.renderStudyL1BannerHtml === "function") $("study-l1-banner").innerHTML = r.renderStudyL1BannerHtml(card, studyUi.currentStudy);
-  if (r && $("study-scorecard")) $("study-scorecard").innerHTML = r.renderStudyScorecardHtml(card);
+  if (r && $("study-scorecard")) $("study-scorecard").innerHTML = r.renderStudyScorecardHtml(card, { atomCatalog: _studyCatalog() });
   renderStudyParetoSvg(card);
 }
 function renderStudyEvents() {
@@ -234,11 +235,8 @@ function renderStudyDetail() {
   if (stageSel) {
     const prevSt = stageSel.value;
     const atomSet = Array.isArray(study.suite_spec && study.suite_spec.atoms) ? study.suite_spec.atoms : [];
-    const atomTitle = (id) => {
-      const hit = studyUi.atomCatalog && Array.isArray(studyUi.atomCatalog.atoms) ? studyUi.atomCatalog.atoms.find((x) => x.atom_id === id) : null;
-      const t = hit ? String(hit.title || hit.display_name || id) : id;
-      return t.replace(/\s*\([^)]*\)\s*$/, "").trim() || id;
-    };
+    const cat = _studyCatalog();
+    const atomTitle = (id) => (typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.resolveAtomTitle(id, cat) : id);
     stageSel.innerHTML = '<option value="">全部阶段</option>' + atomSet.map((a) => '<option value="' + studyEsc(a) + '">' + studyEsc(atomTitle(a)) + '</option>').join("");
     stageSel.value = atomSet.includes(prevSt) ? prevSt : "";
   }
@@ -507,7 +505,7 @@ function _updateAggCountBadge() {
 
 function _updateAtomsCountBadge() {
   const w = _studyWizard();
-  if (w && w.renderSelectedAtomsStrip) { w.renderSelectedAtomsStrip(studyUi.atomCatalog); if (w.updateCreateSummary) w.updateCreateSummary(studyUi); return; }
+  if (w && w.renderSelectedAtomsStrip) { w.renderSelectedAtomsStrip(_studyCatalog()); if (w.updateCreateSummary) w.updateCreateSummary(studyUi); return; }
   const el = $("sc-atoms-count");
   if (el) el.textContent = "已选 " + document.querySelectorAll("#sc-atoms .study-chip.is-selected").length + " 项";
 }
@@ -528,7 +526,7 @@ async function loadAggregateRuns() {
       });
     }
     studyUi.aggRuns = runs;
-    if (w && typeof w.renderAggregateRunsHtml === "function") host.innerHTML = w.renderAggregateRunsHtml(runs, studyUi.aggSelected, $("sc-agg-search") ? $("sc-agg-search").value : "", studyUi.atomCatalog);
+    if (w && typeof w.renderAggregateRunsHtml === "function") host.innerHTML = w.renderAggregateRunsHtml(runs, studyUi.aggSelected, $("sc-agg-search") ? $("sc-agg-search").value : "", _studyCatalog());
     _updateAggCountBadge();
   } catch (err) {
     host.innerHTML = '<p class="study-muted">加载运行记录失败：' + studyEsc(studyErrMsg(err)) + '</p>';
@@ -553,7 +551,9 @@ async function openCreateStudyDialog(prefill) {
       : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join(""));
     if (opts.service_id) $("sc-service").value = opts.service_id;
   }
-  if (!studyUi.atomCatalog) { try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); } catch (_) {} }
+  const cachedCat = _studyCatalog();
+  if (cachedCat && Array.isArray(cachedCat.atoms) && cachedCat.atoms.length) studyUi.atomCatalog = cachedCat;
+  else { try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); if (typeof InferBenchStageDisplay !== "undefined" && studyUi.atomCatalog) InferBenchStageDisplay.notifyCatalogUpdated(studyUi.atomCatalog); } catch (_) {} }
   if (w && studyUi.atomCatalog && w.renderAtomAndRecipeCatalog) w.renderAtomAndRecipeCatalog(studyUi.atomCatalog, ["baseline_smoke"]);
   if (w && w.syncModeUi) w.syncModeUi(initMode, studyUi, { renderArms: renderWizardArms });
   else renderWizardArms();
@@ -747,7 +747,7 @@ function wireStudiesEvents() {
   on("sc-arms-list", "input", syncArm);
   on("sc-arms-list", "change", syncArm);
   on("sc-arms-list", "click", (e) => { const rm = e.target.closest("[data-remove-arm]"); if (!rm || studyUi.wizardArms.length <= 2) return; studyUi.wizardArms.splice(Number(rm.dataset.removeArm), 1); studyUi.wizardDirtySource = "form"; renderWizardArms(); const w = _studyWizard(); if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi); });
-  on("sc-agg-search", "input", () => { const w = _studyWizard(); if (w && $("sc-agg-runs-list")) $("sc-agg-runs-list").innerHTML = w.renderAggregateRunsHtml(studyUi.aggRuns, studyUi.aggSelected, $("sc-agg-search").value, studyUi.atomCatalog); });
+  on("sc-agg-search", "input", () => { const w = _studyWizard(); if (w && $("sc-agg-runs-list")) $("sc-agg-runs-list").innerHTML = w.renderAggregateRunsHtml(studyUi.aggRuns, studyUi.aggSelected, $("sc-agg-search").value, _studyCatalog()); });
   on("sc-agg-runs-list", "change", (e) => {
     const row = e.target.closest("[data-agg-run-id]"), w = _studyWizard();
     if (!row) return;
@@ -780,6 +780,7 @@ function wireStudiesEvents() {
     if ($("study-action-dialog") && $("study-action-dialog").open) $("study-action-dialog").close();
     void studyRunAction(studyUi.pendingAction.action, payload);
   });
+  if (typeof InferBenchStageDisplay !== "undefined") InferBenchStageDisplay.onCatalogReady((cat) => { studyUi.atomCatalog = cat; if (studyUi.currentStudy) renderStudyDetail(); });
   renderStudyDetail();
 }
 

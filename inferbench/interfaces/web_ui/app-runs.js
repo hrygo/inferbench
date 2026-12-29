@@ -107,10 +107,11 @@ function experimentMatchesLedgerFilter(exp) {
 
 function liveExperimentNoteText(liveEv) {
   if (!liveEv || !liveEv.stage_name) return "";
-  const raw = String(liveEv.stage_name);
-  let label = raw;
-  if (typeof runStageTitleParts === "function") {
-    const disp = runStageTitleParts({ stage_name: raw }, null);
+  let label = String(liveEv.stage_name);
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    label = InferBenchStageDisplay.formatStageLabel(liveEv);
+  } else if (typeof runStageTitleParts === "function") {
+    const disp = runStageTitleParts({ stage_name: label }, null);
     if (disp.renamed) label = disp.title + (disp.stageLabel ? " · " + disp.stageLabel : "");
   }
   return label + (liveEv.current_tps ? (" · " + formatNumber(liveEv.current_tps, 1) + " tok/s") : "");
@@ -774,4 +775,14 @@ function wireRunsEvents() {
   ui.btnActionCancel.addEventListener("click", () => { if (!actionBusy) void closeDialogSmooth(ui.actionDialog); });
   ui.btnActionSubmit.addEventListener("click", () => { void submitAction(); });
   ui.actionDialog.addEventListener("close", () => { if (!actionBusy) { actionSeq += 1; actionContext = null; ui.actionError.hidden = true; } });
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    InferBenchStageDisplay.onCatalogReady(() => {
+      if (state.view === "runs" && Array.isArray(state.experiments)) {
+        state.experiments.forEach((e) => {
+          const st = String((e && e.status) || "").toUpperCase();
+          if (st === "RUNNING" || st === "CONFIRMED") patchLedgerLiveNote(e.experiment_id);
+        });
+      }
+    });
+  }
 }

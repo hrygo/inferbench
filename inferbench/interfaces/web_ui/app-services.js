@@ -430,7 +430,7 @@ function launchComposeFromService(serviceId, options) {
   const modelStr = opts.overrideModel ? String(opts.overrideModel) : (Array.isArray(svc.models) && svc.models.length ? String(svc.models[0]) : "");
   if (ui.qpTarget && targetUrlStr) ui.qpTarget.value = targetUrlStr;
   if (ui.qpModel && modelStr) ui.qpModel.value = modelStr;
-  if (ui.qpName) ui.qpName.value = String(svc.display_name || svc.service_id) + "-bench";
+  if (ui.qpName) ui.qpName.value = String(svc.display_name || svc.service_id) + " 压测";
   renderComposeServiceBanner();
   if (typeof resetFlowForChoiceChange === "function") resetFlowForChoiceChange();
   if (typeof setView === "function") setView("compose");

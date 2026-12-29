@@ -2304,6 +2304,7 @@ class ControlPlaneService:
 
         node_id = str(payload.get("node_id") or "").strip()
         service_id = str(payload.get("service_id") or "").strip()
+        svc_display_name = ""
         if not node_id and not service_id:
             raise ValueError("node_id or service_id is required to compose an experiment")
         if service_id and not node_id:
@@ -2312,8 +2313,13 @@ class ControlPlaneService:
                 raise ValueError(f"Inference service not found: {service_id}")
             if svc.status == "archived":
                 raise ValueError(f"Inference service is archived: {service_id}")
+            svc_display_name = str(svc.display_name or "").strip()
             members = svc.member_node_ids()
             node_id = members[0] if members else ""
+        elif service_id:
+            svc = self.service_repo.get_service(service_id)
+            if svc is not None:
+                svc_display_name = str(svc.display_name or "").strip()
         load_mode_str = str(payload.get("load_mode") or "remote")
         load_mode = LoadMode(load_mode_str)
         available_engines = self._detect_available_engines(node_id=node_id, load_mode=load_mode)
@@ -2327,6 +2333,7 @@ class ControlPlaneService:
         spec = compose_experiment_spec(
             node_id=node_id,
             service_id=service_id,
+            target_display_name=svc_display_name,
             isolation_policy=str(payload.get("isolation_policy") or "").strip(),
             atom_ids=payload.get("atom_ids") or None,
             recipe_id=payload.get("recipe_id") or None,

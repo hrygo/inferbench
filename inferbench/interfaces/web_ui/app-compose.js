@@ -156,8 +156,7 @@ function renderRecipeAtomsPreview() {
   if (!ui.recipeAtomsPreview) return;
   const ids = getCheckedAtomIds();
   if (!ids.length) { ui.recipeAtomsPreview.hidden = true; return; }
-  const map = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, cleanCatalogTitle(a.title || a.atom_id)]));
-  const labels = ids.map((id) => map.get(id) || id);
+  const labels = ids.map((id) => (typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.resolveAtomTitle(id, catalogCache) : (cleanCatalogTitle(((catalogCache.atoms || []).find((a) => a.atom_id === id) || {}).title || id))));
   const pillsHtml = typeof renderArrayChips === "function"
     ? renderArrayChips(labels, { maxVisible: 6, chipClass: "recipe-atom-pill", wrapClass: "card-chip-list card-chip-list--inline" })
     : labels.map((lbl) => '<span class="recipe-atom-pill" title="' + esc(lbl) + '">' + esc(lbl) + '</span>').join("");
@@ -323,6 +322,7 @@ async function loadAtomCatalog() {
     syncStrategyControls();
     syncJourney();
     if (typeof renderOverviewRecipes === "function") renderOverviewRecipes();
+    if (typeof InferBenchStageDisplay !== "undefined") InferBenchStageDisplay.notifyCatalogUpdated(catalogCache);
     // Atom catalog drives human-readable stage titles in run details; refresh an open
     // detail drawer when the catalog arrives after the drawer was first rendered.
     if (state.activeDetailExpId && ui.detailPanel && ui.detailPanel.open && typeof loadExperimentDetail === "function") {

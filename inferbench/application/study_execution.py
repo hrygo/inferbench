@@ -219,7 +219,7 @@ class ExperimentStudyRunner:
         attempt = sum(1 for run in bundle.arm_runs if run.run_kind == "s4_verification" and run.arm_id == arm_id) + 1
         spec = compose_experiment_spec(
             node_id="", service_id=arm.service_id, atom_ids=list(S4_ATOM_IDS), overrides=S4_OVERRIDES,
-            engine="auto", load_mode="remote", name=f"{bundle.study.name} / {arm.label} / S4 verification",
+            engine="auto", load_mode="remote", name=f"{bundle.study.name} / {arm.label} / S4 满载复核",
             description="S4: 1800s soak at concurrency 8 plus 180K-token long-context coding verification",
         )
         planned = self._plan(spec, actor=ActorKind.DSH_AGENT, owner_name=bundle.study.owner_name or "study", experiment_id=arm.experiment_id)

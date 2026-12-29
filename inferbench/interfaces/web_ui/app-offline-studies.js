@@ -3,6 +3,28 @@
 
 let _offStudyActiveId = "";
 let _offStudiesViewSeq = 0;
+let _offStudyLastDetail = null;
+
+function _renderOfflineStudyDetailDom(detailEl, study, card, studyId) {
+  if (!detailEl || !study) return;
+  const r = typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender : null;
+  const c = typeof InferBenchStudyCharts !== "undefined" ? InferBenchStudyCharts : null;
+  const cat = typeof InferBenchStageDisplay !== "undefined"
+    ? InferBenchStageDisplay.getCatalog()
+    : (typeof catalogCache !== "undefined" ? catalogCache : null);
+  const meta = r ? r.studyStatusMeta(study.status) : { label: study.status || "—", tone: "draft" };
+  const srcBadge = card && card.source === "snapshot" ? "记分卡快照" : "镜像本地回算";
+  const l1 = r && r.renderStudyL1BannerHtml ? r.renderStudyL1BannerHtml(card, study, { readonlyMirror: true }) : "";
+  const dual = c && c.renderStudyParetoSvgHtml ? c.renderStudyParetoSvgHtml(card) : "";
+  const sc = r && r.renderStudyScorecardHtml ? r.renderStudyScorecardHtml(card, { atomCatalog: cat }) : "";
+  const tracks = r && r.renderStudyTracksHtml ? r.renderStudyTracksHtml(study, [], false, { readonlyMirror: true, atomCatalog: cat }) : "";
+  detailEl.innerHTML =
+    '<div class="off-detail-head"><div class="off-detail-title"><h4>' + _offEsc(study.name || studyId) + '</h4>' +
+    '<span class="status-pill" data-tone="' + _offEsc(meta.tone) + '">' + _offEsc(meta.label) + '</span>' +
+    '<span class="off-status-pill off-status-pill--accent"><i class="off-status-dot"></i>离线只读 · ' + _offEsc(srcBadge) + '</span></div></div>' +
+    l1 + dual + '<div style="margin-top:12px;">' + sc + '</div>' +
+    '<div style="margin-top:14px;">' + tracks + '</div>';
+}
 
 async function loadOfflineStudiesView() {
   const seq = ++_offStudiesViewSeq;
@@ -59,20 +81,8 @@ async function loadOfflineStudyDetail(batchId, studyId) {
       fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId) + "/studies/" + encodeURIComponent(studyId) + "/scorecard"),
     ]);
     const study = typeof normalizeStudyBundle === "function" ? normalizeStudyBundle(bundleRaw) : (bundleRaw.study || bundleRaw);
-    const r = typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender : null;
-    const c = typeof InferBenchStudyCharts !== "undefined" ? InferBenchStudyCharts : null;
-    const meta = r ? r.studyStatusMeta(study.status) : { label: study.status || "—", tone: "draft" };
-    const srcBadge = card && card.source === "snapshot" ? "记分卡快照" : "镜像本地回算";
-    const l1 = r && r.renderStudyL1BannerHtml ? r.renderStudyL1BannerHtml(card, study, { readonlyMirror: true }) : "";
-    const dual = c && c.renderStudyParetoSvgHtml ? c.renderStudyParetoSvgHtml(card) : "";
-    const sc = r && r.renderStudyScorecardHtml ? r.renderStudyScorecardHtml(card) : "";
-    const tracks = r && r.renderStudyTracksHtml ? r.renderStudyTracksHtml(study, [], false, { readonlyMirror: true }) : "";
-    detailEl.innerHTML =
-      '<div class="off-detail-head"><div class="off-detail-title"><h4>' + _offEsc(study.name || studyId) + '</h4>' +
-      '<span class="status-pill" data-tone="' + _offEsc(meta.tone) + '">' + _offEsc(meta.label) + '</span>' +
-      '<span class="off-status-pill off-status-pill--accent"><i class="off-status-dot"></i>离线只读 · ' + _offEsc(srcBadge) + '</span></div></div>' +
-      l1 + dual + '<div style="margin-top:12px;">' + sc + '</div>' +
-      '<div style="margin-top:14px;">' + tracks + '</div>';
+    _offStudyLastDetail = { batchId, studyId, study, card };
+    _renderOfflineStudyDetailDom(detailEl, study, card, studyId);
   } catch (err) {
     detailEl.innerHTML = '<div class="offline-preview-error">加载离线对照详情失败：' + _offEsc(err.message || err) + '</div>';
   }
@@ -151,6 +161,14 @@ function wireOfflineStudiesUi() {
   if (refreshBtn && !refreshBtn.dataset.offExportsRefreshWired) {
     refreshBtn.dataset.offExportsRefreshWired = "1";
     refreshBtn.addEventListener("click", () => { void loadRecentLocalExportsForStage(); });
+  }
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    InferBenchStageDisplay.onCatalogReady(() => {
+      const detailEl = $("offline-study-detail");
+      if (_offStudyLastDetail && detailEl && _offStudyLastDetail.batchId === (state.offline && state.offline.activeSnapshotId)) {
+        _renderOfflineStudyDetailDom(detailEl, _offStudyLastDetail.study, _offStudyLastDetail.card, _offStudyLastDetail.studyId);
+      }
+    });
   }
   void loadRecentLocalExportsForStage();
 }

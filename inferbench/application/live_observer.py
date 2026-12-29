@@ -43,6 +43,11 @@ class LiveRunTracker:
                         "status": "PENDING",
                         "gate_verdict": "",
                         "attempt": 0,
+                        **(
+                            {"atom_id": str((s.extra_params or {}).get("atom_id"))}
+                            if (s.extra_params or {}).get("atom_id")
+                            else {}
+                        ),
                     }
                     for s in stages
                 ],

@@ -276,16 +276,30 @@
   }
 
   function shortZhTitle(raw) {
-    return String(raw || "").replace(/\s*\([^)]*\)\s*$/, "").trim() || String(raw || "");
+    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.cleanTitle === "function") {
+      return globalScope.InferBenchStageDisplay.cleanTitle(raw);
+    }
+    if (typeof cleanCatalogTitle === "function") return cleanCatalogTitle(raw);
+    return String(raw || "").replace(/\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/, "").trim() || String(raw || "");
   }
 
   function _atomLabelById(id, catalog) {
-    if (catalog && Array.isArray(catalog.atoms)) {
+    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.resolveAtomTitle === "function") {
+      const resolved = globalScope.InferBenchStageDisplay.resolveAtomTitle(id, catalog);
+      if (resolved && resolved !== String(id)) return resolved;
+    } else if (catalog && Array.isArray(catalog.atoms)) {
       const hit = catalog.atoms.find((a) => String(a.atom_id || a.id) === String(id));
       if (hit) return shortZhTitle(hit.title || hit.display_name || hit.name || id);
     }
     const btn = (typeof document !== "undefined" && typeof document.querySelector === "function") ? document.querySelector('#sc-atoms .study-chip[data-atom="' + id + '"]') : null;
     return btn ? btn.textContent.trim() : String(id);
+  }
+
+  function _stageLabelForAggregate(stageName, catalog) {
+    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.formatStageLabel === "function") {
+      return globalScope.InferBenchStageDisplay.formatStageLabel(stageName, { catalog });
+    }
+    return _atomLabelById(String(stageName || "").replace(/^\d+_/, ""), catalog);
   }
 
   function renderSelectedAtomsStrip(catalog) {
@@ -399,7 +413,7 @@
     const q = String(searchText || "").trim().toLowerCase();
     const list = (runs || []).filter((r) => {
       if (!q) return true;
-      const stages = Array.isArray(r.stage_names) ? r.stage_names.join(" ") : "";
+      const stages = Array.isArray(r.stage_names) ? r.stage_names.map((sn) => `${sn} ${_stageLabelForAggregate(sn, atomCatalog)}`).join(" ") : "";
       return `${r.run_id || ""} ${r.experiment_name || ""} ${r.experiment_id || ""} ${r.model || ""} ${stages}`.toLowerCase().includes(q);
     });
     if (!list.length) return '<p class="study-muted">暂无符合条件的已完成运行记录。</p>';
@@ -416,7 +430,7 @@
       if (typeof mp.ttft_p95_ms === "number") metricBits.push("TTFT " + mp.ttft_p95_ms.toFixed(1) + "ms");
       if (typeof mp.tpot_p95_ms === "number") metricBits.push("TPOT " + mp.tpot_p95_ms.toFixed(1) + "ms");
       const stageStr = Array.isArray(r.stage_names) && r.stage_names.length
-        ? r.stage_names.slice(0, 2).map((sn) => _atomLabelById(String(sn).replace(/^\d+_/, ""), atomCatalog)).join(" / ")
+        ? r.stage_names.slice(0, 2).map((sn) => _stageLabelForAggregate(sn, atomCatalog)).join(" / ")
         : "";
       const vRaw = String(r.overall_verdict || "COMPLETED").toUpperCase();
       const vLbl = VERDICT_ZH[vRaw] || vRaw;

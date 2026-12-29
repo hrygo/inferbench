@@ -76,11 +76,15 @@
     const p = (n) => (n < 10 ? "0" : "") + n;
     return h > 0 ? (h + ":" + p(m) + ":" + p(s)) : (p(m) + ":" + p(s));
   }
-  function _resolveStageLabel(stageName, catalog) {
-    const id = String(stageName || "");
-    const hit = catalog && Array.isArray(catalog.atoms) ? catalog.atoms.find((a) => a.atom_id === id || a.id === id) : null;
-    if (!hit) return id;
-    return String(hit.title || hit.display_name || id).replace(/\s*\([^)]*\)\s*$/, "").trim() || id;
+  function _studyStageDisplay(stageOrName, catalog) {
+    const api = globalScope.InferBenchStageDisplay;
+    if (api && typeof api.resolveStage === "function") {
+      return api.resolveStage(stageOrName, { catalog });
+    }
+    const raw = typeof stageOrName === "string"
+      ? stageOrName
+      : String((stageOrName && (stageOrName.stage_name || stageOrName.active_stage_name || stageOrName.atom_id)) || "");
+    return { fullLabel: raw, rawName: raw, renamed: false, tooltip: raw };
   }
   const STUDY_ICON = (id) => '<svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-' + id + '"></use></svg>';
 
@@ -271,7 +275,8 @@
     const live = (activeArm && activeArm.experiment_id && typeof liveByExp === "function") ? liveByExp(activeArm.experiment_id) : null;
     const armDoneReps = activeArm ? (study.arm_runs || []).filter((r) => r.arm_id === activeArm.arm_id && r.status === "COMPLETED" && ["primary", "retry"].includes(r.run_kind || "primary")).length : 0;
     const stageRaw = live && (live.stage_name || live.active_stage_name);
-    const stageTxt = stageRaw ? (" · " + _resolveStageLabel(stageRaw, atomCatalog)) : "";
+    const stageDisp = stageRaw ? _studyStageDisplay({ stage_name: stageRaw, atom_id: live.atom_id, atom_title: live.atom_title, stage_label: live.stage_label }, atomCatalog) : null;
+    const stageTxt = stageDisp ? (" · " + stageDisp.fullLabel) : "";
     let headline = "正在协调调度各方案臂…";
     let isDeterminate = false;
     let pctVal = 0;
@@ -304,7 +309,8 @@
     const openBtn = (activeArm && activeArm.experiment_id)
       ? '<button type="button" class="btn btn--secondary btn--small" data-open-exp="' + studyEsc(activeArm.experiment_id) + '">' + STUDY_ICON("chart") + ' <span>查看实时运行</span></button>'
       : '';
-    return '<div class="study-live-head"><div class="study-live-title"><span class="study-live-dot" data-tone="info" aria-hidden="true"></span><strong>' + studyEsc(headline) + '</strong></div>' +
+    const titleAttr = (stageDisp && stageDisp.renamed) ? (' title="' + studyEsc(stageDisp.tooltip || stageDisp.rawName) + '"') : '';
+    return '<div class="study-live-head"><div class="study-live-title"><span class="study-live-dot" data-tone="info" aria-hidden="true"></span><strong' + titleAttr + '>' + studyEsc(headline) + '</strong></div>' +
       '<div class="study-live-meta"><span class="study-live-elapsed" data-live-since="' + studyEsc(since) + '">已运行 ' + studyEsc(formatStudyElapsed(since)) + '</span>' +
       '<span class="study-ci-pill">已完成 ' + doneUnits + '/' + totalUnits + ' 轮' + (isDeterminate ? (' · ' + pctVal + '%') : '') + '</span>' + openBtn + '</div></div>' +
       progHtml +
@@ -395,9 +401,11 @@
           let armLiveHtml = "";
           if (!readonlyMirror && (armSt === "PREFLIGHT" || armSt === "EXECUTING")) {
             const stg = live && (live.stage_name || live.active_stage_name);
-            const liveTxt = armSt === "PREFLIGHT" ? "在线预检与指纹核验中…" : ("压测执行中" + (targetReps > 1 ? (" · 第 " + Math.min(targetReps, repRuns + 1) + "/" + targetReps + " 轮") : "") + (stg ? (" · " + _resolveStageLabel(stg, opts && opts.atomCatalog)) : "…"));
+            const stgDisp = stg ? _studyStageDisplay({ stage_name: stg, atom_id: live.atom_id, atom_title: live.atom_title, stage_label: live.stage_label }, opts && opts.atomCatalog) : null;
+            const liveTxt = armSt === "PREFLIGHT" ? "在线预检与指纹核验中…" : ("压测执行中" + (targetReps > 1 ? (" · 第 " + Math.min(targetReps, repRuns + 1) + "/" + targetReps + " 轮") : "") + (stgDisp ? (" · " + stgDisp.fullLabel) : "…"));
+            const liveTip = (stgDisp && stgDisp.renamed) ? (' title="' + studyEsc(stgDisp.tooltip || stgDisp.rawName) + '"') : '';
             const armPct = live && live.total > 0 ? Math.min(99, Math.round(Number(live.completed || live.done || 0) / Number(live.total) * 100)) : null;
-            armLiveHtml = '<div class="study-arm-live"><span>' + studyEsc(liveTxt) + '</span>' +
+            armLiveHtml = '<div class="study-arm-live"><span' + liveTip + '>' + studyEsc(liveTxt) + '</span>' +
               (armPct != null ? '<progress class="study-progress study-progress--sm" max="100" value="' + armPct + '" aria-label="方案臂执行进度"></progress>' : '<progress class="study-progress study-progress--sm" max="100" aria-label="方案臂执行进度"></progress>') + '</div>';
           }
           return '<div class="study-arm-card' + (isWin ? " is-winner" : "") + '" data-arm-id="' + studyEsc(arm.arm_id || label) + '"><div class="study-arm-top"><div class="study-arm-label"><span>' + studyEsc(label) + '</span>' +
@@ -489,7 +497,7 @@
       '<div class="study-l1-kpis" style="margin-top:4px;">' + kpiHtml + '<span class="study-ci-pill">' + studyEsc(ciTier) + '</span></div></div>' + cta + '</div>';
   }
 
-  function renderStudyScorecardHtml(card) {
+  function renderStudyScorecardHtml(card, opts) {
     if (!card) return '<p class="study-muted">点击“重新计算记分卡”汇总各方案臂的吞吐、延迟与门禁结论。</p>';
     const rowsList = card.rows || [];
     const effGp = (r) => {
@@ -537,7 +545,10 @@
         ? ('<tr class="study-arm-detail-row" id="' + studyEsc(detailId) + '" hidden><td colspan="9">' +
           (checks.length ? ('<div class="study-check-list">' + checks.map((c) => '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '"><span class="study-check-ico">' + STUDY_ICON(c.passed ? "check" : "alert") + '</span><div><strong>' + studyEsc(c.label || c.code) + '</strong> · 实测 ' + studyEsc(c.observed) + '（阈值 ' + studyEsc(c.threshold) + '）</div></div>').join("") + '</div>') : '') +
           (armAtoms.length ? ('<div class="study-table-wrap"><table class="study-table"><thead><tr><th>评测阶段</th><th>吞吐 (' + studyEsc((armAtoms[0] && armAtoms[0].throughput_unit) || "tok/s/GPU") + ')</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>错误率</th></tr></thead><tbody>' +
-            armAtoms.map((ba) => '<tr><td>' + studyEsc(ba.stage_name || ba.atom_id) + '</td><td>' + studyEsc(ba.goodput_tok_s_per_gpu == null ? "—" : Number(ba.goodput_tok_s_per_gpu).toFixed(1)) + '</td><td>' + studyEsc(ba.ttft_p95_ms == null ? "—" : Number(ba.ttft_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.tpot_p95_ms == null ? "—" : Number(ba.tpot_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.error_rate == null ? "—" : (Number(ba.error_rate) * 100).toFixed(2) + "%") + '</td></tr>').join("") +
+            armAtoms.map((ba) => {
+              const baDisp = _studyStageDisplay(ba, opts && opts.atomCatalog);
+              return '<tr><td title="' + studyEsc(baDisp.tooltip || baDisp.rawName) + '">' + studyEsc(baDisp.fullLabel) + '</td><td>' + studyEsc(ba.goodput_tok_s_per_gpu == null ? "—" : Number(ba.goodput_tok_s_per_gpu).toFixed(1)) + '</td><td>' + studyEsc(ba.ttft_p95_ms == null ? "—" : Number(ba.ttft_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.tpot_p95_ms == null ? "—" : Number(ba.tpot_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.error_rate == null ? "—" : (Number(ba.error_rate) * 100).toFixed(2) + "%") + '</td></tr>';
+            }).join("") +
             '</tbody></table></div>') : '') +
           '</td></tr>')
         : '';
