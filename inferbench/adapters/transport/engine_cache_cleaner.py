@@ -13,6 +13,8 @@ from urllib.parse import urlsplit, urlunsplit
 from inferbench.domain.cache_cleanup import (
     CacheCleanupEndpointResult,
     CacheCleanupStatus,
+    ColdVerificationStatus,
+    parse_hicache_host_used_tokens,
     parse_kv_cache_usage_pct,
     parse_kv_evictable_tokens,
 )
@@ -46,7 +48,7 @@ def normalize_engine_origin(url: str) -> str:
 
 def _normalize_engine_hint(engine_hint: str) -> str:
     low = str(engine_hint or "").strip().lower()
-    if "sglang" in low or "sgl" == low:
+    if "sglang" in low or low == "sgl":
         return "sglang"
     if "vllm" in low:
         return "vllm"
@@ -99,7 +101,7 @@ class HttpEngineCacheCleaner:
         origin: str,
         *,
         timeout_sec: float,
-    ) -> tuple[int | None, float | None, list[dict[str, Any]], float | None]:
+    ) -> tuple[int | None, float | None, float | None, list[dict[str, Any]], float | None]:
         status, text, err = self._http_call(
             "GET",
             f"{origin}/metrics",
@@ -107,10 +109,11 @@ class HttpEngineCacheCleaner:
             max_bytes=_MAX_METRICS_BYTES,
         )
         if err or status != 200:
-            return status, None, [], None
-        evictable_total, series = parse_kv_evictable_tokens(text)
+            return status, None, None, [], None
+        evictable_total, evict_series = parse_kv_evictable_tokens(text)
+        hicache_total, hicache_series = parse_hicache_host_used_tokens(text)
         kv_pct = parse_kv_cache_usage_pct(text)
-        return status, evictable_total, series, kv_pct
+        return status, evictable_total, hicache_total, [*evict_series, *hicache_series], kv_pct
 
     def flush_target(
         self,
@@ -123,30 +126,41 @@ class HttpEngineCacheCleaner:
         t0 = time.monotonic()
         origin = normalize_engine_origin(target_url)
         hint = _normalize_engine_hint(engine_hint)
+        unverified_or_off = (
+            ColdVerificationStatus.UNVERIFIABLE
+            if verify_metrics
+            else ColdVerificationStatus.NOT_REQUESTED
+        )
 
         if hint == "mindie":
+            err = ErrorEnvelope(
+                layer=ErrorLayer.TARGET_LLM,
+                code="CACHE_CLEANUP_UNSUPPORTED",
+                message=f"Engine mindie at {origin} does not expose an online prefix/KV cache flush endpoint.",
+                retryable=False,
+                hint="Use prefix salt rotation or restart the MindIE instance between arms when strict cold isolation is required.",
+            )
             return CacheCleanupEndpointResult(
                 target_url=origin,
                 engine="mindie",
                 status=CacheCleanupStatus.UNSUPPORTED,
+                flush_status=CacheCleanupStatus.UNSUPPORTED,
+                cold_verification_status=unverified_or_off,
+                verification_basis="none",
+                verification_reason="ENGINE_FLUSH_UNSUPPORTED" if verify_metrics else "VERIFICATION_NOT_REQUESTED",
+                verification_detail=err.message if verify_metrics else "Cold-state verification was not requested.",
                 endpoint_path="",
                 http_status=None,
-                metrics_verified=False if verify_metrics else None,
                 duration_sec=round(max(0.001, time.monotonic() - t0), 3),
-                error=ErrorEnvelope(
-                    layer=ErrorLayer.TARGET_LLM,
-                    code="CACHE_CLEANUP_UNSUPPORTED",
-                    message=f"Engine mindie at {origin} does not expose an online prefix/KV cache flush endpoint.",
-                    retryable=False,
-                    hint="Use prefix salt rotation or restart the MindIE instance between arms when strict cold isolation is required.",
-                ),
+                error=err,
             )
 
         evict_before: float | None = None
+        hicache_before: float | None = None
         series_before: list[dict[str, Any]] = []
         kv_before: float | None = None
         if verify_metrics:
-            _ms, evict_before, series_before, kv_before = self._read_metrics_snapshot(
+            _ms, evict_before, hicache_before, series_before, kv_before = self._read_metrics_snapshot(
                 origin,
                 timeout_sec=timeout_sec,
             )
@@ -160,14 +174,14 @@ class HttpEngineCacheCleaner:
 
         chosen_engine = hint or "unknown"
         chosen_path = ""
-        flush_status: int | None = None
+        http_code: int | None = None
         flush_body = ""
         flush_err = ""
 
         for idx, (eng, path) in enumerate(probes):
             chosen_engine = eng
             chosen_path = path
-            flush_status, flush_body, flush_err = self._http_call(
+            http_code, flush_body, flush_err = self._http_call(
                 "POST",
                 f"{origin}{path}",
                 payload={},
@@ -175,149 +189,246 @@ class HttpEngineCacheCleaner:
             )
             if flush_err:
                 break
-            if flush_status is not None and 200 <= flush_status < 300:
+            if http_code is not None and 200 <= http_code < 300:
                 break
             # In auto mode, fall through to vLLM only on method/not-found style responses.
-            if idx + 1 < len(probes) and flush_status in _UNSUPPORTED_HTTP_CODES:
+            if idx + 1 < len(probes) and http_code in _UNSUPPORTED_HTTP_CODES:
                 continue
             break
 
         preview = redact_text(flush_body)[:200] if flush_body else ""
         if flush_err:
+            err = ErrorEnvelope(
+                layer=ErrorLayer.TARGET_LLM,
+                code="CACHE_CLEANUP_UNREACHABLE",
+                message=f"Failed to reach {origin}{chosen_path}: {redact_text(flush_err)}",
+                retryable=True,
+                hint="Verify target inference service reachability or switch load_mode to local_agent.",
+            )
             return CacheCleanupEndpointResult(
                 target_url=origin,
                 engine=chosen_engine,
                 status=CacheCleanupStatus.FAILED,
+                flush_status=CacheCleanupStatus.FAILED,
+                cold_verification_status=unverified_or_off,
+                verification_basis="none",
+                verification_reason="FLUSH_HTTP_FAILED" if verify_metrics else "VERIFICATION_NOT_REQUESTED",
+                verification_detail=err.message,
                 endpoint_path=chosen_path,
                 http_status=None,
                 evictable_tokens_before=evict_before,
+                hicache_host_tokens_before=hicache_before,
                 kv_usage_pct_before=kv_before,
-                metrics_verified=False if verify_metrics else None,
                 series_before=tuple(series_before),
                 duration_sec=round(max(0.001, time.monotonic() - t0), 3),
                 response_preview=preview,
-                error=ErrorEnvelope(
-                    layer=ErrorLayer.TARGET_LLM,
-                    code="CACHE_CLEANUP_UNREACHABLE",
-                    message=f"Failed to reach {origin}{chosen_path}: {redact_text(flush_err)}",
-                    retryable=True,
-                    hint="Verify target inference service reachability or switch load_mode to local_agent.",
-                ),
+                error=err,
             )
 
-        if flush_status in _UNSUPPORTED_HTTP_CODES:
+        if http_code in _UNSUPPORTED_HTTP_CODES:
+            err = ErrorEnvelope(
+                layer=ErrorLayer.TARGET_LLM,
+                code="CACHE_CLEANUP_UNSUPPORTED",
+                message=f"Target {origin} rejected cache cleanup ({chosen_path} returned HTTP {http_code}).",
+                retryable=False,
+                hint="Target engine may not expose cache flush APIs or an upstream gateway blocks management paths; try local_agent mode or warn_and_continue.",
+            )
             return CacheCleanupEndpointResult(
                 target_url=origin,
                 engine=hint or "unknown",
                 status=CacheCleanupStatus.UNSUPPORTED,
+                flush_status=CacheCleanupStatus.UNSUPPORTED,
+                cold_verification_status=unverified_or_off,
+                verification_basis="none",
+                verification_reason="ENGINE_FLUSH_UNSUPPORTED" if verify_metrics else "VERIFICATION_NOT_REQUESTED",
+                verification_detail=err.message,
                 endpoint_path=chosen_path,
-                http_status=flush_status,
+                http_status=http_code,
                 evictable_tokens_before=evict_before,
+                hicache_host_tokens_before=hicache_before,
                 kv_usage_pct_before=kv_before,
-                metrics_verified=False if verify_metrics else None,
                 series_before=tuple(series_before),
                 duration_sec=round(max(0.001, time.monotonic() - t0), 3),
                 response_preview=preview,
-                error=ErrorEnvelope(
-                    layer=ErrorLayer.TARGET_LLM,
-                    code="CACHE_CLEANUP_UNSUPPORTED",
-                    message=f"Target {origin} rejected cache cleanup ({chosen_path} returned HTTP {flush_status}).",
-                    retryable=False,
-                    hint="Target engine may not expose cache flush APIs or an upstream gateway blocks management paths; try local_agent mode or warn_and_continue.",
-                ),
+                error=err,
             )
 
-        if flush_status is not None and 300 <= flush_status < 400:
+        if http_code is not None and 300 <= http_code < 400:
+            err = ErrorEnvelope(
+                layer=ErrorLayer.TARGET_LLM,
+                code="CACHE_CLEANUP_REDIRECT_BLOCKED",
+                message=(
+                    f"Target {origin}{chosen_path} returned HTTP {http_code}; "
+                    "HTTP redirects are blocked for security."
+                ),
+                retryable=False,
+                hint="Configure the final direct inference engine URL without HTTP redirects.",
+            )
             return CacheCleanupEndpointResult(
                 target_url=origin,
                 engine=chosen_engine,
                 status=CacheCleanupStatus.FAILED,
+                flush_status=CacheCleanupStatus.FAILED,
+                cold_verification_status=unverified_or_off,
+                verification_basis="none",
+                verification_reason="FLUSH_HTTP_FAILED" if verify_metrics else "VERIFICATION_NOT_REQUESTED",
+                verification_detail=err.message,
                 endpoint_path=chosen_path,
-                http_status=flush_status,
+                http_status=http_code,
                 evictable_tokens_before=evict_before,
+                hicache_host_tokens_before=hicache_before,
                 kv_usage_pct_before=kv_before,
-                metrics_verified=False if verify_metrics else None,
                 series_before=tuple(series_before),
                 duration_sec=round(max(0.001, time.monotonic() - t0), 3),
                 response_preview=preview,
-                error=ErrorEnvelope(
-                    layer=ErrorLayer.TARGET_LLM,
-                    code="CACHE_CLEANUP_REDIRECT_BLOCKED",
-                    message=(
-                        f"Target {origin}{chosen_path} returned HTTP {flush_status}; "
-                        "HTTP redirects are blocked for security."
-                    ),
-                    retryable=False,
-                    hint="Configure the final direct inference engine URL without HTTP redirects.",
-                ),
+                error=err,
             )
 
-        if flush_status is None or not (200 <= flush_status < 300):
+        if http_code is None or not (200 <= http_code < 300):
+            err = ErrorEnvelope(
+                layer=ErrorLayer.TARGET_LLM,
+                code=f"CACHE_CLEANUP_HTTP_{http_code or 'ERR'}",
+                message=f"Target {origin}{chosen_path} returned HTTP {http_code}.",
+                retryable=(http_code is not None and http_code >= 500),
+                hint="Inspect inference server logs; ensure no active requests are pinning KV cache blocks.",
+            )
             return CacheCleanupEndpointResult(
                 target_url=origin,
                 engine=chosen_engine,
                 status=CacheCleanupStatus.FAILED,
+                flush_status=CacheCleanupStatus.FAILED,
+                cold_verification_status=unverified_or_off,
+                verification_basis="none",
+                verification_reason="FLUSH_HTTP_FAILED" if verify_metrics else "VERIFICATION_NOT_REQUESTED",
+                verification_detail=err.message,
                 endpoint_path=chosen_path,
-                http_status=flush_status,
+                http_status=http_code,
                 evictable_tokens_before=evict_before,
+                hicache_host_tokens_before=hicache_before,
                 kv_usage_pct_before=kv_before,
-                metrics_verified=False if verify_metrics else None,
                 series_before=tuple(series_before),
                 duration_sec=round(max(0.001, time.monotonic() - t0), 3),
                 response_preview=preview,
-                error=ErrorEnvelope(
-                    layer=ErrorLayer.TARGET_LLM,
-                    code=f"CACHE_CLEANUP_HTTP_{flush_status or 'ERR'}",
-                    message=f"Target {origin}{chosen_path} returned HTTP {flush_status}.",
-                    retryable=(flush_status is not None and flush_status >= 500),
-                    hint="Inspect inference server logs; ensure no active requests are pinning KV cache blocks.",
-                ),
+                error=err,
             )
 
+        # HTTP 2xx: the flush management endpoint itself accepted the request.
         evict_after: float | None = None
+        hicache_after: float | None = None
         series_after: list[dict[str, Any]] = []
         kv_after: float | None = None
-        metrics_verified: bool | None = None
         result_status = CacheCleanupStatus.OK
+        cold_status = ColdVerificationStatus.NOT_REQUESTED
+        v_basis = "none"
+        v_reason = "VERIFICATION_NOT_REQUESTED"
+        v_detail = "Cold-state verification was not requested (verify_metrics=False)."
         err_env: ErrorEnvelope | None = None
 
         if verify_metrics:
-            after_status, evict_after, series_after, kv_after = self._read_metrics_snapshot(
+            after_status, evict_after, hicache_after, series_after, kv_after = self._read_metrics_snapshot(
                 origin,
                 timeout_sec=timeout_sec,
             )
             if chosen_engine == "sglang":
-                if after_status == 200 and evict_after is not None:
-                    metrics_verified = evict_after == 0.0
-                    if not metrics_verified:
-                        result_status = CacheCleanupStatus.FAILED
-                        err_env = ErrorEnvelope(
-                            layer=ErrorLayer.TARGET_LLM,
-                            code="CACHE_CLEANUP_METRICS_NOT_ZERO",
-                            message=(
-                                f"SGLang {origin}/flush_cache returned HTTP {flush_status}, "
-                                f"but kv_evictable_tokens remains {evict_after:g} (expected 0)."
-                            ),
-                            retryable=True,
-                            hint="Wait for in-flight requests to drain or increase cache_cleanup_cooldown_sec before retrying.",
-                        )
+                if after_status != 200:
+                    cold_status = ColdVerificationStatus.UNVERIFIABLE
+                    v_reason = "METRICS_UNAVAILABLE"
+                    v_detail = (
+                        f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
+                        f"but /metrics returned {after_status or 'unreachable'}; cold state cannot be verified."
+                    )
+                elif hicache_after is not None and hicache_after > 0.0 and (evict_after is None or evict_after == 0.0):
+                    result_status = CacheCleanupStatus.FAILED
+                    cold_status = ColdVerificationStatus.FAILED
+                    v_basis = "prometheus_evictable_zero"
+                    v_reason = "SGLANG_HICACHE_REMAINING"
+                    err_env = ErrorEnvelope(
+                        layer=ErrorLayer.TARGET_LLM,
+                        code="CACHE_CLEANUP_METRICS_NOT_ZERO",
+                        message=(
+                            f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
+                            f"but Host HiCache tokens remain {hicache_after:g} (expected 0)."
+                        ),
+                        retryable=True,
+                        hint="Ensure SGLang hierarchical cache is flushed or idle before cold-cache benchmarking.",
+                    )
+                    v_detail = err_env.message
+                elif evict_after is None:
+                    cold_status = ColdVerificationStatus.UNVERIFIABLE
+                    v_reason = "METRICS_EVICTABLE_MISSING"
+                    v_detail = (
+                        f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
+                        "but /metrics did not expose evictable KV token gauges; cold state cannot be verified."
+                    )
+                elif evict_after > 0.0:
+                    result_status = CacheCleanupStatus.FAILED
+                    cold_status = ColdVerificationStatus.FAILED
+                    v_basis = "prometheus_evictable_zero"
+                    v_reason = "SGLANG_EVICTABLE_REMAINING"
+                    err_env = ErrorEnvelope(
+                        layer=ErrorLayer.TARGET_LLM,
+                        code="CACHE_CLEANUP_METRICS_NOT_ZERO",
+                        message=(
+                            f"SGLang {origin}/flush_cache returned HTTP {http_code}, "
+                            f"but kv_evictable_tokens remains {evict_after:g} (expected 0)."
+                        ),
+                        retryable=True,
+                        hint="Wait for in-flight requests to drain or increase cache_cleanup_cooldown_sec before retrying.",
+                    )
+                    v_detail = err_env.message
                 else:
-                    metrics_verified = False
+                    cold_status = ColdVerificationStatus.VERIFIED
+                    v_basis = "prometheus_evictable_zero"
+                    v_reason = "SGLANG_EVICTABLE_ZERO"
+                    hicache_note = (
+                        " and Host HiCache tokens reached 0"
+                        if hicache_after is not None
+                        else ""
+                    )
+                    v_detail = (
+                        f"SGLang {origin}{chosen_path} returned HTTP {http_code}; "
+                        f"evictable KV tokens reached 0{hicache_note}."
+                    )
+            elif chosen_engine == "vllm":
+                cold_status = ColdVerificationStatus.UNVERIFIABLE
+                v_basis = "none"
+                v_reason = "VLLM_METRICS_NON_AUTHORITATIVE"
+                kv_note = (
+                    f" (observed kv_cache_usage_perc={kv_after:g}%)"
+                    if kv_after is not None
+                    else (f" (/metrics HTTP {after_status})" if after_status is not None else " (/metrics unreachable)")
+                )
+                v_detail = (
+                    f"vLLM {origin}{chosen_path} returned HTTP {http_code}, "
+                    "but Prometheus kv_cache_usage_perc / monotonic prefix_cache_hits_total "
+                    f"cannot prove target prefix eviction{kv_note}; run dedicated same-prefix probe for cold proof."
+                )
             else:
-                # For vLLM or other engines, treat successful /metrics read as observed snapshot.
-                metrics_verified = after_status == 200 and (evict_after is not None or kv_after is not None)
+                cold_status = ColdVerificationStatus.UNVERIFIABLE
+                v_basis = "none"
+                v_reason = "METRICS_UNAVAILABLE" if after_status != 200 else "COLD_STATE_UNVERIFIABLE"
+                v_detail = (
+                    f"Engine {chosen_engine} {origin}{chosen_path} returned HTTP {http_code}, "
+                    "but no authoritative cold-eviction metric is available."
+                )
 
         return CacheCleanupEndpointResult(
             target_url=origin,
             engine=chosen_engine,
             status=result_status,
+            flush_status=CacheCleanupStatus.OK,
+            cold_verification_status=cold_status,
+            verification_basis=v_basis,
+            verification_reason=v_reason,
+            verification_detail=v_detail,
             endpoint_path=chosen_path,
-            http_status=flush_status,
+            http_status=http_code,
             evictable_tokens_before=evict_before,
             evictable_tokens_after=evict_after,
+            hicache_host_tokens_before=hicache_before,
+            hicache_host_tokens_after=hicache_after,
             kv_usage_pct_before=kv_before,
             kv_usage_pct_after=kv_after,
-            metrics_verified=metrics_verified,
             series_before=tuple(series_before),
             series_after=tuple(series_after),
             duration_sec=round(max(0.001, time.monotonic() - t0), 3),

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from inferbench.adapters.analysis.cold_ab_guard import (
+    collect_excluded_cold_stages,
+    filter_eligible_stages_for_summary,
+)
 from inferbench.domain.calculators import compute_prefix_cache_speedup, percentile
 from inferbench.domain.models import LoadGenEngine, LoadMode, NormalizedBenchResult, RequestTraceRecord
 from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
@@ -19,8 +23,14 @@ class PerfComparator:
         *,
         criteria: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        norm = self._dict_to_normalized(summary)
-        src = summary.get("summary") if isinstance(summary.get("summary"), dict) else summary
+        excluded_cold = collect_excluded_cold_stages(summary)
+        eval_input = summary
+        if excluded_cold:
+            sanitized, _ = filter_eligible_stages_for_summary(summary)
+            if sanitized is not None:
+                eval_input = sanitized
+        norm = self._dict_to_normalized(eval_input)
+        src = eval_input.get("summary") if isinstance(eval_input.get("summary"), dict) else eval_input
         eff_criteria = criteria if criteria is not None else src.get("acceptance_criteria")
         ev = evaluate_safety_gates(norm, criteria=eff_criteria)
         atomic_insights = src.get("atomic_insights") if isinstance(src.get("atomic_insights"), dict) else {}
@@ -51,6 +61,9 @@ class PerfComparator:
             res["atomic_insights"] = dict(atomic_insights)
         if unsupported_metrics:
             res["unsupported_metrics"] = dict(unsupported_metrics)
+        if excluded_cold:
+            res["cold_ab_eligible"] = False
+            res["cold_ab_excluded_stages"] = excluded_cold
         return res
 
     def compare_s1_ab(
@@ -60,19 +73,48 @@ class PerfComparator:
         *,
         criteria: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        base_clean, base_ex = filter_eligible_stages_for_summary(baseline_summary)
+        cand_clean, cand_ex = filter_eligible_stages_for_summary(candidate_summary)
+        eff_base = base_clean if base_clean is not None else baseline_summary
+        eff_cand = cand_clean if cand_clean is not None else candidate_summary
         if criteria is not None:
-            base_n = self._dict_to_normalized(baseline_summary)
-            cand_n = self._dict_to_normalized(candidate_summary)
-            return evaluate_s1_topology_ab(base_n, cand_n, criteria=criteria).to_dict()
-        from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
-        return MultiArmComparator().compare_s1_ab(baseline_summary, candidate_summary)
+            base_n = self._dict_to_normalized(eff_base)
+            cand_n = self._dict_to_normalized(eff_cand)
+            out = evaluate_s1_topology_ab(base_n, cand_n, criteria=criteria).to_dict()
+        else:
+            from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+
+            out = MultiArmComparator().compare_s1_ab(eff_base, eff_cand)
+        if base_ex or cand_ex:
+            out["cold_ab_excluded"] = {
+                "baseline": base_ex,
+                "candidate": cand_ex,
+            }
+            if base_clean is None or cand_clean is None:
+                out["verdict"] = "INCOMPARABLE"
+                out["recommendation"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
+                out["cold_ab_eligible"] = False
+                out["warning_code"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
+        return out
 
     def check_prefix_cache_ablation(
         self,
         *,
         nocache_ttft_p95_ms: float | None,
         cached_ttft_p95_ms: float | None,
+        cold_ab_eligible: bool = True,
+        excluded_reason: str = "",
     ) -> dict[str, Any]:
+        if not cold_ab_eligible:
+            return {
+                "nocache_ttft_p95_ms": None,
+                "cached_ttft_p95_ms": cached_ttft_p95_ms,
+                "cold_vs_warm_speedup": None,
+                "speedup_ratio": None,
+                "cache_effective": False,
+                "cold_ab_eligible": False,
+                "excluded_reason": str(excluded_reason or "COLD_STATE_UNVERIFIED"),
+            }
         speedup = compute_prefix_cache_speedup(
             nocache_ttft_p95_ms=nocache_ttft_p95_ms,
             cached_ttft_p95_ms=cached_ttft_p95_ms,
@@ -83,6 +125,7 @@ class PerfComparator:
             "cold_vs_warm_speedup": speedup,
             "speedup_ratio": speedup,
             "cache_effective": bool(speedup is not None and speedup >= 1.2),
+            "cold_ab_eligible": True,
         }
 
     def compute_goodput_metrics(
@@ -146,6 +189,9 @@ class PerfComparator:
     def aggregate_traces_by_template(
         self,
         traces: list[RequestTraceRecord | dict[str, Any]],
+        *,
+        cold_ab_eligible: bool = True,
+        excluded_reason: str = "",
     ) -> dict[str, dict[str, Any]]:
         """Group request traces by template_id (e.g. bg_decode vs burst_prefill, prefix_cold vs prefix_warm)."""
 
@@ -157,7 +203,16 @@ class PerfComparator:
 
         result: dict[str, dict[str, Any]] = {}
         cache_evidence: dict[str, dict[str, list[float]]] = {}
+        cold_trace_ineligible = not cold_ab_eligible
+        cold_trace_reason = str(excluded_reason or "")
         for tid, rows in sorted(buckets.items()):
+            if tid == "prefix_cold":
+                for row in rows:
+                    if row.get("cold_ab_eligible") is False:
+                        cold_trace_ineligible = True
+                        cold_trace_reason = cold_trace_reason or str(
+                            row.get("cold_excluded_reason") or "COLD_STATE_UNVERIFIED"
+                        )
             ok_rows = [r for r in rows if not r.get("error_code") and 200 <= int(r.get("http_status", 200)) < 300]
             ttfts = [float(r["ttft_ms"]) for r in ok_rows if r.get("ttft_ms") is not None]
             tpots = [float(r["tpot_ms"]) for r in ok_rows if r.get("tpot_ms") is not None]
@@ -180,7 +235,14 @@ class PerfComparator:
                 "tpot_p95_ms": round(percentile(tpots, 95.0), 2) if tpots else None,
                 "itl_p95_ms": round(percentile(itls, 95.0), 2) if itls else None,
             }
-        if "prefix_cold" in result and "prefix_warm" in result:
+        if "prefix_cold" in result and cold_trace_ineligible:
+            result["prefix_cold"]["cold_ab_eligible"] = False
+            result["prefix_cold"]["excluded_reason"] = cold_trace_reason or "COLD_STATE_UNVERIFIED"
+            if "prefix_warm" in result:
+                result["prefix_warm"]["cold_vs_warm_excluded_reason"] = (
+                    cold_trace_reason or "COLD_STATE_UNVERIFIED"
+                )
+        elif "prefix_cold" in result and "prefix_warm" in result:
             cold_ttfts = cache_evidence["prefix_cold"]["cold"]
             warm_ttfts = cache_evidence["prefix_warm"]["warm"]
             if cold_ttfts and warm_ttfts:
@@ -329,7 +391,7 @@ class PerfComparator:
             hbm_live_pct=src.get("hbm_live_pct"),
             ram_peak_pct=src.get("ram_peak_pct"),
             ram_baseline_pct=src.get("ram_baseline_pct"),
-            ram_static_reserved_pct=src.get("ram_static_reserved_pct"),
+            ram_static_reserved_pct=ram_stage.get("ram_static_reserved_pct") if "ram_stage" in locals() and "ram_static_reserved_pct" not in src else src.get("ram_static_reserved_pct"),
             ram_live_pct=src.get("ram_live_pct"),
             retracted_delta=int(raw_retracted) if raw_retracted is not None else None,
             ttft_gt_120s_count=int(raw_ttft120) if raw_ttft120 is not None else None,

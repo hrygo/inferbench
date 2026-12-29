@@ -595,16 +595,22 @@ function shouldShowBlueprintCleanup(policy, prevStage, currStage) {
   const pol = policy && typeof policy === "object" ? policy : {};
   const mode = String(pol.cache_cleanup_mode || "off").trim().toLowerCase();
   if (!mode || mode === "off") return false;
+  const coldVerify = String(pol.cache_cleanup_cold_verification || "off").trim().toLowerCase();
   const curr = currStage && typeof currStage === "object" ? currStage : {};
   const currProf = String(curr.profile || "").trim();
   if (currProf === "env_probe" || currProf === "cache_cleanup") return false;
   const prev = prevStage && typeof prevStage === "object" ? prevStage : null;
   if (prev && String(prev.profile || "").trim() === "cache_cleanup") return false;
   if (mode === "between_stages") {
-    return Boolean(prev && String(prev.profile || "").trim() !== "env_probe");
+    if (!prev || String(prev.profile || "").trim() === "env_probe") {
+      return blueprintIsColdStage(curr) || (Boolean(coldVerify) && coldVerify !== "off");
+    }
+    return true;
   }
   if (mode === "between_atoms") {
-    if (!prev || String(prev.profile || "").trim() === "env_probe") return false;
+    if (!prev || String(prev.profile || "").trim() === "env_probe") {
+      return blueprintIsColdStage(curr) || (Boolean(coldVerify) && coldVerify !== "off");
+    }
     return blueprintStageAtomKey(prev) !== blueprintStageAtomKey(curr);
   }
   if (mode === "before_cold_stage") {
@@ -616,12 +622,15 @@ function shouldShowBlueprintCleanup(policy, prevStage, currStage) {
 function renderBlueprintCleanupDivider(policy) {
   const pol = policy && typeof policy === "object" ? policy : {};
   const mode = String(pol.cache_cleanup_mode || "off").trim().toLowerCase();
+  const coldVerify = String(pol.cache_cleanup_cold_verification || "off").trim().toLowerCase();
   const modeLabels = {
     between_atoms: "原子/臂切换间",
     between_stages: "每阶段切换前",
     before_cold_stage: "冷阶段前",
   };
   const parts = [modeLabels[mode] || mode];
+  if (coldVerify === "strict") parts.push("冷态严格门禁");
+  else if (coldVerify === "lenient") parts.push("冷态宽松排除");
   if (String(pol.cache_cleanup_on_failure || "") === "fail_fast") parts.push("fail_fast");
   const cd = Number(pol.cache_cleanup_cooldown_sec || 0);
   if (cd > 0) parts.push("冷却 " + cd + "s");

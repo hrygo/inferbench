@@ -347,7 +347,9 @@
     const al = (_byId("sc-alignment") && _byId("sc-alignment").value) || "same_host_serial";
     const sw = (_byId("sc-switch-mode") && _byId("sc-switch-mode").value) || "manual_gate";
     const cc = _byId("sc-cache-cleanup") ? _byId("sc-cache-cleanup").checked : true;
-    el.textContent = [ALIGN_ZH[al] || al, SWITCH_ZH[sw] || sw, cc ? "自动清缓存" : "不清缓存"].join(" · ");
+    const cv = (_byId("sc-cold-verify") && _byId("sc-cold-verify").value) || "auto";
+    const cvLbl = cv === "strict" ? " · 冷态严格" : (cv === "lenient" ? " · 冷态宽松" : (cv === "off" ? " · 关冷态门禁" : ""));
+    el.textContent = [ALIGN_ZH[al] || al, SWITCH_ZH[sw] || sw, (cc ? "自动清缓存" : "不清缓存") + cvLbl].join(" · ");
   }
 
   function renderAtomAndRecipeCatalog(catalog, selectedAtoms) {
@@ -553,6 +555,7 @@
     const switchMode = (_byId("sc-switch-mode") && _byId("sc-switch-mode").value) || "manual_gate";
     const reps = Math.max(1, Math.min(10, Number((_byId("sc-replicates") && _byId("sc-replicates").value) || 3) || 3));
     const cacheCleanup = _byId("sc-cache-cleanup") ? Boolean(_byId("sc-cache-cleanup").checked) : true;
+    const coldVerify = (_byId("sc-cold-verify") && String(_byId("sc-cold-verify").value || "").trim()) || "auto";
     const atoms = Array.from(document.querySelectorAll("#sc-atoms .study-chip.is-selected")).map((b) => b.dataset.atom).filter((a) => a && a !== "env_probe");
     const controlLabel = (studyUi.wizardArms.find((a) => a.role === "control") || studyUi.wizardArms[0] || { label: "A0" }).label.trim() || "A0";
     const arms = studyUi.wizardArms.filter((a) => a.label.trim()).map((a) => {
@@ -579,12 +582,14 @@
     } else {
       tracks = [{ name: trackName, track_kind: "exploration", waves: [{ wave_no: 1, arms }] }];
     }
+    const invariants = { cache_cleanup_enabled: cacheCleanup };
+    if (coldVerify && coldVerify !== "auto") invariants.cache_cleanup_cold_verification = coldVerify;
     const spec = {
       name: (_byId("sc-name") && _byId("sc-name").value.trim()) || "未命名对照实验",
       topology_mode: mode,
       hardware_alignment: alignment,
       default_switch_mode: switchMode,
-      common_invariants: { cache_cleanup_enabled: cacheCleanup },
+      common_invariants: invariants,
       tracks,
     };
     if (atoms.length) spec.suite_spec = { atoms, replicates: reps };
@@ -626,6 +631,7 @@
     on("sc-alignment", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
     on("sc-switch-mode", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
     on("sc-cache-cleanup", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
+    on("sc-cold-verify", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
     on("sc-atom-search", "input", (e) => filterAtomCatalog(e.target.value));
     on("sc-selected-atoms", "click", (e) => {
       const rm = e.target.closest("[data-remove-atom]");
@@ -694,7 +700,7 @@
     const o = opts || {};
     studyUi.wizardDirtySource = "form"; studyUi.advTouched = false; studyUi.aggSelected = {};
     const clr = (id, v) => { const el = _byId(id); if (el) el.value = v; };
-    clr("sc-name", ""); clr("sc-replicates", "3"); clr("sc-track", "exploration"); clr("sc-atom-search", "");
+    clr("sc-name", ""); clr("sc-replicates", "3"); clr("sc-track", "exploration"); clr("sc-atom-search", ""); clr("sc-cold-verify", "auto");
     if (_byId("sc-name") && _byId("sc-name").setAttribute) _byId("sc-name").setAttribute("aria-invalid", "false");
     if (_byId("sc-name-err")) _byId("sc-name-err").hidden = true;
     if (_byId("sc-atoms-drawer")) _byId("sc-atoms-drawer").open = false;

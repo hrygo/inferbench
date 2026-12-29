@@ -1786,6 +1786,14 @@
                       <input id="pol-cache-cleanup-cooldown" type="number" min="0" max="120" value="0" />
                     </div>
                     <div class="form-field">
+                      <label for="pol-cache-cleanup-cold-verify">冷态验证门禁策略</label>
+                      <select id="pol-cache-cleanup-cold-verify">
+                        <option value="off" selected>关闭（默认不新增门禁）</option>
+                        <option value="lenient">宽松（保留原始样本 · 未验证排除冷态对比）</option>
+                        <option value="strict">严格（冷阶段前未验证直接中止）</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
                       <label class="checkbox-inline" for="pol-cache-cleanup-verify">
                         <input id="pol-cache-cleanup-verify" type="checkbox" checked />
                         <span>校验 /metrics 可驱逐 KV 归零</span>
@@ -3549,9 +3557,18 @@
                     <label for="sc-track">探索轨名称</label>
                     <input id="sc-track" type="text" value="exploration" placeholder="exploration" autocomplete="off" />
                   </div>
+                  <div class="form-field">
+                    <label for="sc-cold-verify">冷态验证口径</label>
+                    <select id="sc-cold-verify">
+                      <option value="auto" selected>自动（含冷态负载时宽松排除）</option>
+                      <option value="lenient">宽松（未验证排除冷态对比）</option>
+                      <option value="strict">严格（冷态未验证即阻断）</option>
+                      <option value="off">关闭冷态门禁</option>
+                    </select>
+                  </div>
                   <label class="node-checkbox study-adv-chk" for="sc-cache-cleanup">
                     <input id="sc-cache-cleanup" type="checkbox" checked />
-                    <span>每臂执行前自动清理引擎缓存（不支持时仅告警）</span>
+                    <span>每臂/冷阶段前自动清理引擎缓存（不支持时仅告警）</span>
                   </label>
                 </div>
               </div>

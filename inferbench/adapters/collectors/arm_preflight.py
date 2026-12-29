@@ -255,7 +255,11 @@ class ArmPreflight:
     def flush_and_verify_cache(self, endpoint: str, engine: str, *, service_id: str = "", load_mode: str = "remote") -> PreflightCheck:
         if self.cache_cleanup_service is not None and service_id:
             try:
-                from inferbench.domain.cache_cleanup import CacheCleanupPolicy, CacheCleanupStatus
+                from inferbench.domain.cache_cleanup import (
+                    CacheCleanupPolicy,
+                    CacheCleanupStatus,
+                    ColdVerificationStatus,
+                )
 
                 summary = self.cache_cleanup_service.flush_for_service(
                     service_id,
@@ -265,17 +269,33 @@ class ArmPreflight:
                     policy=CacheCleanupPolicy(),
                     check_lease=False,
                 )
-                status = getattr(summary, "overall_status", None)
+                status = getattr(summary, "status", None) or getattr(summary, "overall_status", None)
+                flush_status = getattr(summary, "flush_status", None) or status
+                cold_status = getattr(summary, "cold_verification_status", None)
+                v_reason = str(getattr(summary, "verification_reason", "") or "")
+                v_detail = str(getattr(summary, "verification_detail", "") or "")
                 if status == CacheCleanupStatus.UNSUPPORTED:
                     return PreflightCheck(
                         "flush_cache", True, "CACHE_CLEANUP_UNSUPPORTED",
                         f"online cache flush unsupported for engine={engine}; prefix cache residue possible",
                     )
+                if cold_status == ColdVerificationStatus.FAILED:
+                    return PreflightCheck(
+                        "flush_cache", False, "CACHE_NOT_FLUSHED",
+                        v_detail or f"cache flush left residual KV/HiCache tokens ({v_reason or 'FAILED'})",
+                    )
                 if status in (CacheCleanupStatus.OK, CacheCleanupStatus.SKIPPED):
-                    return PreflightCheck("flush_cache", True, "", f"cache cleanup status={status.value}")
+                    if cold_status == ColdVerificationStatus.UNVERIFIABLE:
+                        flush_val = getattr(flush_status, "value", flush_status)
+                        return PreflightCheck(
+                            "flush_cache", True, "CACHE_COLD_UNVERIFIABLE",
+                            f"cache flush={flush_val} but cold state unverifiable ({v_reason or 'UNVERIFIABLE'})",
+                        )
+                    reason_note = f" cold_verification=verified ({v_reason})" if cold_status == ColdVerificationStatus.VERIFIED else ""
+                    return PreflightCheck("flush_cache", True, "", f"cache cleanup status={status.value}{reason_note}")
                 return PreflightCheck(
-                    "flush_cache", True, "CACHE_CLEANUP_UNSUPPORTED",
-                    f"cache cleanup returned {getattr(status, 'value', status)}; continuing with warning",
+                    "flush_cache", True, "CACHE_NOT_FLUSHED",
+                    f"cache cleanup returned {getattr(status, 'value', status)} ({v_reason or 'FLUSH_FAILED'}); continuing with warning",
                 )
             except Exception as exc:
                 return PreflightCheck("flush_cache", True, "CACHE_CLEANUP_UNSUPPORTED", f"cache cleanup skipped: {exc}")

@@ -38,6 +38,7 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "cache_cleanup_mode",
         "cache_cleanup_on_failure",
         "cache_cleanup_verify_metrics",
+        "cache_cleanup_cold_verification",
         "cache_cleanup_cooldown_sec",
         "cache_cleanup_timeout_sec",
         "steady_state_window_mode",
@@ -52,6 +53,7 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
 _FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
 _CACHE_CLEANUP_MODES = ("off", "between_stages", "between_atoms", "before_cold_stage")
 _CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
+_CACHE_CLEANUP_COLD_VERIFICATIONS = ("off", "lenient", "strict")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -123,6 +125,7 @@ class ExecutionPolicy:
     cache_cleanup_mode: str | None = None
     cache_cleanup_on_failure: str | None = None
     cache_cleanup_verify_metrics: bool | None = None
+    cache_cleanup_cold_verification: str | None = None
     cache_cleanup_cooldown_sec: int | None = None
     cache_cleanup_timeout_sec: float | None = None
     steady_state_window_mode: str | None = None
@@ -147,6 +150,15 @@ class ExecutionPolicy:
             alias_val = src.pop("retracted_abort_delta")
             if not _is_present(src.get("retracted_delta_abort_max")):
                 src["retracted_delta_abort_max"] = alias_val
+        if "cache_cleanup_enabled" in src:
+            enabled_val = src.pop("cache_cleanup_enabled")
+            if not _is_present(src.get("cache_cleanup_mode")):
+                enabled = (
+                    enabled_val
+                    if isinstance(enabled_val, bool)
+                    else str(enabled_val).strip().lower() in ("1", "true", "yes", "on")
+                )
+                src["cache_cleanup_mode"] = "between_atoms" if enabled else "off"
 
         unknown_keys = sorted(k for k in src if k not in KNOWN_EXECUTION_POLICY_KEYS)
         if unknown_keys:
@@ -271,6 +283,21 @@ class ExecutionPolicy:
                     warnings_out.append(msg)
             else:
                 kwargs["cache_cleanup_on_failure"] = cc_fail
+
+        if _is_present(src.get("cache_cleanup_cold_verification")):
+            cc_cold = str(src["cache_cleanup_cold_verification"]).strip().lower()
+            if cc_cold not in _CACHE_CLEANUP_COLD_VERIFICATIONS:
+                msg = (
+                    f"Invalid execution_policy.cache_cleanup_cold_verification "
+                    f"{src['cache_cleanup_cold_verification']!r}; "
+                    f"supported={list(_CACHE_CLEANUP_COLD_VERIFICATIONS)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["cache_cleanup_cold_verification"] = cc_cold
 
         if _is_present(src.get("steady_state_window_mode")) or _is_present(src.get("steady_state_trim_pct")):
             try:

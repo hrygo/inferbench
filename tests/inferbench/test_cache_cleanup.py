@@ -372,13 +372,17 @@ class TestCacheCleanupDomain(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "skipped_after_explicit_cleanup")
 
-        # between_atoms skips intra-atom cold->warm, triggers on atom change warm->sweep.
+        # between_atoms triggers before an initial cold stage after env_probe, skips non-cold initial
+        # stages and intra-atom cold->warm, and triggers on atom change warm->sweep.
         pol_atoms = CacheCleanupPolicy(mode=CacheCleanupMode.BETWEEN_ATOMS)
-        self.assertFalse(should_run_cache_cleanup(pol_atoms, prev_stage=probe, curr_stage=cold)[0])
+        self.assertTrue(should_run_cache_cleanup(pol_atoms, prev_stage=probe, curr_stage=cold)[0])
+        self.assertFalse(should_run_cache_cleanup(pol_atoms, prev_stage=probe, curr_stage=sweep)[0])
         self.assertFalse(should_run_cache_cleanup(pol_atoms, prev_stage=cold, curr_stage=warm)[0])
         self.assertTrue(should_run_cache_cleanup(pol_atoms, prev_stage=warm, curr_stage=sweep)[0])
 
-        # between_stages triggers on cold->warm.
+        # between_stages triggers on initial probe->cold (not probe->non-cold) and cold->warm.
+        self.assertTrue(should_run_cache_cleanup(pol_stages, prev_stage=probe, curr_stage=cold)[0])
+        self.assertFalse(should_run_cache_cleanup(pol_stages, prev_stage=probe, curr_stage=sweep)[0])
         self.assertTrue(should_run_cache_cleanup(pol_stages, prev_stage=cold, curr_stage=warm)[0])
 
         # before_cold_stage triggers only on cold stage.

@@ -71,6 +71,17 @@ function renderInsightsSection(insights, latestRun, summaryErr, planStages) {
         '<td>' + esc(g.concurrency !== undefined ? g.concurrency : "—") + '</td></tr>'
       ).join("") + '</tbody></table></div>';
   }
+  if (insights.cold_vs_warm_excluded_reason || Array.isArray(insights.cold_vs_warm_excluded_stages)) {
+    seen.add("cold_vs_warm_excluded_reason");
+    seen.add("cold_vs_warm_excluded_stages");
+    seen.add("cold_vs_warm_excluded_detail");
+    if (!seen.has("cold_vs_warm_speedup")) {
+      const exStages = Array.isArray(insights.cold_vs_warm_excluded_stages) ? insights.cold_vs_warm_excluded_stages.join(", ") : "";
+      const exReason = String(insights.cold_vs_warm_excluded_reason || "COLD_STATE_UNVERIFIED");
+      const exDesc = (exStages ? ("阶段 " + exStages + " · ") : "") + "已保留原始样本，未计入冷态加速比（" + exReason + "）";
+      chips.push(renderInsightChip("冷热前缀加速比", "已排除冷态对比", exDesc, { tone: "warn", tag: "冷态未验证" }));
+    }
+  }
   for (const key of Object.keys(insights)) {
     if (seen.has(key) || insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
     chips.push(renderInsightChip(key, formatInsightValue(insights[key], ""), "", null));
@@ -119,12 +130,27 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
+const COLD_VERIFY_STATUS_LABELS = {
+  verified: "冷态已验证",
+  unverifiable: "冷态未验证",
+  failed: "冷态校验失败",
+  not_requested: "未请求冷态校验"
+};
+
 function renderCacheCleanupBar(rec, opts) {
   if (!rec || typeof rec !== "object") return "";
   const options = opts && typeof opts === "object" ? opts : {};
-  const st = String(rec.status || "ok").toLowerCase();
-  const tone = st === "ok" ? "completed" : (st === "unsupported" ? "draft" : "failed");
-  const label = st === "ok" ? "已清空" : (st === "unsupported" ? "引擎不支持（已降级）" : "清理失败");
+  const flushSt = String(rec.flush_status || rec.status || "ok").toLowerCase();
+  const rawSt = String(rec.status || flushSt).toLowerCase();
+  const coldSt = rec.cold_verification_status ? String(rec.cold_verification_status).toLowerCase() : "";
+  const tone = (rawSt === "failed" || coldSt === "failed")
+    ? "failed"
+    : (flushSt === "unsupported" ? "draft" : (coldSt === "unverifiable" ? "warn" : "completed"));
+  const flushLabel = flushSt === "ok"
+    ? "接口调用成功"
+    : (flushSt === "unsupported" ? "引擎不支持（已降级）" : (flushSt === "skipped" ? "已跳过" : "接口调用失败"));
+  const coldLabel = coldSt ? (COLD_VERIFY_STATUS_LABELS[coldSt] || coldSt) : "";
+  const headline = coldLabel ? (flushLabel + " · " + coldLabel) : flushLabel;
   const beforeDisp = rec.before_stage && typeof InferBenchStageDisplay !== "undefined"
     ? InferBenchStageDisplay.resolveStage(String(rec.before_stage))
     : null;
@@ -136,18 +162,53 @@ function renderCacheCleanupBar(rec, opts) {
   const epBits = eps.slice(0, 4).map((e) => {
     const before = e.evictable_tokens_before;
     const after = e.evictable_tokens_after;
-    const tok = before !== null && before !== undefined && after !== null && after !== undefined
-      ? (" · evictable " + before + "→" + after)
-      : (e.http_status ? (" · HTTP " + e.http_status) : "");
+    const hiBefore = e.hicache_host_tokens_before;
+    const hiAfter = e.hicache_host_tokens_after;
+    let tok = e.http_status ? (" · HTTP " + e.http_status) : "";
+    if (before !== null && before !== undefined && after !== null && after !== undefined) {
+      tok += " · evictable " + before + "→" + after;
+    }
+    if (hiBefore !== null && hiBefore !== undefined && hiAfter !== null && hiAfter !== undefined) {
+      tok += " · hicache " + hiBefore + "→" + hiAfter;
+    }
+    const epColdSt = String(e.cold_verification_status || coldSt || "").toLowerCase();
+    if (e.verification_reason && epColdSt && epColdSt !== "verified" && epColdSt !== "not_requested") {
+      tok += " (" + e.verification_reason + ")";
+    }
     return String(e.engine || "engine") + " " + String(e.endpoint_path || "") + tok;
   });
+  const reasonBit = (!epBits.length && rec.verification_reason) ? (" · " + String(rec.verification_reason)) : "";
   const cd = Number(rec.cooldown_applied_sec || 0) > 0 ? (" · 冷却 " + formatDuration(rec.cooldown_applied_sec)) : "";
+  const badgeText = (coldSt ? (flushSt.toUpperCase() + " / " + coldSt.toUpperCase()) : rawSt.toUpperCase()) + " · " + formatDuration(rec.total_duration_sec);
   const keyAttr = options.stageKey ? (' data-stage-key="' + esc(options.stageKey) + '"') : "";
   return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '"' + keyAttr + '>' +
-    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + beforeStageHtml + '</strong>' +
-    '<span class="badge badge--' + esc(tone) + '">' + esc(st.toUpperCase()) + ' · ' + esc(formatDuration(rec.total_duration_sec)) + '</span></div>' +
-    '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : (rec.reason || rec.trigger || "")) + cd) + '</div>' +
+    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(headline) + beforeStageHtml + '</strong>' +
+    '<span class="badge badge--' + esc(tone) + '">' + esc(badgeText) + '</span></div>' +
+    '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : ((rec.reason || rec.trigger || "") + reasonBit)) + cd) + '</div>' +
   '</div>';
+}
+
+function renderColdVerificationStageNote(cv) {
+  if (!cv || typeof cv !== "object") return "";
+  const st = String(cv.status || "unverifiable").toLowerCase();
+  const pol = String(cv.policy || "off").toLowerCase();
+  if (pol === "off" && st === "verified") return "";
+  if (cv.cold_ab_eligible === false) {
+    const reason = cv.reason ? ("（" + String(cv.reason) + "）") : "";
+    return '<div class="cleanup-bar cleanup-bar--warn" role="status">' +
+      '<div class="cleanup-bar-head"><strong>冷态样本未验证 · 已从冷态 A/B 与加速比聚合中排除</strong>' +
+      '<span class="badge badge--warn">' + esc(st.toUpperCase()) + '</span></div>' +
+      '<div class="cleanup-bar-sub">' + esc("清缓存接口: " + String(cv.flush_status || "unknown") + " · 冷态结论: " + (COLD_VERIFY_STATUS_LABELS[st] || st) + reason + " · 原始阶段指标与 Trace 已保留供排障") + '</div>' +
+    '</div>';
+  }
+  if (st === "verified" && (pol === "lenient" || pol === "strict")) {
+    return '<div class="cleanup-bar cleanup-bar--completed">' +
+      '<div class="cleanup-bar-head"><strong>冷态已验证 · 可参与冷态 A/B 对比</strong>' +
+      '<span class="badge badge--completed">VERIFIED</span></div>' +
+      '<div class="cleanup-bar-sub">' + esc("验证依据: " + String(cv.basis || "prometheus_evictable_zero") + (cv.reason ? (" · " + String(cv.reason)) : "")) + '</div>' +
+    '</div>';
+  }
+  return "";
 }
 
 function buildRunDetailStageCards(stages, planStages, maxVals, summary, collapsible) {
@@ -226,7 +287,8 @@ function renderStageCard(stage, planStage, maxVals, opts) {
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
   const stageCleanup = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.cache_cleanup : null;
-  const cleanupHtml = stageCleanup ? renderCacheCleanupBar(stageCleanup) : "";
+  const stageColdVerify = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.cold_verification : null;
+  const cleanupHtml = (stageCleanup ? renderCacheCleanupBar(stageCleanup) : "") + (stageColdVerify ? renderColdVerificationStageNote(stageColdVerify) : "");
   const bodyHtml =
     '<p class="stage-sub">' + rawSubPrefix + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
     cleanupHtml +
