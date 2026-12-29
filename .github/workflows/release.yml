@@ -54,6 +54,10 @@ jobs:
               output.write(f"version={__version__}\n")
           PY
 
+      - name: Verify CHANGELOG.md entry for release version
+        shell: bash
+        run: python .github/scripts/verify_changelog.py --version "${{ steps.version.outputs.version }}"
+
   python-distributions:
     name: Python distributions
     needs: validate
