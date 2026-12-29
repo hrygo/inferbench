@@ -41,7 +41,7 @@ CI runs Python 3.12 and 3.13, then builds the sdist and wheel and smoke-installs
 
 ## Publishing a release
 
-1. Update `inferbench.__version__` and prepare the release notes on `main` using `.github/RELEASE_NOTES_TEMPLATE.md` for the human-authored sections.
+1. Update `inferbench.__version__`, move `## Unreleased` entries in `CHANGELOG.md` into a dated `## <version> — YYYY-MM-DD` section in Chinese following Keep a Changelog 1.1.0 categories (`新增` / `变更` / `修复`), and prepare the release notes on `main` using `.github/RELEASE_NOTES_TEMPLATE.md` for the human-authored sections (you can run `python .github/scripts/verify_changelog.py --version <version> --extract` to pull the validated changelog body as a draft). Both PR CI (`tests/inferbench/test_verify_changelog.py`) and the `Release distributions` workflow (`Validate release` job) run `.github/scripts/verify_changelog.py` and fail closed on missing, empty, duplicate, out-of-order, or non-UTF-8-LF entries.
 2. Create and push a canonical tag `v<version>` that exactly matches `inferbench.__version__`.
 3. Publish the GitHub Release for that tag. The `Release distributions` workflow builds the sdist, wheel, both self-contained offline kits, the `installer`/`control`/`agent` role `.tar.gz` archives for `x86_64` and `aarch64`, and the Apple Silicon macOS ARM64 offline-analysis bundle; verifies the exact artifacts, checksums, and build provenance; then attaches them to the Release. Standalone `.run` installers are not built or published.
 

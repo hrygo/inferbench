@@ -157,14 +157,17 @@ function wireOfflineStudiesUi() {
 
 async function handleOfflineCommitSuccess(res) {
   if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
-  if (res && res.batch_id && !res.is_active) {
+  const committedId = res && res.batch_id ? String(res.batch_id) : "";
+  if (committedId && !res.is_active) {
     try {
-      const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(res.batch_id) + "/activate", { method: "POST" });
+      const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(committedId) + "/activate", { method: "POST" });
       if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
       if (typeof syncHealthActiveMirrorBatch === "function" && act && act.batch_id) syncHealthActiveMirrorBatch(act);
+      if (state.offline) { state.offline.activeSnapshotId = committedId; state.offline.cache = {}; }
     } catch (_) {}
-  } else if (res && res.is_active && res.batch_id && typeof syncHealthActiveMirrorBatch === "function") {
-    syncHealthActiveMirrorBatch(res);
+  } else if (committedId && res.is_active) {
+    if (typeof syncHealthActiveMirrorBatch === "function") syncHealthActiveMirrorBatch(res);
+    if (state.offline) { state.offline.activeSnapshotId = committedId; state.offline.cache = {}; }
   }
   if (typeof refreshAll === "function") void refreshAll();
   if (typeof setOfflineBatchesDrawerOpen === "function") setOfflineBatchesDrawerOpen(false);

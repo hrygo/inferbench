@@ -317,6 +317,8 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id:path}/series")
     def query_mirror_instance_series_compat(
@@ -342,6 +344,8 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
     @router.get("/v1/mirrors/compare")

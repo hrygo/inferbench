@@ -1041,3 +1041,265 @@ vllm:time_to_first_token_seconds_count 100
     finally:
         svc.shutdown()
 
+
+def test_egm_round2_gap_histogram_active_delete_and_ui_sync(tmp_path: Path) -> None:
+    """EGM Round-2 PR #200 review: post-gap cumulative histogram delta, delete active_batch_id, series validation, and UI state sync."""
+    # 1. [R2-F01] Scrape pause > max_rate_gap_sec suppresses per-point wide P95 without dropping whole-window summary requests
+    t0 = 1_700_000_000_000_000_000
+    members = [
+        {
+            "service_id": "svc-gap",
+            "service_name": "svc-gap",
+            "instance_id": "inst-gap",
+            "node_id": "node-1",
+            "role": "unified",
+            "physical_device_indices": [0],
+            "metrics_urls": ["http://203.0.113.10:8000/metrics"],
+        }
+    ]
+    raw_rows = [
+        {
+            "ts_ns": t0,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 0], [0.5, 0], ["+Inf", 0]],
+                    "ttft_sum_s": 0.0,
+                    "ttft_count": 0,
+                }
+            ],
+        },
+        # t0+10s: 100 fast requests (all <= 0.1s)
+        {
+            "ts_ns": t0 + 10_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 100], [0.5, 100], ["+Inf", 100]],
+                    "ttft_sum_s": 5.0,
+                    "ttft_count": 100,
+                }
+            ],
+        },
+        # t0+200s: 190s scrape gap (> 120s max_rate_gap_sec), 900 slow requests in (0.1, 0.5]s served during gap
+        # Whole-window cumulative requests = 1000 (100 <= 0.1s, 900 in (0.1, 0.5]s -> rank 950 -> 0.1 + 0.4*(850/900) = 477.778 ms)
+        {
+            "ts_ns": t0 + 200_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 100], [0.5, 1000], ["+Inf", 1000]],
+                    "ttft_sum_s": 320.0,
+                    "ttft_count": 1000,
+                }
+            ],
+        },
+    ]
+    gap_wide = tmp_path / "gap_wide.jsonl.gz"
+    summaries, _ = materialize_instance_metrics_stream(
+        iter(raw_rows),
+        service_members=members,
+        wide_gz_path=gap_wide,
+        max_rate_gap_sec=120.0,
+    )
+    assert len(summaries) == 1
+    assert summaries[0]["engine_ttft_win_p95_ms"] == pytest.approx(477.778, rel=1e-3)
+    with gzip.open(gap_wide, "rt", encoding="utf-8") as fh:
+        wide_lines = [json.loads(line) for line in fh if line.strip()]
+    assert wide_lines[1]["engine_ttft_win_p95_ms"] == pytest.approx(95.0)
+    assert wide_lines[2]["engine_ttft_win_p95_ms"] is None
+
+    # 2. [R2-F02 & R2-F05] DELETE /v1/mirrors/batches/{id} returns authoritative active_batch_id; series route rejects blank/inverted bounds
+    svc = ControlPlaneService(state_dir=tmp_path / "r2_cp", runtime_mode="offline", auto_start_upgrade_workers=False)
+    try:
+        for idx, bid in enumerate(("MB-R2A", "MB-R2B", "MB-R2C")):
+            svc.mirror_store.create_snapshot_from_parsed(
+                snapshot_id=bid,
+                manifest={"schema_version": "inferbench.mirror.v2", "profile": "standard"},
+                archive_sha256=f"{idx + 3}" * 64,
+                source_filename=f"{bid}.tar.gz",
+                imported_by="human",
+                nodes=[],
+                runtime_snapshots=[],
+                services=[],
+                service_snapshots=[],
+                node_topologies=[],
+                topology_revisions=[],
+                topology_changes=[],
+                global_topology={},
+                rollup_rows=[],
+                raw_rows=[],
+                service_rollup_rows=[],
+                highlight_windows=[],
+                events=[],
+                linked_experiments=[],
+                analysis_summary={},
+                wide_gz_path=gap_wide,
+                make_active=(bid == "MB-R2C"),
+            )
+        client = TestClient(create_control_fastapi_app(svc))
+        # Blank instance_id & inverted [from_ns, to_ns] -> HTTP 400
+        bad_blank = client.get("/v1/mirrors/batches/MB-R2C/metrics/instances/series", params={"instance_id": "   "})
+        assert bad_blank.status_code == 400
+        bad_range = client.get(
+            "/v1/mirrors/batches/MB-R2C/metrics/instances/series",
+            params={"instance_id": "inst-gap", "from_ns": 200, "to_ns": 100},
+        )
+        assert bad_range.status_code == 400
+
+        # Deleting non-active MB-R2A still returns active_batch_id == "MB-R2C"
+        del_non_act = client.delete("/v1/mirrors/batches/MB-R2A")
+        assert del_non_act.status_code == 200
+        assert del_non_act.json()["active_batch_id"] == "MB-R2C"
+
+        # Deleting active MB-R2C promotes MB-R2B and returns active_batch_id == "MB-R2B"
+        del_act = client.delete("/v1/mirrors/batches/MB-R2C")
+        assert del_act.status_code == 200
+        assert del_act.json()["active_batch_id"] == "MB-R2B"
+    finally:
+        svc.shutdown()
+
+    # 3. [R2-F02, R2-F03, R2-F04] Node VM test for handleOfflineCommitSuccess study tab, selectOfflineSnapshot metrics sync, and zero-404 active delete
+    node = shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").is_file() else None)
+    if not node:
+        return
+    js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const offlineCode = fs.readFileSync(process.argv[1], "utf8");
+const metricsCode = fs.readFileSync(process.argv[2], "utf8");
+const readonlyCode = fs.readFileSync(process.argv[3], "utf8");
+const studiesCode = fs.readFileSync(process.argv[4], "utf8");
+
+const dom = {
+  "view-offline": { querySelectorAll: () => [], addEventListener() {}, dataset: {} },
+  "mirror-context-banner": { hidden: false, classList: { toggle() {} } },
+  "mirror-banner-badge": { textContent: "", classList: { add() {}, remove() {} } },
+  "mirror-banner-title": { textContent: "" },
+  "mirror-banner-meta": { textContent: "" },
+  "mirror-banner-batch-select": { disabled: false, innerHTML: "" },
+  "offline-batches-list": { innerHTML: "" },
+  "offline-instance-tbody": { innerHTML: "", classList: { toggle() {}, remove() {} } },
+  "offline-studies-list": { innerHTML: "" },
+  "offline-study-detail": { innerHTML: "" },
+};
+const requestedUrls = [];
+let mockActiveId = "MB-OLD";
+let mockDeletedNew = false;
+let mockForbidActivate = false;
+const sandbox = {
+  console, URLSearchParams, Date, Math, Number, String, Array, Object, Set, Promise,
+  Element: function Element() {},
+  Node: function Node() {},
+  HTMLInputElement: function HTMLInputElement() {},
+  window: { location: { hash: "#offline", pathname: "/", search: "" }, history: { replaceState() {} }, setTimeout, clearTimeout, setInterval, clearInterval },
+  document: { querySelectorAll: () => [], querySelector: () => null },
+  state: {
+    connected: true,
+    view: "offline",
+    health: { runtime_mode: "online", active_mirror_batch: { batch_id: "MB-OLD", is_active: true } },
+    offline: { activeSnapshotId: "MB-OLD", snapshots: [], cache: { stale: 1 } }
+  },
+  ui: {},
+  $: (id) => dom[id] || null,
+  esc: (s) => String(s ?? ""),
+  escapeHtml: (s) => String(s ?? ""),
+  formatDateTime: (s) => String(s ?? ""),
+  friendlyError: (e) => String(e && e.message ? e.message : e),
+  showToast() {},
+  refreshAll: async () => {},
+  fetchJson: async (url, opts) => {
+    const method = (opts && opts.method) || "GET";
+    requestedUrls.push(method + " " + url);
+    if (method === "POST" && url.endsWith("/activate")) {
+      if (mockForbidActivate) throw new Error("403 Forbidden");
+      const id = decodeURIComponent(url.split("/batches/")[1].split("/")[0]);
+      mockActiveId = id;
+      return { batch_id: id, is_active: true };
+    }
+    if (method === "DELETE" && url.includes("/v1/mirrors/batches/MB-NEW")) {
+      mockDeletedNew = true;
+      mockActiveId = "MB-OLD";
+      return { deleted: true, batch_id: "MB-NEW", active_batch_id: "MB-OLD" };
+    }
+    if (url.includes("/v1/mirrors/batches/MB-NEW/metrics/instances")) {
+      if (mockDeletedNew) {
+        throw new Error("404 Not Found on deleted batch MB-NEW!");
+      }
+      return { items: [], total: 0 };
+    }
+    if (url.startsWith("/v1/mirrors/batches?")) {
+      return {
+        items: mockDeletedNew
+          ? [{ batch_id: "MB-OLD", is_active: mockActiveId === "MB-OLD" }]
+          : [
+              { batch_id: "MB-NEW", is_active: mockActiveId === "MB-NEW" },
+              { batch_id: "MB-OLD", is_active: mockActiveId === "MB-OLD" }
+            ]
+      };
+    }
+    if (url.startsWith("/v1/mirrors?")) return { items: [] };
+    if (url.includes("/studies")) return { studies: [] };
+    return { items: [], total: 0 };
+  },
+};
+vm.createContext(sandbox);
+vm.runInContext(offlineCode, sandbox);
+vm.runInContext(metricsCode, sandbox);
+vm.runInContext(readonlyCode, sandbox);
+vm.runInContext(studiesCode, sandbox);
+const offState = vm.runInContext("offlineState", sandbox);
+
+(async () => {
+  // [R2-F03] Importing MB-NEW with studies while MB-OLD was active must query MB-NEW/studies (never MB-OLD/studies)
+  await sandbox.handleOfflineCommitSuccess({ batch_id: "MB-NEW", is_active: false, counts: { studies: 1 }, domains: ["studies"] });
+  await new Promise((r) => setTimeout(r, 20));
+  if (requestedUrls.some((u) => u.includes("/batches/MB-OLD/studies"))) {
+    throw new Error("Queried stale MB-OLD studies after committing MB-NEW: " + JSON.stringify(requestedUrls));
+  }
+  if (!requestedUrls.some((u) => u.includes("/batches/MB-NEW/studies"))) {
+    throw new Error("Expected MB-NEW studies fetch: " + JSON.stringify(requestedUrls));
+  }
+
+  // [R2-F04] selectOfflineSnapshot must synchronize offlineState.metrics.batchId (even under 403 viewer activate fallback)
+  mockForbidActivate = true;
+  await sandbox.selectOfflineSnapshot("MB-OLD");
+  if (offState.metrics.batchId !== "MB-OLD" || sandbox.state.offline.activeSnapshotId !== "MB-OLD") {
+    throw new Error("Viewer selectOfflineSnapshot left metrics.batchId out of sync: " + offState.metrics.batchId);
+  }
+  mockForbidActivate = false;
+  await sandbox.selectOfflineSnapshot("MB-NEW");
+  if (offState.metrics.batchId !== "MB-NEW") {
+    throw new Error("selectOfflineSnapshot failed to switch metrics.batchId to MB-NEW");
+  }
+
+  // [R2-F02] Deleting active batch MB-NEW must NOT fire GET /batches/MB-NEW/metrics/instances (zero 404)
+  offState.batchesLoaded = true;
+  offState.batches = [{ batch_id: "MB-NEW", is_active: true }, { batch_id: "MB-OLD", is_active: false }];
+  await sandbox.deleteMirrorBatchById("MB-NEW");
+  if (offState.metrics.batchId !== "MB-OLD") {
+    throw new Error("Expected metrics.batchId to promote to MB-OLD after deleting MB-NEW, got: " + offState.metrics.batchId);
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [
+            node,
+            "-e",
+            js_test,
+            str(WEB_UI_DIR / "app-offline.js"),
+            str(WEB_UI_DIR / "app-offline-metrics.js"),
+            str(WEB_UI_DIR / "app-offline-readonly.js"),
+            str(WEB_UI_DIR / "app-offline-studies.js"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Round-2 EGM Node VM test failed: {proc.stderr}\n{proc.stdout}"
+

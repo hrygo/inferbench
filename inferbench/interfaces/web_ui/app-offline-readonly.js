@@ -319,6 +319,9 @@ async function selectOfflineSnapshot(snapshotId) {
   const sid = String(snapshotId || "");
   state.offline.activeSnapshotId = sid;
   state.offline.cache = {};
+  if (sid && typeof offlineState === "object" && offlineState.metrics) {
+    Object.assign(offlineState.metrics, { batchId: sid, page: 1, expanded: {}, seriesCache: {} });
+  }
   if (sid) {
     try {
       const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/activate", { method: "POST" });
@@ -332,6 +335,9 @@ async function selectOfflineSnapshot(snapshotId) {
     if (typeof refreshAll === "function") void refreshAll();
   }
   await loadOfflineSnapshots();
+  if (sid && (!state.offline.snapshots.length || state.offline.snapshots.some((s) => s.snapshot_id === sid))) {
+    state.offline.activeSnapshotId = sid;
+  }
   const activeBtn = document.querySelector("[data-offline-detail-tab].is-active");
   const tab = activeBtn ? activeBtn.getAttribute("data-offline-detail-tab") : "metrics";
   showOfflineReadonlyTab(tab || "metrics");
@@ -358,6 +364,10 @@ function showOfflineReadonlyTab(tabName) {
   } else if (tabName === "compare") {
     void populateOfflineCompare();
   } else if (tabName === "metrics") {
+    const snapId = state.offline && state.offline.activeSnapshotId;
+    if (snapId && typeof offlineState === "object" && offlineState.metrics && offlineState.metrics.batchId !== snapId) {
+      Object.assign(offlineState.metrics, { batchId: snapId, page: 1, expanded: {}, seriesCache: {} });
+    }
     if (typeof loadInstanceMetrics === "function") void loadInstanceMetrics();
   }
 }
@@ -579,14 +589,26 @@ async function deleteMirrorBatchById(batchId) {
   if (!batchId) return;
   offlineState.pendingDeleteBatchId = "";
   try {
-    await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
+    const delRes = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
     if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+    const nextActiveId = (delRes && delRes.active_batch_id) ? String(delRes.active_batch_id) : "";
+    if (Array.isArray(offlineState.batches)) {
+      offlineState.batches = offlineState.batches.filter((b) => b && b.batch_id !== batchId);
+      if (nextActiveId) offlineState.batches.forEach((b) => { if (b) b.is_active = b.batch_id === nextActiveId; });
+    }
+    if (typeof syncHealthActiveMirrorBatch === "function") {
+      const nextObj = (offlineState.batches || []).find((b) => b && b.is_active) || null;
+      syncHealthActiveMirrorBatch(nextObj);
+    }
+    if (state.offline) {
+      if (state.offline.activeSnapshotId === batchId) state.offline.activeSnapshotId = nextActiveId;
+      state.offline.cache = {};
+    }
     if (offlineState.metrics.batchId === batchId) {
-      Object.assign(offlineState.metrics, { batchId: "", page: 1, expanded: {}, seriesCache: {} });
+      Object.assign(offlineState.metrics, { batchId: nextActiveId, page: 1, expanded: {}, seriesCache: {} });
     }
     showToast("已删除镜像批次：" + batchId, "ok");
-    if (state.offline) { state.offline.cache = {}; }
-    await Promise.all([loadOfflineHistory(), typeof refreshOfflineReadonlyContext === "function" ? refreshOfflineReadonlyContext() : null]);
+    await Promise.all([loadOfflineHistory(nextActiveId || undefined), typeof refreshOfflineReadonlyContext === "function" ? refreshOfflineReadonlyContext() : null]);
     if (typeof refreshAll === "function") void refreshAll();
   } catch (err) {
     showToast("删除批次失败：" + friendlyError(err), "error");
