@@ -117,8 +117,7 @@ class BaseExternalRunnerAdapter(ABC):
                 f"{availability.detail or 'probe failed'}. "
                 "Install the self-contained inferbench kit or select engine='httpx'."
             )
-        out_dir = work_dir / "external_raw" / self.engine_name.value
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = self._allocate_out_dir(work_dir, spec)
         invocation = self._toolchain.invocation(self.engine_name)
         argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
         dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
@@ -207,6 +206,24 @@ class BaseExternalRunnerAdapter(ABC):
             },
         )
 
+    def _allocate_out_dir(self, work_dir: Path, spec: StageSpec) -> Path:
+        engine_root = (work_dir / "external_raw" / self.engine_name.value).resolve()
+        engine_root.mkdir(parents=True, exist_ok=True)
+        safe_stage = _sanitize_stage_slug(spec.stage_name)
+        seq = max(0, int(spec.seq_no))
+        base_name = f"stage_{seq:02d}_{safe_stage}"
+        attempt = 1
+        while True:
+            name = base_name if attempt == 1 else f"{base_name}_attempt_{attempt}"
+            candidate = (engine_root / name).resolve()
+            if not candidate.is_relative_to(engine_root) or candidate == engine_root:
+                raise ValueError(f"Invalid external output directory: {name!r}")
+            try:
+                candidate.mkdir(parents=False, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                attempt += 1
+
     def _run_command(
         self,
         argv: list[str],
@@ -231,6 +248,12 @@ class BaseExternalRunnerAdapter(ABC):
             cwd=cwd,
             env=env,
         )
+
+
+def _sanitize_stage_slug(stage_name: str, *, max_len: int = 40) -> str:
+    cleaned = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(stage_name or "").strip())
+    cleaned = cleaned.strip("_-")[:max_len].strip("_-")
+    return cleaned or "stage"
 
 
 def pick_float(obj: dict[str, Any], *keys: str) -> float | None:

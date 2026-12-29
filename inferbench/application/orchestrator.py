@@ -1193,11 +1193,7 @@ class AutonomousRunUseCase:
             mon_thread: threading.Thread | None = None
             tripped_reasons: list[str] = []
             lease_abort_cb: Callable[[str], None] | None = None
-            stage_job_id = (
-                f"{run_id}_{spec.seq_no}_{attempt}"
-                if spec.load_mode == LoadMode.LOCAL_AGENT
-                else f"{run_id}_{spec.seq_no}"
-            )
+            stage_job_id = f"{run_id}_{spec.seq_no}_{attempt}"
             last_failure_metrics = {}
             try:
                 sample_before: Any = None
