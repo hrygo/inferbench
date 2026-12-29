@@ -338,7 +338,7 @@ def query_series_from_wide_gz(
                 continue
             if to_ns is not None and ts > to_ns:
                 continue
-            matched.append(row)
+            matched.append(_project_series_point(row))
     return downsample_instance_series(matched, max_points=max_points)
 
 

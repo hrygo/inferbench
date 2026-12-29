@@ -65,6 +65,7 @@ curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies/<study_id>"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/studies/<study_id>/scorecard"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/metrics/instances?page=1&page_size=50&sort=output_tok_s_avg:desc"
+curl -fsS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/metrics/instances/series?instance_id=<instance_id>&max_points=300"
 curl -fsS -H "$AUTH" "$BASE/v1/mirrors/compare?left=<batch_left>&right=<batch_right>"
 
 # 激活或删除批次（仅导入者本人或管理员可操作）

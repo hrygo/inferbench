@@ -3368,6 +3368,7 @@ class ControlPlaneService:
             return self.mirror_importer.stage_file(
                 target,
                 filename=target.name,
+                precomputed_sha256=str(rec.get("sha256") or ""),
                 consume_source=False,
             ).to_dict()
 
@@ -3521,9 +3522,10 @@ class ControlPlaneService:
         self.mirror_store.get_snapshot(batch_id)
         self.repo.delete_imported_for_mirror_batch(batch_id)
         self.study_repo.delete_imported_for_mirror_batch(batch_id)
-        self.mirror_store.delete_snapshot(batch_id)
-        self._publish_event({"type": "mirror_batch_deleted", "batch_id": batch_id})
-        return {"deleted": True, "batch_id": batch_id}
+        del_res = self.mirror_store.delete_snapshot(batch_id)
+        active_id = del_res.get("active_snapshot_id")
+        self._publish_event({"type": "mirror_batch_deleted", "batch_id": batch_id, "active_batch_id": active_id})
+        return {"deleted": True, "batch_id": batch_id, "active_batch_id": active_id}
 
     def query_mirror_instance_metrics(
         self,
