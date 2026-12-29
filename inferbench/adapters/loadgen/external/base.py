@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import shutil
 import signal
 import threading
 import time
@@ -19,6 +21,7 @@ from inferbench.ports.loadgen import LoadGenExecutionResult
 from inferbench.ports.runner import CommandRunnerPort
 
 _LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_MAX_OUT_DIR_ATTEMPTS = 1000
 _TOKENIZER_MARKER_FILES: tuple[str, ...] = (
     "tokenizer_config.json",
     "tokenizer.json",
@@ -177,9 +180,13 @@ class BaseExternalRunnerAdapter(ABC):
                 f"{availability.detail or 'probe failed'}. "
                 "Install the self-contained inferbench kit or select engine='httpx'."
             )
-        out_dir = self._allocate_out_dir(work_dir, spec)
         invocation = self._toolchain.invocation(self.engine_name)
-        argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
+        out_dir = self._allocate_out_dir(work_dir, spec)
+        try:
+            argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
+        except BaseException:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise
         dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         dyn_timeout = max(
             self._default_timeout,
@@ -267,6 +274,7 @@ class BaseExternalRunnerAdapter(ABC):
             raw_output_files=raw_files,
             extra_metadata={
                 "external_argv": argv,
+                "external_out_dir": out_dir.relative_to(work_dir.resolve()).as_posix(),
                 "job_id": job_id,
                 "tool_source": invocation.source,
                 "tool_version": availability.version,
@@ -282,8 +290,7 @@ class BaseExternalRunnerAdapter(ABC):
         safe_stage = _sanitize_stage_slug(spec.stage_name)
         seq = max(0, int(spec.seq_no))
         base_name = f"stage_{seq:02d}_{safe_stage}"
-        attempt = 1
-        while True:
+        for attempt in range(1, _MAX_OUT_DIR_ATTEMPTS + 1):
             name = base_name if attempt == 1 else f"{base_name}_attempt_{attempt}"
             candidate = (engine_root / name).resolve()
             if not candidate.is_relative_to(engine_root) or candidate == engine_root:
@@ -292,7 +299,10 @@ class BaseExternalRunnerAdapter(ABC):
                 candidate.mkdir(parents=False, exist_ok=False)
                 return candidate
             except FileExistsError:
-                attempt += 1
+                continue
+        raise RuntimeError(
+            f"Exhausted {_MAX_OUT_DIR_ATTEMPTS} external output directory attempts for {base_name!r}"
+        )
 
     def _run_command(
         self,
@@ -321,7 +331,7 @@ class BaseExternalRunnerAdapter(ABC):
 
 
 def _sanitize_stage_slug(stage_name: str, *, max_len: int = 40) -> str:
-    cleaned = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(stage_name or "").strip())
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(stage_name or "").strip())
     cleaned = cleaned.strip("_-")[:max_len].strip("_-")
     return cleaned or "stage"
 
