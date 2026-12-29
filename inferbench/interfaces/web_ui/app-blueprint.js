@@ -1,75 +1,336 @@
 "use strict";
-// Execution blueprint / pending-plan stage presentation shared by compose and runs views.
-// Resolves human-readable atom titles + stage labels from server fields or the atom catalog,
-// groups consecutive stages of the same atom, and always keeps raw stage_name/profile traceable.
+// Unified stage & atom display-name SSOT (`InferBenchStageDisplay`) plus execution
+// blueprint / pending-plan stage rendering shared across all Web UI views.
+// Keeps raw stage_name/profile traceable and falls back safely for unknown stages.
+
+(function (globalScope) {
+  const _EN_SUFFIX_RE = /\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/;
+  let _latestCatalog = null;
+  const _catalogListeners = new Set();
+
+  function cleanTitle(title) {
+    if (typeof cleanCatalogTitle === "function") return cleanCatalogTitle(title);
+    const raw = String(title || "");
+    return raw.replace(_EN_SUFFIX_RE, "").trim() || raw.trim();
+  }
+
+  function _hasAtoms(cat) {
+    return Boolean(cat && Array.isArray(cat.atoms) && cat.atoms.length > 0);
+  }
+
+  function getCatalog(overrideCatalog) {
+    if (_hasAtoms(overrideCatalog)) return overrideCatalog;
+    if (_hasAtoms(_latestCatalog)) return _latestCatalog;
+    if (typeof catalogCache !== "undefined" && _hasAtoms(catalogCache)) return catalogCache;
+    return { atoms: [], recipes: [] };
+  }
+
+  function onCatalogReady(listener) {
+    if (typeof listener !== "function") return function () {};
+    _catalogListeners.add(listener);
+    return function () { _catalogListeners.delete(listener); };
+  }
+
+  function notifyCatalogUpdated(catalog) {
+    if (_hasAtoms(catalog)) _latestCatalog = catalog;
+    const snapshot = getCatalog(catalog);
+    _catalogListeners.forEach((fn) => {
+      try { fn(snapshot); } catch (_) { /* keep sibling subscribers isolated */ }
+    });
+  }
+
+  function buildAtomMap(catalogOrMap) {
+    if (catalogOrMap instanceof Map) return catalogOrMap;
+    if (catalogOrMap && typeof catalogOrMap.get === "function" && typeof catalogOrMap.forEach === "function") {
+      return catalogOrMap;
+    }
+    const atoms = Array.isArray(catalogOrMap)
+      ? catalogOrMap
+      : (getCatalog(catalogOrMap).atoms || []);
+    const map = new Map();
+    atoms.forEach((a) => {
+      const id = a && (a.atom_id || a.id);
+      if (id) map.set(String(id), a);
+    });
+    return map;
+  }
+
+  function _matchExactTemplate(templates, rawName, suffix) {
+    if (!Array.isArray(templates) || !templates.length) return null;
+    if (rawName) {
+      const exact = templates.find((t) => t && t.stage_suffix === rawName);
+      if (exact) return exact;
+    }
+    if (suffix && suffix !== rawName) {
+      const bySuffix = templates.find((t) => t && t.stage_suffix === suffix);
+      if (bySuffix) return bySuffix;
+    }
+    return null;
+  }
+
+  function _findUniqueAtomBySuffix(map, targetName) {
+    if (!targetName || !map || typeof map.forEach !== "function") return null;
+    let found = null;
+    let foundTmpl = null;
+    let matches = 0;
+    map.forEach((candidate) => {
+      const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
+      const tmpl = templates.find((t) => t && t.stage_suffix === targetName);
+      if (!tmpl) return;
+      matches += 1;
+      if (matches === 1) {
+        found = candidate;
+        foundTmpl = tmpl;
+      }
+    });
+    return matches === 1 ? { atom: found, stageLabel: String((foundTmpl && foundTmpl.stage_label) || "").trim() } : null;
+  }
+
+  function _findUniqueAtomByBasePrefix(map, base) {
+    if (!base || !map || typeof map.forEach !== "function") return null;
+    let found = null;
+    let matches = 0;
+    map.forEach((candidate) => {
+      const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
+      const hit = templates.some((t) => t && String(t.stage_suffix || "").replace(/_c\d+$/i, "") === base);
+      if (!hit) return;
+      matches += 1;
+      if (matches === 1) found = candidate;
+    });
+    return matches === 1 ? { atom: found, stageLabel: "" } : null;
+  }
+
+  function _applyDynamicRules(candidateMap, name, depth) {
+    if (!name || !candidateMap || typeof candidateMap.get !== "function") return null;
+    for (let i = 0; i < DYNAMIC_STAGE_RULES.length; i += 1) {
+      const rule = DYNAMIC_STAGE_RULES[i];
+      if (depth > 0 && rule.requiresTopLevel) continue;
+      const hit = rule.match(candidateMap, name, depth);
+      if (hit && hit.atom) return hit;
+    }
+    return null;
+  }
+
+  // Declarative OCP strategy list for parameterized stage suffixes.
+  const DYNAMIC_STAGE_RULES = [
+    {
+      requiresTopLevel: false,
+      match(map, name) {
+        const m = /^(?:ctx_|.*_long_ctx_|long_ctx_)(\d+[km]?)$/i.exec(name);
+        if (!m) return null;
+        const atom = map.get("context_length_ladder");
+        return atom ? { atom, stageLabel: m[1].toUpperCase() + " 上下文" } : null;
+      },
+    },
+    {
+      requiresTopLevel: false,
+      match(map, name) {
+        const m = /^prefix_(?:ratio_|r)(\d+)$/i.exec(name);
+        if (!m) return null;
+        const atom = map.get("prefix_ratio_matrix");
+        return atom ? { atom, stageLabel: m[1] + "% 前缀复用" } : null;
+      },
+    },
+    {
+      requiresTopLevel: true,
+      match(map, name, depth) {
+        const m = /^(.+)_c(\d+)$/i.exec(name);
+        if (!m) return null;
+        const base = m[1];
+        const conc = Number(m[2]);
+        const baseHit = _findUniqueAtomBySuffix(map, base)
+          || _applyDynamicRules(map, base, depth + 1)
+          || _findUniqueAtomByBasePrefix(map, base);
+        if (!baseHit || !baseHit.atom) return null;
+        const cLabel = conc === 1 ? "单路 c=1" : ("并发 " + conc);
+        const stageLabel = baseHit.stageLabel
+          ? (baseHit.stageLabel + " · " + cLabel)
+          : (conc === 1 ? "单路 (c=1)" : ("并发 " + conc));
+        return { atom: baseHit.atom, stageLabel };
+      },
+    },
+  ];
+
+  function _resolveAtomAndStage(map, explicitAtomId, rawName, suffix) {
+    const explicitAtom = explicitAtomId ? map.get(explicitAtomId) : null;
+    if (explicitAtom) {
+      const templates = Array.isArray(explicitAtom.stage_templates) ? explicitAtom.stage_templates : [];
+      const exactTmpl = _matchExactTemplate(templates, rawName, suffix);
+      if (exactTmpl) {
+        return { atom: explicitAtom, stageLabel: String(exactTmpl.stage_label || "").trim() };
+      }
+      const singleMap = new Map([[String(explicitAtom.atom_id || explicitAtomId), explicitAtom]]);
+      const dyn = _applyDynamicRules(singleMap, rawName, 0)
+        || (suffix && suffix !== rawName ? _applyDynamicRules(singleMap, suffix, 0) : null);
+      if (dyn) return dyn;
+      const fallbackTmpl = templates.length === 1 ? templates[0] : null;
+      return { atom: explicitAtom, stageLabel: String((fallbackTmpl && fallbackTmpl.stage_label) || "").trim() };
+    }
+    // 1. Unique exact template match across catalog (full rawName before stripped suffix).
+    if (rawName) {
+      let exactCount = 0;
+      let exactHit = null;
+      map.forEach((candidate) => {
+        const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
+        const tmpl = templates.find((t) => t && t.stage_suffix === rawName);
+        if (!tmpl) return;
+        exactCount += 1;
+        if (exactCount === 1) exactHit = { atom: candidate, stageLabel: String(tmpl.stage_label || "").trim() };
+      });
+      if (exactCount === 1) return exactHit;
+      if (exactCount > 1) return { atom: null, stageLabel: "" };
+    }
+    if (suffix && suffix !== rawName) {
+      const bySuffix = _findUniqueAtomBySuffix(map, suffix);
+      if (bySuffix) return bySuffix;
+    }
+    // 2. Direct atom_id match (e.g. stage_filter or breakdown entry carrying atom_id as stage_name).
+    const direct = (rawName && map.get(rawName)) || (suffix && map.get(suffix)) || null;
+    if (direct) {
+      const templates = Array.isArray(direct.stage_templates) ? direct.stage_templates : [];
+      const single = templates.length === 1 ? templates[0] : null;
+      return { atom: direct, stageLabel: String((single && single.stage_label) || "").trim() };
+    }
+    // 3. Dynamic parameterized stage suffix rules.
+    const dyn = _applyDynamicRules(map, rawName, 0)
+      || (suffix && suffix !== rawName ? _applyDynamicRules(map, suffix, 0) : null);
+    return dyn || { atom: null, stageLabel: "" };
+  }
+
+  function resolveAtomTitle(atomIdOrObj, catalogOrMap) {
+    if (atomIdOrObj && typeof atomIdOrObj === "object") {
+      const rawObjTitle = String(atomIdOrObj.title || atomIdOrObj.display_name || atomIdOrObj.name || "").trim();
+      const rawObjId = String(atomIdOrObj.atom_id || atomIdOrObj.id || "").trim();
+      if (rawObjTitle) return cleanTitle(rawObjTitle);
+      return rawObjId ? resolveAtomTitle(rawObjId, catalogOrMap) : "";
+    }
+    const id = String(atomIdOrObj || "").trim();
+    if (!id) return "";
+    const map = buildAtomMap(catalogOrMap);
+    const atom = map.get(id);
+    if (!atom) return id;
+    const raw = String(atom.title || atom.display_name || atom.name || id).trim();
+    return cleanTitle(raw) || id;
+  }
+
+  function _resolveBlueprintDisplay(stage, atomMap) {
+    const st = stage && typeof stage === "object" ? stage : {};
+    const extra = st.extra_params && typeof st.extra_params === "object"
+      ? st.extra_params
+      : (st.extra && typeof st.extra === "object" ? st.extra : {});
+    const explicitAtomId = String(st.atom_id || extra.atom_id || "").trim();
+    const map = buildAtomMap(atomMap);
+    const rawName = String(st.stage_name || st.active_stage_name || st.name || st.profile || "").trim();
+    const suffix = rawName.replace(/^\d+_/, "");
+    const resolved = _resolveAtomAndStage(map, explicitAtomId, rawName, suffix);
+    const atom = resolved.atom;
+    const resolvedAtomId = atom ? String(atom.atom_id || atom.id || "").trim() : "";
+    const fullAtomTitle = String(st.atom_title || (atom && (atom.title || atom.display_name)) || "").trim();
+    const atomTitle = fullAtomTitle ? cleanTitle(fullAtomTitle) : "";
+    const stageLabel = String(st.stage_label || resolved.stageLabel || "").trim();
+    return {
+      atomId: resolvedAtomId || explicitAtomId,
+      atomTitle,
+      fullAtomTitle,
+      stageLabel: atomTitle ? stageLabel : "",
+      rawName: rawName || explicitAtomId || "未命名阶段",
+      suffix,
+      profile: String(st.profile || ""),
+      engine: String(st.engine || "httpx"),
+      concurrency: st.concurrency !== undefined ? st.concurrency : (st.c !== undefined ? st.c : "—"),
+      numRequests: st.num_requests !== undefined ? st.num_requests : (st.n !== undefined ? st.n : "—"),
+      promptTokens: st.prompt_tokens,
+      maxTokens: st.max_tokens,
+      extra,
+      estimatedDurationSec: st.estimated_duration_sec !== undefined ? st.estimated_duration_sec : st.dur,
+      nodeId: String(st.node_id || ""),
+      urls: Array.isArray(st.target_urls) ? st.target_urls.map((u) => String(u)).filter(Boolean) : [],
+      hasAtomTitle: Boolean(atomTitle),
+    };
+  }
+
+  function _hasExecMetadata(obj) {
+    return Boolean(
+      obj.profile || obj.engine ||
+      obj.concurrency !== undefined || obj.c !== undefined ||
+      obj.num_requests !== undefined || obj.n !== undefined
+    );
+  }
+
+  function _lightweightTooltip(view) {
+    const bits = [];
+    if (view.fullAtomTitle) bits.push(view.fullAtomTitle);
+    else if (view.atomTitle) bits.push(view.atomTitle);
+    if (view.stageLabel) bits.push(view.stageLabel);
+    if (view.rawName) bits.push("标识 " + view.rawName);
+    return bits.join(" · ");
+  }
+
+  function resolveStage(stageOrName, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const base = options.planStage && typeof options.planStage === "object" ? options.planStage : {};
+    const input = typeof stageOrName === "string"
+      ? { stage_name: stageOrName }
+      : (stageOrName && typeof stageOrName === "object" ? stageOrName : {});
+    const merged = Object.assign({}, base, input);
+    if (!merged.stage_name && merged.active_stage_name) merged.stage_name = merged.active_stage_name;
+    if (!input.stage_name && base.stage_name && !merged.stage_name) merged.stage_name = base.stage_name;
+    const map = buildAtomMap(options.atomMap || options.catalog);
+    const view = _resolveBlueprintDisplay(merged, map);
+    const rawName = view.rawName || "未命名阶段";
+    const hasTitle = Boolean(view.atomTitle) && view.atomTitle !== rawName;
+    const title = hasTitle ? view.atomTitle : rawName;
+    const stageLabel = hasTitle ? view.stageLabel : "";
+    const fullLabel = title + (stageLabel ? (" · " + stageLabel) : "");
+    const seqRaw = merged.seq_no;
+    const seq = seqRaw !== null && seqRaw !== undefined && seqRaw !== "" && Number.isFinite(Number(seqRaw))
+      ? Number(seqRaw) : undefined;
+    const tooltip = _hasExecMetadata(merged)
+      ? blueprintStageTooltip(view, seq)
+      : _lightweightTooltip(view);
+    return {
+      view,
+      atomId: view.atomId,
+      title,
+      stageLabel,
+      fullLabel,
+      rawName,
+      renamed: hasTitle,
+      tooltip: tooltip || rawName,
+    };
+  }
+
+  function formatStageLabel(stageOrName, opts) {
+    return resolveStage(stageOrName, opts).fullLabel;
+  }
+
+  globalScope.InferBenchStageDisplay = {
+    cleanTitle,
+    getCatalog,
+    onCatalogReady,
+    notifyCatalogUpdated,
+    buildAtomMap,
+    resolveAtomTitle,
+    resolveBlueprintStageDisplay: _resolveBlueprintDisplay,
+    resolveStage,
+    formatStageLabel,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);
 
 function blueprintAtomMap() {
-  const atoms = (typeof catalogCache !== "undefined" && catalogCache && Array.isArray(catalogCache.atoms))
-    ? catalogCache.atoms : [];
-  return new Map(atoms.map((a) => [a.atom_id, a]));
+  return InferBenchStageDisplay.buildAtomMap();
 }
 
 function blueprintCleanTitle(title) {
-  if (typeof cleanCatalogTitle === "function") return cleanCatalogTitle(title);
-  return String(title || "").trim();
-}
-
-// Fallback for stages without extra_params.atom_id (e.g. persisted run summaries):
-// resolve by unique stage_suffix across the catalog; ambiguous or unknown names stay raw.
-function findBlueprintAtomByStageName(map, rawName, suffix) {
-  if (!rawName || !map || typeof map.forEach !== "function") return null;
-  let found = null;
-  let matches = 0;
-  map.forEach((candidate) => {
-    const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
-    const hit = templates.some((t) => t && (t.stage_suffix === rawName || t.stage_suffix === suffix));
-    if (!hit) return;
-    matches += 1;
-    if (matches === 1) found = candidate;
-  });
-  return matches === 1 ? found : null;
+  return InferBenchStageDisplay.cleanTitle(title);
 }
 
 function resolveBlueprintStageDisplay(stage, atomMap) {
-  const st = stage && typeof stage === "object" ? stage : {};
-  const extra = st.extra_params && typeof st.extra_params === "object" ? st.extra_params : {};
-  const atomId = String(st.atom_id || extra.atom_id || "");
-  const map = atomMap && typeof atomMap.get === "function" ? atomMap : blueprintAtomMap();
-  const rawName = String(st.stage_name || st.name || st.profile || "");
-  const suffix = rawName.replace(/^\d+_/, "");
-  const atom = atomId ? map.get(atomId) : findBlueprintAtomByStageName(map, rawName, suffix);
-  const templates = atom && Array.isArray(atom.stage_templates) ? atom.stage_templates : [];
-  // Match the full raw stage_name first, then the prefix-stripped suffix, so a
-  // future suffix that itself starts with digits is never shadowed by the strip.
-  const tmpl = templates.find((t) => t && t.stage_suffix === rawName)
-    || templates.find((t) => t && t.stage_suffix === suffix)
-    || (templates.length === 1 ? templates[0] : null);
-  const fullAtomTitle = String(st.atom_title || (atom && atom.title) || "").trim();
-  const atomTitle = fullAtomTitle ? blueprintCleanTitle(fullAtomTitle) : "";
-  const stageLabel = String(st.stage_label || (tmpl && tmpl.stage_label) || "").trim();
-  return {
-    atomId,
-    atomTitle,
-    fullAtomTitle,
-    stageLabel: atomTitle ? stageLabel : "",
-    rawName: rawName || atomId || "未命名阶段",
-    suffix,
-    profile: String(st.profile || ""),
-    engine: String(st.engine || "httpx"),
-    concurrency: st.concurrency !== undefined ? st.concurrency : (st.c !== undefined ? st.c : "—"),
-    numRequests: st.num_requests !== undefined ? st.num_requests : (st.n !== undefined ? st.n : "—"),
-    promptTokens: st.prompt_tokens,
-    maxTokens: st.max_tokens,
-    extra,
-    estimatedDurationSec: st.estimated_duration_sec !== undefined ? st.estimated_duration_sec : st.dur,
-    nodeId: String(st.node_id || ""),
-    urls: Array.isArray(st.target_urls) ? st.target_urls.map((u) => String(u)).filter(Boolean) : [],
-    hasAtomTitle: Boolean(atomTitle),
-  };
+  return InferBenchStageDisplay.resolveBlueprintStageDisplay(stage, atomMap);
 }
 
 function groupBlueprintStages(stages, atomMap) {
-  const map = atomMap && typeof atomMap.get === "function" ? atomMap : blueprintAtomMap();
+  const map = InferBenchStageDisplay.buildAtomMap(atomMap);
   const groups = [];
   (Array.isArray(stages) ? stages : []).forEach((stage, idx) => {
     const st = stage && typeof stage === "object" ? stage : {};
@@ -91,27 +352,18 @@ function groupBlueprintStages(stages, atomMap) {
 // plan metadata (extra_params.atom_id/profile/engine) with the run stage so detail cards,
 // insight tables and live-mission chips reuse the same title + stage label as the blueprint.
 function resolveRunStageDisplay(stage, planStage, atomMap) {
-  const base = planStage && typeof planStage === "object" ? planStage : {};
-  const live = stage && typeof stage === "object" ? stage : {};
-  const merged = Object.assign({}, base, live);
-  if (!live.stage_name && base.stage_name) merged.stage_name = base.stage_name;
-  return resolveBlueprintStageDisplay(merged, atomMap);
+  return InferBenchStageDisplay.resolveStage(stage, { planStage, atomMap }).view;
 }
 
 function runStageTitleParts(stage, planStage, atomMap) {
-  const view = resolveRunStageDisplay(stage, planStage, atomMap);
-  const rawName = view.rawName || "未命名阶段";
-  const hasTitle = Boolean(view.atomTitle) && view.atomTitle !== rawName;
-  const seqRaw = stage && stage.seq_no;
-  const seq = seqRaw !== null && seqRaw !== undefined && seqRaw !== "" && Number.isFinite(Number(seqRaw))
-    ? Number(seqRaw) : undefined;
+  const res = InferBenchStageDisplay.resolveStage(stage, { planStage, atomMap });
   return {
-    view,
-    title: hasTitle ? view.atomTitle : rawName,
-    stageLabel: hasTitle ? view.stageLabel : "",
-    rawName,
-    renamed: hasTitle,
-    tooltip: blueprintStageTooltip(view, seq),
+    view: res.view,
+    title: res.title,
+    stageLabel: res.stageLabel,
+    rawName: res.rawName,
+    renamed: res.renamed,
+    tooltip: res.tooltip,
   };
 }
 

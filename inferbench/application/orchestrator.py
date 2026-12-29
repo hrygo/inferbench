@@ -1786,7 +1786,8 @@ class AutonomousRunUseCase:
                 seq_no=spec.seq_no,
                 detail={"stage_name": spec.stage_name, "attempt": attempt, "profile": spec.profile, "engine": spec.engine.value, "load_mode": spec.load_mode.value},
             )
-            self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt})
+            atom_id = str((spec.extra_params or {}).get("atom_id") or "")
+            self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt, **({"atom_id": atom_id} if atom_id else {})})
 
             stop_mon: threading.Event | None = None
             mon_thread: threading.Thread | None = None
@@ -1932,6 +1933,7 @@ class AutonomousRunUseCase:
                         )
                     if now_p - _last_emit[0] >= 1.5:
                         _last_emit[0] = now_p
+                        atom_id = str((spec.extra_params or {}).get("atom_id") or "")
                         self._emit(
                             {
                                 "type": "stage_progress",
@@ -1940,6 +1942,7 @@ class AutonomousRunUseCase:
                                 "stage_id": stage_id,
                                 "stage_name": spec.stage_name,
                                 "seq_no": spec.seq_no,
+                                **({"atom_id": atom_id} if atom_id else {}),
                                 "completed": prog.get("completed"),
                                 "total": prog.get("total"),
                                 "duration_sec": prog.get("duration_sec"),
@@ -2216,12 +2219,14 @@ class AutonomousRunUseCase:
                     seq_no=spec.seq_no,
                     detail={"verdict": gate_eval.verdict.value, "ttft_p95_ms": metrics_dict.get("ttft_p95_ms"), "agg_output_tps": metrics_dict.get("agg_output_tps")},
                 )
+                atom_id = str((spec.extra_params or {}).get("atom_id") or "")
                 self._emit(
                     {
                         "type": "stage_completed",
                         "experiment_id": experiment_id,
                         "run_id": run_id,
                         "stage_name": spec.stage_name,
+                        **({"atom_id": atom_id} if atom_id else {}),
                         "gate_verdict": gate_eval.verdict.value,
                         "ttft_p95_ms": metrics_dict.get("ttft_p95_ms"),
                         "agg_output_tps": metrics_dict.get("agg_output_tps"),
@@ -2327,12 +2332,14 @@ class AutonomousRunUseCase:
             seq_no=spec.seq_no,
             detail={"error_code": last_err.code if last_err else "UNKNOWN", "message": last_err.message if last_err else ""},
         )
+        atom_id = str((spec.extra_params or {}).get("atom_id") or "")
         self._emit(
             {
                 "type": "stage_failed",
                 "experiment_id": experiment_id,
                 "run_id": run_id,
                 "stage_name": spec.stage_name,
+                **({"atom_id": atom_id} if atom_id else {}),
                 "error_code": last_err.code if last_err else "UNKNOWN",
             }
         )

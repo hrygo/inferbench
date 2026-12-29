@@ -42,7 +42,7 @@ def build_preset_spec(
             }
         }
         stage_names = (f"{node_id}_ab_c8",)
-        default_name = f"Quick A/B Benchmark ({node_id})"
+        default_name = f"快速 A/B 基准压测 ({node_id})"
     elif preset == "s1_acceptance":
         atom_ids = ("goodput_concurrency_sweep",)
         overrides = {
@@ -59,7 +59,7 @@ def build_preset_spec(
             f"{node_id}_s1_c16",
             f"{node_id}_s1_c32",
         )
-        default_name = f"S1 Ladder Acceptance ({node_id})"
+        default_name = f"S1 并发阶梯验收 ({node_id})"
     elif preset == "intel":
         atom_ids = ("intel_5d_eval",)
         overrides = {
@@ -70,7 +70,7 @@ def build_preset_spec(
             }
         }
         stage_names = (f"{node_id}_intel_5d",)
-        default_name = f"Unified Offline Intelligence Eval ({node_id})"
+        default_name = f"综合智能题库离线评测 ({node_id})"
     elif preset == "tp_quality_probe":
         atom_ids = ("tool_call_structured_gate",)
         overrides = {
@@ -82,7 +82,7 @@ def build_preset_spec(
             }
         }
         stage_names = (f"{node_id}_tp_quality_probe",)
-        default_name = f"TP Quality & Degeneration Probe ({node_id})"
+        default_name = f"TP 质量与退化探针 ({node_id})"
     else:  # long_context
         atom_ids = ("context_length_ladder",)
         overrides = {
@@ -95,7 +95,7 @@ def build_preset_spec(
             }
         }
         stage_names = (f"{node_id}_long_ctx_32k",)
-        default_name = f"Long-Context 32K KV Pressure ({node_id})"
+        default_name = f"32K 长上下文显存压测 ({node_id})"
 
     spec = compose_experiment_spec(
         node_id=node_id,

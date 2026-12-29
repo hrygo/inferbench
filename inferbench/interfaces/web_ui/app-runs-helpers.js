@@ -125,7 +125,13 @@ function renderCacheCleanupBar(rec, opts) {
   const st = String(rec.status || "ok").toLowerCase();
   const tone = st === "ok" ? "completed" : (st === "unsupported" ? "draft" : "failed");
   const label = st === "ok" ? "已清空" : (st === "unsupported" ? "引擎不支持（已降级）" : "清理失败");
-  const beforeStage = rec.before_stage ? (" · 阶段 " + String(rec.before_stage) + " 前") : "";
+  const beforeDisp = rec.before_stage && typeof InferBenchStageDisplay !== "undefined"
+    ? InferBenchStageDisplay.resolveStage(String(rec.before_stage))
+    : null;
+  const beforeStageText = rec.before_stage ? (beforeDisp ? beforeDisp.fullLabel : String(rec.before_stage)) : "";
+  const beforeStageHtml = rec.before_stage
+    ? (' · 阶段 <span title="' + esc((beforeDisp && beforeDisp.tooltip) || String(rec.before_stage)) + '">' + esc(beforeStageText) + '</span> 前')
+    : "";
   const eps = Array.isArray(rec.results) ? rec.results : [];
   const epBits = eps.slice(0, 4).map((e) => {
     const before = e.evictable_tokens_before;
@@ -138,7 +144,7 @@ function renderCacheCleanupBar(rec, opts) {
   const cd = Number(rec.cooldown_applied_sec || 0) > 0 ? (" · 冷却 " + formatDuration(rec.cooldown_applied_sec)) : "";
   const keyAttr = options.stageKey ? (' data-stage-key="' + esc(options.stageKey) + '"') : "";
   return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '"' + keyAttr + '>' +
-    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + esc(beforeStage) + '</strong>' +
+    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + beforeStageHtml + '</strong>' +
     '<span class="badge badge--' + esc(tone) + '">' + esc(st.toUpperCase()) + ' · ' + esc(formatDuration(rec.total_duration_sec)) + '</span></div>' +
     '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : (rec.reason || rec.trigger || "")) + cd) + '</div>' +
   '</div>';

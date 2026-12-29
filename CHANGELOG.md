@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 修复
+- **实验与阶段名称全视图中文化与前端单一真源收敛**：在 `app-blueprint.js` 抽离统一的 `InferBenchStageDisplay`（含全局目录缓存、`onCatalogReady` 订阅与声明式 `DYNAMIC_STAGE_RULES` 动态后缀解析），统一 Study 实时任务横幅、方案臂/记分卡/阶段过滤、聚合向导、离线 Study、运行列表、观测、缓存清理条与活动流中的中文实验与阶段展示（原始 `stage_name` 保留于接口、存储与悬停提示中以便追溯）；后端在 `LiveRunTracker`、阶段 SSE 事件与 Study 记分卡中保留真实 `atom_id`，并将组合实验、预设及 Study S4 复核的默认实验名称中文化。
+
 ## 2.4.0 — 2026-12-29
 
 ### 新增

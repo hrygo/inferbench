@@ -267,8 +267,19 @@ function renderLiveMissionControl(live, stages, planStages) {
 
   const planList = Array.isArray(planStages) ? planStages : [];
   const resolveChipDisplay = (s) => {
+    const planStage = typeof findPlanStage === "function" ? findPlanStage(s, planList) : null;
+    if (typeof InferBenchStageDisplay !== "undefined") {
+      const disp = InferBenchStageDisplay.resolveStage(s, { planStage });
+      return {
+        label: disp.fullLabel,
+        tooltip: disp.tooltip || disp.rawName || disp.title,
+        renamed: disp.renamed,
+        title: disp.title,
+        stageLabel: disp.stageLabel,
+        rawName: disp.rawName,
+      };
+    }
     if (typeof runStageTitleParts === "function") {
-      const planStage = typeof findPlanStage === "function" ? findPlanStage(s, planList) : null;
       const disp = runStageTitleParts(s, planStage);
       return {
         label: disp.title + (disp.stageLabel ? " · " + disp.stageLabel : ""),

@@ -281,6 +281,7 @@ class MultiArmComparator:
     @staticmethod
     def _extract_atom_breakdown(arm: Any, summaries: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         by_stage: dict[str, list[dict[str, Any]]] = {}
+        meta_by_stage: dict[str, dict[str, str]] = {}
         for summary in summaries:
             gpus = summary.get("total_allocated_gpus", summary.get("allocated_gpus", summary.get("gpu_count")))
             for st in summary.get("stages") or []:
@@ -290,6 +291,14 @@ class MultiArmComparator:
                 if gpus and not m.get("total_allocated_gpus"):
                     m["total_allocated_gpus"] = gpus
                 by_stage.setdefault(name, []).append(m)
+                meta = meta_by_stage.setdefault(name, {})
+                aid = str(st.get("atom_id") or (st.get("extra_params") or {}).get("atom_id") or (st.get("extra") or {}).get("atom_id") or (m.get("extra") or {}).get("atom_id") or "").strip()
+                if aid and not meta.get("atom_id"):
+                    meta["atom_id"] = aid
+                for mk in ("atom_title", "stage_label"):
+                    val = str(st.get(mk) or "").strip()
+                    if val and not meta.get(mk):
+                        meta[mk] = val
         out: list[dict[str, Any]] = []
         for name, mlist in sorted(by_stage.items()):
             _mk = lambda k, _ml=mlist: round(float(statistics.median(v)), 3) if (v := [float(x[k]) for x in _ml if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]) else None  # noqa: E731
@@ -298,7 +307,12 @@ class MultiArmComparator:
                 gpus_med = _mk("total_allocated_gpus")
                 gp, unit = (round(agg / gpus_med, 3), "tok/s/GPU") if (gpus_med and gpus_med > 0) else (agg, "tok/s")
             errs, reqs = sum(float(x.get("error_count") or 0) for x in mlist), sum(max(1.0, float(x.get("total_requests") or 1)) for x in mlist)
-            out.append({"arm_id": arm.arm_id, "label": arm.label, "stage_name": name, "atom_id": name, "goodput_tok_s_per_gpu": gp, "throughput_unit": unit, "ttft_p95_ms": _mk("ttft_p95_ms"), "tpot_p95_ms": _mk("tpot_p95_ms"), "error_rate": round(errs / max(1.0, reqs), 5)})
+            meta = meta_by_stage.get(name) or {}
+            row: dict[str, Any] = {"arm_id": arm.arm_id, "label": arm.label, "stage_name": name, "atom_id": meta.get("atom_id") or name, "goodput_tok_s_per_gpu": gp, "throughput_unit": unit, "ttft_p95_ms": _mk("ttft_p95_ms"), "tpot_p95_ms": _mk("tpot_p95_ms"), "error_rate": round(errs / max(1.0, reqs), 5)}
+            for mk in ("atom_title", "stage_label"):
+                if meta.get(mk):
+                    row[mk] = meta[mk]
+            out.append(row)
         return out
 
     @staticmethod

@@ -107,10 +107,11 @@ function experimentMatchesLedgerFilter(exp) {
 
 function liveExperimentNoteText(liveEv) {
   if (!liveEv || !liveEv.stage_name) return "";
-  const raw = String(liveEv.stage_name);
-  let label = raw;
-  if (typeof runStageTitleParts === "function") {
-    const disp = runStageTitleParts({ stage_name: raw }, null);
+  let label = String(liveEv.stage_name);
+  if (typeof InferBenchStageDisplay !== "undefined") {
+    label = InferBenchStageDisplay.formatStageLabel(liveEv);
+  } else if (typeof runStageTitleParts === "function") {
+    const disp = runStageTitleParts({ stage_name: label }, null);
     if (disp.renamed) label = disp.title + (disp.stageLabel ? " · " + disp.stageLabel : "");
   }
   return label + (liveEv.current_tps ? (" · " + formatNumber(liveEv.current_tps, 1) + " tok/s") : "");
