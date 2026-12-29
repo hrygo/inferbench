@@ -546,6 +546,7 @@ async function attemptConnect(rawToken, auto) {
     if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
     void loadAtomCatalog();
     if (typeof applyHashDeepLink === "function" && hasHash) applyHashDeepLink();
+    if (typeof initPlatformUpgradeMonitor === "function") void initPlatformUpgradeMonitor();
     connectSSE();
     return true;
   } catch (err) {
