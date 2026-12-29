@@ -374,7 +374,8 @@ class StorageGarbageCollector:
 
         if dry_run:
             if self._staging_dir.is_dir():
-                active_paths = {Path(p).resolve() for p in active_refs["file_paths"] if p}
+                active_paths = {Path(p).resolve() for p in active_refs.get("file_paths", set()) if p}
+                active_tokens = set(active_refs.get("staged_tokens", set()))
                 for entry in self._staging_dir.iterdir():
                     try:
                         if not entry.is_file():
@@ -382,9 +383,11 @@ class StorageGarbageCollector:
                         st = entry.stat()
                     except OSError:
                         continue
-                    if entry.name.endswith(".tar.gz") and entry.resolve() not in active_paths:
-                        reaped += 1
-                        reclaimed += max(0, int(st.st_size) if st.st_nlink <= 1 else 0)
+                    if entry.name.endswith(".tar.gz"):
+                        token = entry.name[:-7]
+                        if token not in active_tokens and entry.resolve() not in active_paths:
+                            reaped += 1
+                            reclaimed += max(0, int(st.st_size) if st.st_nlink <= 1 else 0)
                     elif entry.name.endswith(".part"):
                         if policy.staging_part_max_age_sec <= 0 or (now_epoch - st.st_mtime) >= policy.staging_part_max_age_sec:
                             reaped += 1

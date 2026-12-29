@@ -390,7 +390,12 @@ class SqliteStorageLifecycleRepo:
                 raise
 
     def list_active_stage_references(self, *, now_iso: str) -> dict[str, set[str]]:
-        refs: dict[str, set[str]] = {"sha256": set(), "filenames": set(), "file_paths": set()}
+        refs: dict[str, set[str]] = {
+            "staged_tokens": set(),
+            "sha256": set(),
+            "filenames": set(),
+            "file_paths": set(),
+        }
         if not self._db_path.is_file():
             return refs
         now_dt = _parse_iso(now_iso) or datetime.now(timezone.utc)
@@ -398,7 +403,7 @@ class SqliteStorageLifecycleRepo:
             if "mirror_import_stages" not in self._existing_tables(conn):
                 return refs
             rows = conn.execute(
-                "SELECT archive_sha256, filename, file_path, status, expires_at "
+                "SELECT staged_token, archive_sha256, filename, file_path, status, expires_at "
                 "FROM mirror_import_stages WHERE status IN ('staged', 'committing')"
             ).fetchall()
             for r in rows:
@@ -406,9 +411,12 @@ class SqliteStorageLifecycleRepo:
                 exp_dt = _parse_iso(r["expires_at"])
                 if st != "committing" and (exp_dt is None or exp_dt <= now_dt):
                     continue
+                tok = str(r["staged_token"] or "").strip()
                 sha = str(r["archive_sha256"] or "").strip().lower()
                 fname = str(r["filename"] or "").strip()
                 fpath = str(r["file_path"] or "").strip()
+                if tok:
+                    refs["staged_tokens"].add(tok)
                 if sha:
                     refs["sha256"].add(sha)
                 if fname:

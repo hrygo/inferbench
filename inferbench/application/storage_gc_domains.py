@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,14 +39,6 @@ def is_temp_artifact_name(name: str) -> bool:
         or (name.startswith(".") and ".tmp." in name)
         or name.startswith(".tmp_")
     )
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def gc_exports_domain(
@@ -116,13 +107,16 @@ def gc_exports_domain(
             if fname:
                 rec_by_name[fname] = rec
         elif st_str == "completed" and eid:
-            missing_healed += 1
-            expired_ids.append(eid)
-            if not dry_run:
+            if dry_run:
+                missing_healed += 1
+                expired_ids.append(eid)
+            else:
                 updated = lifecycle_repo.mark_export_expired(
                     eid, now_iso=now_iso, reason="archive_missing_on_disk"
                 )
                 if updated is not None:
+                    missing_healed += 1
+                    expired_ids.append(eid)
                     on_export_expired(eid, updated)
 
     if not exports_dir.is_dir():
@@ -137,10 +131,12 @@ def gc_exports_domain(
         }
 
     protected_count = 0
-    protected_completed_count = 0
-    protected_bytes = 0
     reclaim_plan: list[tuple[Path, int, dict[str, Any] | None, str]] = []
-    eligible: list[dict[str, Any]] = []
+    quota_entries: list[dict[str, Any]] = []
+    orphan_grace_sec = max(policy.staging_part_max_age_sec, 300)
+    active_sha_refs = active_refs.get("sha256", set())
+    active_fname_refs = active_refs.get("filenames", set())
+    active_fpath_refs = active_refs.get("file_paths", set())
 
     for entry in list(exports_dir.iterdir()):
         if entry.name.startswith(".") or not entry.name.endswith(".tar.gz"):
@@ -154,85 +150,90 @@ def gc_exports_domain(
         resolved = entry.resolve()
         rec = rec_by_path.get(resolved) or rec_by_name.get(entry.name)
         rec_status = str((rec or {}).get("status") or "").strip().lower()
+        db_ts = parse_iso_epoch((rec or {}).get("updated_at") or (rec or {}).get("started_at"))
+        eff_ts = min(float(st.st_mtime), db_ts) if db_ts is not None else float(st.st_mtime)
 
         is_running = rec_status in ("running", "pending", "queued")
         is_hardlinked = int(st.st_nlink) > 1
-        is_staged_ref = entry.name in active_refs["filenames"] or str(resolved) in active_refs["file_paths"]
-        if not is_staged_ref and active_refs["sha256"]:
+        is_staged_ref = entry.name in active_fname_refs or str(resolved) in active_fpath_refs
+        if not is_staged_ref and active_sha_refs:
             rec_sha = str((rec or {}).get("sha256") or "").strip().lower()
-            if not rec_sha:
-                try:
-                    rec_sha = _sha256_file(entry)
-                except OSError:
-                    rec_sha = ""
-            if rec_sha and rec_sha in active_refs["sha256"]:
+            if rec_sha and rec_sha in active_sha_refs:
                 is_staged_ref = True
+        is_fresh_orphan = rec is None and orphan_grace_sec > 0 and (now_epoch - float(st.st_mtime)) < orphan_grace_sec
 
-        if is_running or is_hardlinked or is_staged_ref:
+        if is_running or is_hardlinked or is_staged_ref or is_fresh_orphan:
             protected_count += 1
-            protected_bytes += int(st.st_size)
-            if rec_status in ("completed", "running", "pending", "queued"):
-                protected_completed_count += 1
+            quota_entries.append(
+                {
+                    "path": entry,
+                    "size": int(st.st_size),
+                    "eff_ts": eff_ts,
+                    "name": entry.name,
+                    "rec": rec,
+                    "is_protected": True,
+                }
+            )
             continue
 
         if rec is not None and rec_status in ("expired", "failed", "cancelled"):
             reclaim_plan.append((entry, int(st.st_size), rec, f"db_status_{rec_status}"))
             continue
 
-        db_ts = parse_iso_epoch((rec or {}).get("updated_at") or (rec or {}).get("started_at"))
-        eff_ts = min(float(st.st_mtime), db_ts) if db_ts is not None else float(st.st_mtime)
-        eligible.append(
+        if policy.export_ttl_sec > 0 and (now_epoch - eff_ts) >= policy.export_ttl_sec:
+            reclaim_plan.append((entry, int(st.st_size), rec, "ttl_expired"))
+            continue
+
+        quota_entries.append(
             {
                 "path": entry,
                 "size": int(st.st_size),
                 "eff_ts": eff_ts,
                 "name": entry.name,
                 "rec": rec,
+                "is_protected": False,
             }
         )
 
-    marked_paths: set[Path] = set()
-    if policy.export_ttl_sec > 0:
-        for item in eligible:
-            if (now_epoch - item["eff_ts"]) >= policy.export_ttl_sec:
-                marked_paths.add(item["path"])
-                reclaim_plan.append((item["path"], item["size"], item["rec"], "ttl_expired"))
-
-    remaining = [item for item in eligible if item["path"] not in marked_paths]
-    remaining.sort(key=lambda x: (x["eff_ts"], x["name"]), reverse=True)
-    if policy.export_max_count > 0:
-        keep_budget = max(0, policy.export_max_count - protected_completed_count)
-        for old_item in remaining[keep_budget:]:
-            marked_paths.add(old_item["path"])
-            reclaim_plan.append((old_item["path"], old_item["size"], old_item["rec"], "max_count_exceeded"))
-        remaining = remaining[:keep_budget]
-
-    if policy.export_max_bytes > 0:
-        rem_bytes = protected_bytes + sum(item["size"] for item in remaining)
-        if rem_bytes > policy.export_max_bytes:
-            for old_item in reversed(remaining):
-                if rem_bytes <= policy.export_max_bytes:
-                    break
-                marked_paths.add(old_item["path"])
-                reclaim_plan.append((old_item["path"], old_item["size"], old_item["rec"], "max_bytes_exceeded"))
-                rem_bytes -= old_item["size"]
+    # Evaluate count & byte quotas newest-first so older protected exports never starve brand-new exports
+    quota_entries.sort(key=lambda x: (x["eff_ts"], x["name"]), reverse=True)
+    kept_count = 0
+    kept_bytes = 0
+    for item in quota_entries:
+        if item["is_protected"]:
+            kept_count += 1
+            kept_bytes += item["size"]
+            continue
+        over_count = policy.export_max_count > 0 and kept_count >= policy.export_max_count
+        over_bytes = policy.export_max_bytes > 0 and (kept_bytes + item["size"]) > policy.export_max_bytes
+        if over_count:
+            reclaim_plan.append((item["path"], item["size"], item["rec"], "max_count_exceeded"))
+        elif over_bytes:
+            reclaim_plan.append((item["path"], item["size"], item["rec"], "max_bytes_exceeded"))
+        else:
+            kept_count += 1
+            kept_bytes += item["size"]
 
     expired_count = 0
     orphan_deleted = 0
     for fpath, fsize, rec, reason in reclaim_plan:
         eid = str((rec or {}).get("export_id") or "").strip()
         prev_status = str((rec or {}).get("status") or "").strip().lower()
+        need_db_expire = bool(eid and prev_status not in ("expired", "failed", "cancelled"))
         if not dry_run:
-            if eid and prev_status not in ("expired", "failed", "cancelled"):
+            if need_db_expire:
                 updated = lifecycle_repo.mark_export_expired(eid, now_iso=now_iso, reason=reason)
-                if updated is not None:
-                    on_export_expired(eid, updated)
+                if updated is None:
+                    # Fail-closed: concurrent state transition refused expiration; keep archive untouched
+                    protected_count += 1
+                    continue
+                on_export_expired(eid, updated)
             try:
                 fpath.unlink(missing_ok=True)
             except OSError:
                 continue
         bytes_reclaimed += fsize
-        if eid and prev_status not in ("expired", "failed", "cancelled"):
+        if need_db_expire:
             expired_count += 1
             expired_ids.append(eid)
         else:
@@ -278,13 +279,13 @@ def gc_run_artifacts_domain(
         eid = rec["experiment_id"]
         raw_dir = rec["artifact_dir"]
         rdir = Path(raw_dir).resolve() if raw_dir else (artifacts_dir / eid / rid).resolve()
+        seen_dirs.add((artifacts_dir / eid / rid).resolve())
         if not rdir.is_dir() or not rdir.is_relative_to(artifacts_dir):
             continue
         rel_parts = rdir.relative_to(artifacts_dir).parts
         if rel_parts and (rel_parts[0] in RESERVED_ARTIFACT_DIRS or rel_parts[0].startswith(".")):
             continue
         seen_dirs.add(rdir)
-        seen_dirs.add((artifacts_dir / eid / rid).resolve())
         if str(rec.get("exp_origin") or "local").strip().lower() == "imported":
             continue
         db_ts = parse_iso_epoch(rec.get("ended_at") or rec.get("started_at") or rec.get("exp_created_at"))
@@ -309,11 +310,11 @@ def gc_run_artifacts_domain(
             candidates.append({"run_id": rdir.name, "experiment_id": exp_dir.name, "dir": resolved, "db_ts": None})
 
     runs_protected = 0
-    protected_cold_runs = 0
-    fixed_bytes = 0
+    preserved_meta_bytes = 0
     temp_files_deleted = 0
     bytes_reclaimed = 0
-    slimmable: list[dict[str, Any]] = []
+    to_slim: list[dict[str, Any]] = []
+    quota_runs: list[dict[str, Any]] = []
 
     for item in candidates:
         rid = item["run_id"]
@@ -341,15 +342,26 @@ def gc_run_artifacts_domain(
 
         if is_prot:
             runs_protected += 1
+            preserved_meta_bytes += preserved_bytes + sum(sz for _, sz, _ in temp_files)
             if cold_files:
-                protected_cold_runs += 1
-            fixed_bytes += preserved_bytes + sum(sz for _, sz, _ in cold_files) + sum(sz for _, sz, _ in temp_files)
+                file_ts = max(mt for _, _, mt in cold_files)
+                eff_ts = min(file_ts, item["db_ts"]) if item["db_ts"] is not None else file_ts
+                quota_runs.append(
+                    {
+                        "run_id": rid,
+                        "experiment_id": eid,
+                        "eff_ts": eff_ts,
+                        "cold_files": cold_files,
+                        "cold_bytes": sum(sz for _, sz, _ in cold_files),
+                        "is_protected": True,
+                    }
+                )
             continue
 
-        fixed_bytes += preserved_bytes
+        preserved_meta_bytes += preserved_bytes
         for tf, tsz, tmtime in temp_files:
             if policy.staging_part_max_age_sec > 0 and (now_epoch - tmtime) < policy.staging_part_max_age_sec:
-                fixed_bytes += tsz
+                preserved_meta_bytes += tsz
                 continue
             if not dry_run:
                 try:
@@ -364,43 +376,35 @@ def gc_run_artifacts_domain(
 
         file_ts = max(mt for _, _, mt in cold_files)
         eff_ts = min(file_ts, item["db_ts"]) if item["db_ts"] is not None else file_ts
-        slimmable.append(
-            {
-                "run_id": rid,
-                "experiment_id": eid,
-                "eff_ts": eff_ts,
-                "cold_files": cold_files,
-                "cold_bytes": sum(sz for _, sz, _ in cold_files),
-            }
-        )
+        run_entry = {
+            "run_id": rid,
+            "experiment_id": eid,
+            "eff_ts": eff_ts,
+            "cold_files": cold_files,
+            "cold_bytes": sum(sz for _, sz, _ in cold_files),
+            "is_protected": False,
+        }
+        if policy.artifact_cold_stream_ttl_sec > 0 and (now_epoch - eff_ts) >= policy.artifact_cold_stream_ttl_sec:
+            to_slim.append(run_entry)
+        else:
+            quota_runs.append(run_entry)
 
-    marked_run_ids: set[str] = set()
-    to_slim: list[dict[str, Any]] = []
-
-    if policy.artifact_cold_stream_ttl_sec > 0:
-        for s_item in slimmable:
-            if (now_epoch - s_item["eff_ts"]) >= policy.artifact_cold_stream_ttl_sec:
-                marked_run_ids.add(s_item["run_id"])
-                to_slim.append(s_item)
-
-    remaining = [s_item for s_item in slimmable if s_item["run_id"] not in marked_run_ids]
-    remaining.sort(key=lambda x: (x["eff_ts"], x["run_id"]), reverse=True)
-    if policy.artifact_cold_stream_max_runs > 0:
-        keep_runs = max(0, policy.artifact_cold_stream_max_runs - protected_cold_runs)
-        for old_item in remaining[keep_runs:]:
-            marked_run_ids.add(old_item["run_id"])
-            to_slim.append(old_item)
-        remaining = remaining[:keep_runs]
-
-    if policy.artifact_max_bytes > 0:
-        total_bytes = fixed_bytes + sum(x["cold_bytes"] for x in remaining)
-        if total_bytes > policy.artifact_max_bytes:
-            for old_item in reversed(remaining):
-                if total_bytes <= policy.artifact_max_bytes:
-                    break
-                marked_run_ids.add(old_item["run_id"])
-                to_slim.append(old_item)
-                total_bytes -= old_item["cold_bytes"]
+    # Evaluate max-runs and byte quotas newest-first so older protected runs never starve brand-new runs
+    quota_runs.sort(key=lambda x: (x["eff_ts"], x["run_id"]), reverse=True)
+    kept_runs = 0
+    kept_bytes = preserved_meta_bytes
+    for s_item in quota_runs:
+        if s_item["is_protected"]:
+            kept_runs += 1
+            kept_bytes += s_item["cold_bytes"]
+            continue
+        over_runs = policy.artifact_cold_stream_max_runs > 0 and kept_runs >= policy.artifact_cold_stream_max_runs
+        over_bytes = policy.artifact_max_bytes > 0 and (kept_bytes + s_item["cold_bytes"]) > policy.artifact_max_bytes
+        if over_runs or over_bytes:
+            to_slim.append(s_item)
+        else:
+            kept_runs += 1
+            kept_bytes += s_item["cold_bytes"]
 
     runs_slimmed = 0
     cold_files_deleted = 0

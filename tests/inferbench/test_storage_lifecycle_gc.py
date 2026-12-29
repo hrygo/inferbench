@@ -394,14 +394,16 @@ def test_exports_gc_atomic_expired_transition_hardlink_guard_and_http_410_zero_d
     e1_arc = Path(svc.get_mirror_export(e1)["archive_path"])
     assert e1_arc.stat().st_nlink >= 2
 
+    # Even with export_max_count=1 and e1 protected (protected >= max_count), newest e3 is NOT starved!
     gc1 = svc.run_storage_gc(
         now_epoch=now,
-        policy_override=svc.storage_retention_policy.with_overrides(export_max_count=2),
+        policy_override=svc.storage_retention_policy.with_overrides(export_max_count=1),
     )
     assert gc1["exports"]["expired"] == 1
     assert gc1["exports"]["protected"] >= 1
     assert e2 in gc1["details"]["expired_export_ids"]
     assert e1_arc.is_file()
+    assert Path(svc.get_mirror_export(e3)["archive_path"]).is_file()
     assert not Path(svc.exports_dir / svc.get_mirror_export(e2)["filename"]).exists()
 
     meta2 = client.get(f"/v1/mirrors/exports/{e2}", headers=_HEADERS)
@@ -652,84 +654,45 @@ def test_installers_offline_snapshots_dry_run_low_disk_fleet_observer_and_cli(tm
     assert remaining_snaps == ["batch-active-old"]
 
     assert cli_main(["storage", "status", "--state-dir", str(state_dir)]) == 0
-    assert (
-        cli_main(
-            [
-                "storage",
-                "gc",
-                "--state-dir",
-                str(state_dir),
-                "--dry-run",
-                "--export-max-count",
-                "5",
-                "--artifact-max-bytes",
-                "1048576",
-            ]
-        )
-        == 0
-    )
+    assert cli_main(["storage", "gc", "--state-dir", str(state_dir), "--dry-run", "--export-max-count", "5", "--artifact-max-bytes", "1048576"]) == 0
 
 
 def test_artifact_max_runs_byte_quota_persisted_running_export_guard_and_disabled_skip(tmp_path: Path) -> None:
     now = 1_802_000_000.0
-    disabled_svc = _new_service(
-        tmp_path / "disabled_state",
-        policy=StorageRetentionPolicy(enabled=False),
-    )
+    disabled_svc = _new_service(tmp_path / "disabled_state", policy=StorageRetentionPolicy(enabled=False))
     skipped = disabled_svc.run_storage_gc(now_epoch=now)
-    assert skipped["skipped_disabled"] is True
-    assert skipped["total_reclaimed_bytes"] == 0
+    assert skipped["skipped_disabled"] is True and skipped["total_reclaimed_bytes"] == 0
 
     svc = _new_service(tmp_path / "quota_state")
     _register_node(svc, "node-1", "203.0.113.51")
-    dirs: dict[str, Path] = {}
-    for idx in (1, 2, 3, 4):
-        rid = f"run-q{idx}"
-        dirs[rid] = _seed_run(
-            svc,
-            exp_id=f"exp-q{idx}",
-            run_id=rid,
-            started_epoch=now - (10 - idx) * 60,
-            ended_epoch=now - (9 - idx) * 60,
-            cold_payload_size=2048,
+    dirs = {
+        f"run-q{idx}": _seed_run(
+            svc, exp_id=f"exp-q{idx}", run_id=f"run-q{idx}",
+            started_epoch=now - (10 - idx) * 60, ended_epoch=now - (9 - idx) * 60, cold_payload_size=2048,
         )
+        for idx in (1, 2, 3, 4)
+    }
 
     with sqlite3.connect(str(svc.db_path)) as conn:
-        conn.execute(
-            "INSERT INTO control_exports (export_id, status, payload_json, updated_at) VALUES (?, 'running', ?, ?)",
-            (
-                "mirror-running-q1",
-                json.dumps(
-                    {
-                        "export_id": "mirror-running-q1",
-                        "status": "running",
-                        "scope": {"mode": "experiments", "experiment_ids": ["exp-q1"]},
-                    }
-                ),
-                _iso(now),
-            ),
-        )
+        running_payload = json.dumps({"export_id": "mirror-running-q1", "status": "running", "scope": {"mode": "experiments", "experiment_ids": ["exp-q1"]}})
+        conn.execute("INSERT INTO control_exports (export_id, status, payload_json, updated_at) VALUES (?, 'running', ?, ?)", ("mirror-running-q1", running_payload, _iso(now)))
         conn.commit()
 
     gc1 = svc.run_storage_gc(
         now_epoch=now,
-        policy_override=StorageRetentionPolicy(
-            artifact_cold_stream_ttl_sec=0,
-            artifact_cold_stream_max_runs=3,
-            artifact_max_bytes=0,
-        ),
+        policy_override=StorageRetentionPolicy(artifact_cold_stream_ttl_sec=0, artifact_cold_stream_max_runs=2, artifact_max_bytes=0),
     )
     assert gc1["details"]["slimmed_run_ids"] == ["run-q2"]
     assert len(list(dirs["run-q1"].glob("*.jsonl.gz"))) == 3
+    assert len(list(dirs["run-q4"].glob("*.jsonl.gz"))) == 3
+    assert len(list(dirs["run-q3"].glob("*.jsonl.gz"))) == 3
     assert not list(dirs["run-q2"].glob("*.jsonl.gz"))
 
     q4_bytes = sum(f.stat().st_size for f in dirs["run-q4"].rglob("*") if f.is_file())
-    q1_bytes = sum(f.stat().st_size for f in dirs["run-q1"].rglob("*") if f.is_file())
-    q2_meta_bytes = sum(f.stat().st_size for f in dirs["run-q2"].rglob("*") if f.is_file())
-    q3_meta_bytes = sum(
-        f.stat().st_size for f in dirs["run-q3"].rglob("*") if f.is_file() and not f.name.endswith(".jsonl.gz")
-    )
-    budget = q1_bytes + q2_meta_bytes + q3_meta_bytes + q4_bytes + 64
+    q1_meta = sum(f.stat().st_size for f in dirs["run-q1"].rglob("*") if f.is_file() and not f.name.endswith(".jsonl.gz"))
+    q2_meta = sum(f.stat().st_size for f in dirs["run-q2"].rglob("*") if f.is_file())
+    q3_meta = sum(f.stat().st_size for f in dirs["run-q3"].rglob("*") if f.is_file() and not f.name.endswith(".jsonl.gz"))
+    budget = q1_meta + q2_meta + q3_meta + q4_bytes + 64
     gc2 = svc.run_storage_gc(
         now_epoch=now,
         policy_override=StorageRetentionPolicy(
@@ -742,3 +705,65 @@ def test_artifact_max_runs_byte_quota_persisted_running_export_guard_and_disable
     assert len(list(dirs["run-q1"].glob("*.jsonl.gz"))) == 3
     assert len(list(dirs["run-q4"].glob("*.jsonl.gz"))) == 3
     assert not list(dirs["run-q3"].glob("*.jsonl.gz"))
+
+
+def test_egm_review_hardening_service_preflight_fail_closed_orphan_and_dry_run(tmp_path: Path) -> None:
+    now = time.time()
+    svc = _new_service(tmp_path / "hardening_state")
+    _register_node(svc, "node-1", "203.0.113.61")
+    _register_node(svc, "node-2", "203.0.113.62")
+    pf_dir = svc.artifacts_dir / "_preflight"
+    _write_fake_preflight(pf_dir, "node-1_203.0.113.61_pf_aaaa11_raw.tar.gz", mtime=now - 20)
+    _write_fake_preflight(pf_dir, "node-2_203.0.113.62_pf_bbbb22_raw.tar.gz", mtime=now - 10)
+
+    now_iso = _iso(now)
+    with sqlite3.connect(str(svc.db_path)) as conn:
+        conn.execute(
+            "INSERT INTO inference_services (service_id, display_name, source, target_kind, architecture, status, models_json, entry_urls_json, topology_fingerprint, discovered_snapshot_json, user_overrides_json, created_at, updated_at) "
+            "VALUES ('svc-pd-210', 'SVC', 'discovered', 'direct', 'single', 'active', '[]', '[]', 'fp', '{}', '{}', ?, ?)",
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            "INSERT INTO inference_service_members (service_id, node_id, instance_id, role, physical_device_indices_json, device_attribution_source, metrics_urls_json) "
+            "VALUES ('svc-pd-210', 'node-2', 'inst-0', 'unified', '[0]', 'proc_env', '[]')"
+        )
+        conn.execute(
+            "INSERT INTO studies (study_id, name, topology_mode, status, created_at, updated_at) VALUES ('STU-SVC', 'Svc Study', 'two_arm_ab', 'DRAFT', ?, ?)",
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            "INSERT INTO study_arms (arm_id, study_id, wave_id, seq_no, label, role, status, switch_mode, service_id, updated_at) "
+            "VALUES ('ARM-SVC', 'STU-SVC', 'W1', 1, 'A0', 'control', 'PENDING', 'manual_gate', 'svc-pd-210', ?)",
+            (now_iso,),
+        )
+        conn.commit()
+    assert svc.preview_mirror_export({"mode": "studies", "study_ids": ["STU-SVC"], "include_preflight": True})["counts"]["preflight_files"] == 1
+    exp_stu = svc.create_mirror_export({"mode": "studies", "study_ids": ["STU-SVC"], "include_preflight": True})
+    arc_path = Path(exp_stu["archive_path"])
+    with tarfile.open(arc_path, "r:gz") as tf:
+        assert [m for m in tf.getnames() if m.startswith("preflight/")] == ["preflight/node-2_203.0.113.62_pf_bbbb22_raw.tar.gz"]
+
+    fresh_orphan = svc.exports_dir / "inferbench_mirror_inflight_orphan.tar.gz"
+    fresh_orphan.write_bytes(b"o" * 128)
+    os.utime(fresh_orphan, (now - 30, now - 30))
+    stg_dir = svc.artifacts_dir / ".staging"
+    stg_dir.mkdir(parents=True, exist_ok=True)
+    (stg_dir / "tok-rel-only.tar.gz").write_bytes(b"s" * 64)
+    svc.mirror_repo.create_stage(
+        staged_token="tok-rel-only", archive_sha256="c" * 64, filename="m.tar.gz",
+        file_path="", size_bytes=64, expires_at=_iso(now + 1800), now_iso=now_iso,
+    )
+    assert svc.run_storage_gc(dry_run=True, now_epoch=now, policy_override=StorageRetentionPolicy(export_max_count=1))["staging"]["files_reaped"] == 0
+    svc.run_storage_gc(now_epoch=now, policy_override=StorageRetentionPolicy(export_max_count=1))
+    assert fresh_orphan.is_file() and arc_path.is_file()
+
+    os.utime(arc_path, (now - 10 * 86400, now - 10 * 86400))
+    orig_mark = svc.storage_gc._lifecycle_repo.mark_export_expired
+    svc.storage_gc._lifecycle_repo.mark_export_expired = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    try:
+        svc.run_storage_gc(now_epoch=now, policy_override=StorageRetentionPolicy(export_ttl_sec=3600))
+        assert arc_path.is_file()
+    finally:
+        svc.storage_gc._lifecycle_repo.mark_export_expired = orig_mark  # type: ignore[method-assign]
+    svc._exports["mirror-run-guard"] = {"export_id": "mirror-run-guard", "status": "running"}
+    assert svc.expire_missing_mirror_export("mirror-run-guard")["status"] == "running"

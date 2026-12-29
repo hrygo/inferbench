@@ -3272,45 +3272,73 @@ class ControlPlaneService:
         export_id: str | None = None,
         progress_cb: Any | None = None,
     ) -> dict[str, Any]:
-        scope_key = str(export_id or generate_id("exp_inflight"))
+        eff_export_id = str(export_id or generate_id("mirror"))
         scope_dict = scope.to_dict()
         with self._lock:
-            self._active_export_scopes[scope_key] = scope_dict
+            self._active_export_scopes[eff_export_id] = scope_dict
+            if eff_export_id not in self._exports:
+                inflight_rec: dict[str, Any] = {
+                    "export_id": eff_export_id,
+                    "status": "running",
+                    "progress_pct": 0,
+                    "stage": "running",
+                    "filename": "",
+                    "archive_path": "",
+                    "size_bytes": 0,
+                    "file_count": 0,
+                    "domains": list(scope.effective_domains()),
+                    "counts": {},
+                    "scope": scope_dict,
+                }
+                self._exports[eff_export_id] = inflight_rec
+                self._prune_cache_locked(self._exports, self._max_cached_exports)
+                self._persist_export(eff_export_id, inflight_rec)
         try:
             archive_path, manifest = self.mirror_exporter.execute(
                 scope,
                 output_dir=self.exports_dir,
                 actor=actor,
-                export_id=export_id,
+                export_id=eff_export_id,
                 progress_cb=progress_cb,
             )
+            eid = str(manifest.get("export_id") or eff_export_id)
+            counts = dict(manifest.get("counts") or {})
+            rec: dict[str, Any] = {
+                "export_id": eid,
+                "status": "completed",
+                "progress_pct": 100,
+                "stage": "completed",
+                "stage_label": "镜像打包完成",
+                "schema_version": str(manifest.get("schema_version") or "inferbench.mirror.v2"),
+                "filename": archive_path.name,
+                "archive_path": str(archive_path),
+                "size_bytes": int(archive_path.stat().st_size) if archive_path.is_file() else 0,
+                "file_count": len(manifest.get("files") or ()),
+                "domains": list(manifest.get("domains") or scope.effective_domains()),
+                "counts": counts,
+                "experiment_count": int(counts.get("experiments") or 0),
+                "run_count": int(counts.get("runs") or 0),
+                "study_count": int(counts.get("studies") or 0),
+                "scope": scope_dict,
+            }
+            with self._lock:
+                self._exports[eid] = rec
+                self._prune_cache_locked(self._exports, self._max_cached_exports)
+                self._persist_export(eid, rec)
+        except Exception as exc:
+            if export_id is None:
+                with self._lock:
+                    failed_rec = dict(self._exports.get(eff_export_id) or {"export_id": eff_export_id})
+                    failed_rec["status"] = "failed"
+                    failed_rec["error_code"] = getattr(exc, "error_code", "MIRROR_EXPORT_FAILED")
+                    failed_rec["error_message"] = str(exc)
+                    failed_rec["error"] = str(exc)
+                    self._exports[eff_export_id] = failed_rec
+                    self._persist_export(eff_export_id, failed_rec)
+            raise
         finally:
             with self._lock:
-                self._active_export_scopes.pop(scope_key, None)
-        eid = str(manifest.get("export_id") or export_id or "")
-        counts = dict(manifest.get("counts") or {})
-        rec: dict[str, Any] = {
-            "export_id": eid,
-            "status": "completed",
-            "progress_pct": 100,
-            "stage": "completed",
-            "stage_label": "镜像打包完成",
-            "schema_version": str(manifest.get("schema_version") or "inferbench.mirror.v2"),
-            "filename": archive_path.name,
-            "archive_path": str(archive_path),
-            "size_bytes": int(archive_path.stat().st_size) if archive_path.is_file() else 0,
-            "file_count": len(manifest.get("files") or ()),
-            "domains": list(manifest.get("domains") or scope.effective_domains()),
-            "counts": counts,
-            "experiment_count": int(counts.get("experiments") or 0),
-            "run_count": int(counts.get("runs") or 0),
-            "study_count": int(counts.get("studies") or 0),
-            "scope": scope_dict,
-        }
-        with self._lock:
-            self._exports[eid] = rec
-            self._prune_cache_locked(self._exports, self._max_cached_exports)
-            self._persist_export(eid, rec)
+                self._active_export_scopes.pop(eff_export_id, None)
         self._publish_event({"type": "mirror_export_created", "export_id": eid, "filename": archive_path.name})
         return dict(rec)
 
@@ -3486,12 +3514,21 @@ class ControlPlaneService:
             raise MirrorStageGoneError(f"Mirror export expired and archive reclaimed: {export_id}")
 
         def _stage() -> dict[str, Any]:
-            return self.mirror_importer.stage_file(
+            staged = self.mirror_importer.stage_file(
                 target,
                 filename=target.name,
                 precomputed_sha256=str(rec.get("sha256") or ""),
                 consume_source=False,
             ).to_dict()
+            sha = str(staged.get("archive_sha256") or "").strip()
+            if sha and not rec.get("sha256"):
+                with self._lock:
+                    cur = dict(self._exports.get(export_id) or rec)
+                    if str(cur.get("status") or "") == "completed":
+                        cur["sha256"] = sha
+                        self._exports[export_id] = cur
+                        self._persist_export(export_id, cur)
+            return staged
 
         return await asyncio.to_thread(_stage)
 
@@ -3783,6 +3820,8 @@ class ControlPlaneService:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._lock:
             cur = dict(self._exports.get(export_id) or self.repo.get_export(export_id) or {"export_id": export_id})
+            if str(cur.get("status") or "").strip().lower() in ("running", "pending", "queued"):
+                return dict(cur)
             cur["export_id"] = export_id
             cur["status"] = "expired"
             cur["stage"] = "expired"

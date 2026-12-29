@@ -186,6 +186,37 @@ class MirrorExporter:
                 pass
         return known, online_ids
 
+    def _resolve_service_member_nodes(self, service_ids: set[str]) -> set[str]:
+        clean_sids = {str(s).strip() for s in service_ids if str(s).strip()}
+        if not clean_sids:
+            return set()
+        member_nodes: set[str] = set()
+        if self._service_repo is not None:
+            get_service = getattr(self._service_repo, "get_service", None)
+            if callable(get_service):
+                for sid in clean_sids:
+                    try:
+                        svc = get_service(sid)
+                        if svc is not None and hasattr(svc, "member_node_ids"):
+                            member_nodes.update(str(n).strip() for n in svc.member_node_ids() if str(n).strip())
+                    except Exception:
+                        pass
+        if self._control_db_path.is_file():
+            try:
+                with sqlite3.connect(str(self._control_db_path), timeout=5.0) as conn:
+                    tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "inference_service_members" in tables:
+                        ph = ",".join("?" for _ in clean_sids)
+                        for row in conn.execute(
+                            f"SELECT DISTINCT node_id FROM inference_service_members WHERE service_id IN ({ph})",
+                            tuple(clean_sids),
+                        ).fetchall():
+                            if row[0]:
+                                member_nodes.add(str(row[0]).strip())
+            except Exception:
+                pass
+        return member_nodes
+
     def _select_preflight_files(
         self,
         *,
@@ -193,6 +224,7 @@ class MirrorExporter:
         selected_exps: list[Any],
         runs: list[Any],
         cluster_state: Mapping[str, Any],
+        study_ids: list[str] | tuple[str, ...] = (),
     ) -> list[Path]:
         domains = scope.effective_domains()
         if "preflight" not in domains or scope.sensitivity_mode == "redacted":
@@ -210,6 +242,7 @@ class MirrorExporter:
             strict_node_filter = True
         elif scope.mode in ("experiments", "studies") or scope.experiment_ids or scope.study_ids:
             exp_nodes: set[str] = set()
+            service_ids: set[str] = set()
             get_plan = getattr(self._repo, "get_latest_plan", None)
             if callable(get_plan):
                 for exp in selected_exps:
@@ -223,6 +256,25 @@ class MirrorExporter:
                                 exp_nodes.update(str(n) for n in st.effective_node_ids() if n)
                             elif getattr(st, "node_id", ""):
                                 exp_nodes.add(str(st.node_id))
+                            sid = str(getattr(st, "service_id", "") or "").strip()
+                            if sid:
+                                service_ids.add(sid)
+            eff_study_ids = [str(s).strip() for s in (study_ids or scope.study_ids or ()) if str(s).strip()]
+            if eff_study_ids and self._control_db_path.is_file():
+                try:
+                    with sqlite3.connect(str(self._control_db_path), timeout=5.0) as conn:
+                        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                        if "study_arms" in tables:
+                            ph = ",".join("?" for _ in eff_study_ids)
+                            for row in conn.execute(
+                                f"SELECT DISTINCT service_id FROM study_arms WHERE study_id IN ({ph}) AND service_id IS NOT NULL AND TRIM(service_id) != ''",
+                                tuple(eff_study_ids),
+                            ).fetchall():
+                                service_ids.add(str(row[0]).strip())
+                except Exception:
+                    pass
+            if service_ids:
+                exp_nodes.update(self._resolve_service_member_nodes(service_ids))
             list_stages = getattr(self._repo, "list_run_stages", None)
             if callable(list_stages):
                 for run in runs:
@@ -732,6 +784,7 @@ class MirrorExporter:
             selected_exps=selected_exps,
             runs=runs,
             cluster_state=cluster_state,
+            study_ids=study_ids,
         )
         preflight_count = len(selected_preflights)
         preflight_bytes = 0
@@ -839,6 +892,7 @@ class MirrorExporter:
             selected_exps=selected_exps,
             runs=runs,
             cluster_state=cluster_state,
+            study_ids=study_ids,
         )
 
         # Allocate continuous progress bands across active domains over [10%, 95%]
