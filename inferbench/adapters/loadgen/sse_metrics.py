@@ -366,11 +366,9 @@ class LiveAccumulator:
                     "ttft_p95_ms": self.ttfts.pct(95.0),
                     "tpot_p95_ms": self.tpots.pct(95.0),
                     "itl_p95_ms": self.itls.pct(95.0),
-                    "e2e_p95_ms": self.e2es.pct(95.0) if False else None,
                     "phase": "running",
                     "soak_windows": self.soak.recent_windows(12) if self.soak else [],
                 }
-                snap.pop("e2e_p95_ms", None)
         if snap is not None and self.progress_cb is not None:
             try:
                 self.progress_cb(snap)
