@@ -440,7 +440,10 @@ class SqliteOfflineSnapshotStore:
                 sort_expr = "NULL"
             else:
                 sort_expr = col
-            order_sql = f"CASE WHEN {sort_expr} IS NULL THEN 1 ELSE 0 END ASC, {sort_expr} {dir_sql}, instance_id ASC"
+            if dir_sql == "DESC":
+                order_sql = f"{sort_expr} DESC, instance_id ASC"
+            else:
+                order_sql = f"{sort_expr} ASC NULLS LAST, instance_id ASC"
             total = int(
                 conn.execute(
                     f"SELECT COUNT(*) AS cnt FROM mirror_instance_metrics_summary WHERE {where}",
@@ -474,7 +477,8 @@ class SqliteOfflineSnapshotStore:
         max_points: int = 300,
     ) -> dict[str, Any]:
         from inferbench.adapters.export.cluster_metrics_io import (
-            downsample_instance_series,
+            _project_series_point,
+            downsample_instance_series_stream,
             query_series_from_wide_gz,
         )
 
@@ -509,14 +513,45 @@ class SqliteOfflineSnapshotStore:
                     if role:
                         clauses.append("role = ?")
                         params.append(role)
-                    rows = conn.execute(
-                        f"SELECT ts_ns, output_tok_s, output_tok_s_per_gpu, ttft_p95_ms, tpot_p95_ms, "
-                        f"engine_ttft_win_p95_ms, engine_tpot_win_p95_ms, engine_ttft_win_avg_ms, "
-                        f"engine_tpot_win_avg_ms, inst_hbm_peak_pct, engine_kv_cache_usage_pct "
-                        f"FROM mirror_instance_metrics_series WHERE {' AND '.join(clauses)} ORDER BY ts_ns ASC",
+                    cap = max(1, min(1000, int(max_points)))
+                    where_sql = " AND ".join(clauses)
+                    stats_row = conn.execute(
+                        f"SELECT COUNT(*) AS cnt, MIN(ts_ns) AS t_min, MAX(ts_ns) AS t_max "
+                        f"FROM mirror_instance_metrics_series WHERE {where_sql}",
                         tuple(params),
-                    ).fetchall()
-                    points = downsample_instance_series([dict(r) for r in rows], max_points=max_points)
+                    ).fetchone()
+                    total_pts = int(stats_row["cnt"] or 0) if stats_row is not None else 0
+                    if total_pts == 0:
+                        points: list[dict[str, Any]] = []
+                    else:
+                        sql = (
+                            "SELECT ts_ns, output_tok_s, output_tok_s_per_gpu, ttft_p95_ms, tpot_p95_ms, "
+                            "engine_ttft_win_p95_ms, engine_tpot_win_p95_ms, engine_ttft_win_avg_ms, "
+                            "engine_tpot_win_avg_ms, inst_hbm_peak_pct, engine_kv_cache_usage_pct "
+                            f"FROM mirror_instance_metrics_series WHERE {where_sql} ORDER BY ts_ns ASC"
+                        )
+                        if total_pts <= cap:
+                            rows = conn.execute(sql, tuple(params)).fetchall()
+                            points = [_project_series_point(dict(r)) for r in rows]
+                        else:
+                            t_min = int(stats_row["t_min"] or 0)
+                            t_max = int(stats_row["t_max"] or 0)
+                            cur = conn.execute(sql, tuple(params))
+
+                            def _stream_rows() -> Iterator[Mapping[str, Any]]:
+                                try:
+                                    while True:
+                                        chunk = cur.fetchmany(2048)
+                                        if not chunk:
+                                            break
+                                        for row in chunk:
+                                            yield dict(row)
+                                finally:
+                                    cur.close()
+
+                            points = downsample_instance_series_stream(
+                                _stream_rows(), t_min=t_min, t_max=t_max, max_points=cap
+                            )
                     return {
                         "batch_id": snapshot_id,
                         "instance_id": instance_id,

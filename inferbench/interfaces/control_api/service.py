@@ -3365,15 +3365,11 @@ class ControlPlaneService:
             raise KeyError(f"Mirror archive not found on disk: {export_id}")
 
         def _stage() -> dict[str, Any]:
-            def _iter_file() -> Any:
-                with target.open("rb") as rf:
-                    while True:
-                        buf = rf.read(256 * 1024)
-                        if not buf:
-                            break
-                        yield buf
-
-            return self.mirror_importer.stage_stream(_iter_file(), filename=target.name).to_dict()
+            return self.mirror_importer.stage_file(
+                target,
+                filename=target.name,
+                consume_source=False,
+            ).to_dict()
 
         return await asyncio.to_thread(_stage)
 

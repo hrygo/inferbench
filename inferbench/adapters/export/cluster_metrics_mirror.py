@@ -155,36 +155,39 @@ def _parse_bucket_list(raw: Any) -> list[tuple[float | str, float]] | None:
     return out if len(out) >= 2 else None
 
 
-def compute_window_histogram_quantile_ms(
+def _compute_bucket_step_deltas(
     prev_buckets: Sequence[Sequence[Any]] | None,
     curr_buckets: Sequence[Sequence[Any]] | None,
-    *,
-    quantile: float = 0.95,
-    dt_sec: float | None = None,
-    max_rate_gap_sec: float | None = 120.0,
-) -> float | None:
-    """Prometheus histogram_quantile linear interpolation over cumulative bucket deltas (in ms)."""
-    if dt_sec is not None:
-        if dt_sec <= 0.0:
-            return None
-        if max_rate_gap_sec is not None and dt_sec > max_rate_gap_sec:
-            return None
+) -> tuple[list[tuple[float | str, float]] | None, str]:
+    """Compute cumulative bucket deltas for one transition; return (deltas, status)."""
     prev_parsed = _parse_bucket_list(prev_buckets)
     curr_parsed = _parse_bucket_list(curr_buckets)
     if not prev_parsed or not curr_parsed:
-        return None
+        return None, "invalid"
     prev_map = dict(prev_parsed)
+    curr_keys = {b for b, _ in curr_parsed}
+    if curr_keys != set(prev_map):
+        return None, "schema_mismatch"
     deltas: list[tuple[float | str, float]] = []
     last_cum = 0.0
     for bound, curr_cnt in curr_parsed:
-        if bound not in prev_map:
-            return None
         diff = curr_cnt - prev_map[bound]
         if diff < -1e-9:
-            return None  # Counter reset across engine restart
+            return None, "reset"
         clean_diff = max(last_cum, max(0.0, diff))
         last_cum = clean_diff
         deltas.append((bound, clean_diff))
+    if len(deltas) < 2:
+        return None, "invalid"
+    return deltas, "ok"
+
+
+def _quantile_from_cumulative_deltas_ms(
+    deltas: Sequence[tuple[float | str, float]],
+    *,
+    quantile: float = 0.95,
+) -> float | None:
+    """Prometheus histogram_quantile linear interpolation over cumulative bucket deltas (in ms)."""
     if len(deltas) < 2:
         return None
     total_reqs = deltas[-1][1]
@@ -208,6 +211,26 @@ def compute_window_histogram_quantile_ms(
             frac = max(0.0, min(1.0, (rank - prev_cum) / bucket_count))
             return round((lower + (upper - lower) * frac) * 1000.0, 3)
     return round(finite_bounds[-1] * 1000.0, 3)
+
+
+def compute_window_histogram_quantile_ms(
+    prev_buckets: Sequence[Sequence[Any]] | None,
+    curr_buckets: Sequence[Sequence[Any]] | None,
+    *,
+    quantile: float = 0.95,
+    dt_sec: float | None = None,
+    max_rate_gap_sec: float | None = 120.0,
+) -> float | None:
+    """Prometheus histogram_quantile linear interpolation over cumulative bucket deltas (in ms)."""
+    if dt_sec is not None:
+        if dt_sec <= 0.0:
+            return None
+        if max_rate_gap_sec is not None and dt_sec > max_rate_gap_sec:
+            return None
+    deltas, status = _compute_bucket_step_deltas(prev_buckets, curr_buckets)
+    if status != "ok" or not deltas:
+        return None
+    return _quantile_from_cumulative_deltas_ms(deltas, quantile=quantile)
 
 
 def compute_counter_delta_and_rate(
@@ -357,7 +380,9 @@ class _InstanceState:
     prev_tpot_sum: float | None = None
     prev_tpot_cnt: int | None = None
     prev_ttft_buckets: Sequence[Sequence[Any]] | None = None
+    prev_ttft_buckets_ts_ns: int | None = None
     prev_tpot_buckets: Sequence[Sequence[Any]] | None = None
+    prev_tpot_buckets_ts_ns: int | None = None
     prev_retracted: int | None = None
 
 
@@ -391,10 +416,10 @@ class _SummaryAccumulator:
     tpot_p95s: list[float] = field(default_factory=list)
     eng_ttft_p95s: list[float] = field(default_factory=list)
     eng_tpot_p95s: list[float] = field(default_factory=list)
-    first_ttft_buckets: Sequence[Sequence[Any]] | None = None
-    last_ttft_buckets: Sequence[Sequence[Any]] | None = None
-    first_tpot_buckets: Sequence[Sequence[Any]] | None = None
-    last_tpot_buckets: Sequence[Sequence[Any]] | None = None
+    ttft_delta_buckets: dict[float | str, float] | None = None
+    ttft_bucket_schema_changed: bool = False
+    tpot_delta_buckets: dict[float | str, float] | None = None
+    tpot_bucket_schema_changed: bool = False
     eng_ttft_avgs: list[float] = field(default_factory=list)
     eng_tpot_avgs: list[float] = field(default_factory=list)
     prefill_avgs: list[float] = field(default_factory=list)
@@ -413,14 +438,19 @@ class _SummaryAccumulator:
             if ownership == "exclusive" and self.goodput_per_gpu_rates
             else None
         )
-        # Whole-window cumulative histogram difference yields exact engine-side window P95
-        # when no counter reset occurred; otherwise fall back to max of valid sub-window P95s.
-        whole_ttft_p95 = compute_window_histogram_quantile_ms(
-            self.first_ttft_buckets, self.last_ttft_buckets, quantile=0.95, dt_sec=None, max_rate_gap_sec=None
-        )
-        whole_tpot_p95 = compute_window_histogram_quantile_ms(
-            self.first_tpot_buckets, self.last_tpot_buckets, quantile=0.95, dt_sec=None, max_rate_gap_sec=None
-        )
+        def _ordered_whole_p95(
+            delta_map: Mapping[float | str, float] | None, schema_changed: bool
+        ) -> float | None:
+            if schema_changed or not delta_map:
+                return None
+            finite_keys = sorted(k for k in delta_map if isinstance(k, (int, float)))
+            ordered: list[tuple[float | str, float]] = [(k, delta_map[k]) for k in finite_keys]
+            if "+Inf" in delta_map:
+                ordered.append(("+Inf", delta_map["+Inf"]))
+            return _quantile_from_cumulative_deltas_ms(ordered, quantile=0.95)
+
+        whole_ttft_p95 = _ordered_whole_p95(self.ttft_delta_buckets, self.ttft_bucket_schema_changed)
+        whole_tpot_p95 = _ordered_whole_p95(self.tpot_delta_buckets, self.tpot_bucket_schema_changed)
         return {
             "service_id": self.service_id,
             "service_name": self.service_name,
@@ -693,14 +723,44 @@ def materialize_instance_metrics_stream(
                     st.prev_tpot_sum, st.prev_tpot_cnt, tpot_sum, tpot_cnt,
                     dt_sec=dt_sec, max_rate_gap_sec=max_rate_gap_sec,
                 )
-                eng_ttft_p95_ms = compute_window_histogram_quantile_ms(
-                    st.prev_ttft_buckets, ttft_buckets, quantile=0.95,
-                    dt_sec=dt_sec, max_rate_gap_sec=max_rate_gap_sec,
+                ttft_bucket_dt = (
+                    (ts_ns - st.prev_ttft_buckets_ts_ns) / _NS_PER_SEC
+                    if st.prev_ttft_buckets_ts_ns is not None
+                    else None
                 )
-                eng_tpot_p95_ms = compute_window_histogram_quantile_ms(
-                    st.prev_tpot_buckets, tpot_buckets, quantile=0.95,
-                    dt_sec=dt_sec, max_rate_gap_sec=max_rate_gap_sec,
+                tpot_bucket_dt = (
+                    (ts_ns - st.prev_tpot_buckets_ts_ns) / _NS_PER_SEC
+                    if st.prev_tpot_buckets_ts_ns is not None
+                    else None
                 )
+                ttft_step_deltas: list[tuple[float | str, float]] | None = None
+                ttft_step_status = "invalid"
+                eng_ttft_p95_ms: float | None = None
+                if (
+                    st.prev_ttft_buckets is not None
+                    and ttft_buckets is not None
+                    and ttft_bucket_dt is not None
+                    and 0.0 < ttft_bucket_dt <= max_rate_gap_sec
+                ):
+                    ttft_step_deltas, ttft_step_status = _compute_bucket_step_deltas(
+                        st.prev_ttft_buckets, ttft_buckets
+                    )
+                    if ttft_step_status == "ok" and ttft_step_deltas:
+                        eng_ttft_p95_ms = _quantile_from_cumulative_deltas_ms(ttft_step_deltas, quantile=0.95)
+                tpot_step_deltas: list[tuple[float | str, float]] | None = None
+                tpot_step_status = "invalid"
+                eng_tpot_p95_ms: float | None = None
+                if (
+                    st.prev_tpot_buckets is not None
+                    and tpot_buckets is not None
+                    and tpot_bucket_dt is not None
+                    and 0.0 < tpot_bucket_dt <= max_rate_gap_sec
+                ):
+                    tpot_step_deltas, tpot_step_status = _compute_bucket_step_deltas(
+                        st.prev_tpot_buckets, tpot_buckets
+                    )
+                    if tpot_step_status == "ok" and tpot_step_deltas:
+                        eng_tpot_p95_ms = _quantile_from_cumulative_deltas_ms(tpot_step_deltas, quantile=0.95)
                 ret_delta = (
                     max(0, retracted_tot - st.prev_retracted)
                     if (retracted_tot is not None and st.prev_retracted is not None)
@@ -717,8 +777,12 @@ def materialize_instance_metrics_stream(
                 st.prev_ttft_cnt = ttft_cnt
                 st.prev_tpot_sum = tpot_sum
                 st.prev_tpot_cnt = tpot_cnt
-                st.prev_ttft_buckets = ttft_buckets
-                st.prev_tpot_buckets = tpot_buckets
+                if ttft_buckets is not None:
+                    st.prev_ttft_buckets = ttft_buckets
+                    st.prev_ttft_buckets_ts_ns = ts_ns
+                if tpot_buckets is not None:
+                    st.prev_tpot_buckets = tpot_buckets
+                    st.prev_tpot_buckets_ts_ns = ts_ns
                 st.prev_retracted = retracted_tot
 
                 goodput_tok_s: float | None = None
@@ -890,14 +954,26 @@ def materialize_instance_metrics_stream(
                     acc.eng_ttft_p95s.append(eng_ttft_p95_ms)
                 if eng_tpot_p95_ms is not None:
                     acc.eng_tpot_p95s.append(eng_tpot_p95_ms)
-                if ttft_buckets is not None:
-                    if acc.first_ttft_buckets is None:
-                        acc.first_ttft_buckets = ttft_buckets
-                    acc.last_ttft_buckets = ttft_buckets
-                if tpot_buckets is not None:
-                    if acc.first_tpot_buckets is None:
-                        acc.first_tpot_buckets = tpot_buckets
-                    acc.last_tpot_buckets = tpot_buckets
+                if ttft_step_status == "schema_mismatch":
+                    acc.ttft_bucket_schema_changed = True
+                elif ttft_step_status == "ok" and ttft_step_deltas:
+                    if acc.ttft_delta_buckets is None:
+                        acc.ttft_delta_buckets = {b: d for b, d in ttft_step_deltas}
+                    elif set(acc.ttft_delta_buckets) != {b for b, _ in ttft_step_deltas}:
+                        acc.ttft_bucket_schema_changed = True
+                    else:
+                        for b, d in ttft_step_deltas:
+                            acc.ttft_delta_buckets[b] += d
+                if tpot_step_status == "schema_mismatch":
+                    acc.tpot_bucket_schema_changed = True
+                elif tpot_step_status == "ok" and tpot_step_deltas:
+                    if acc.tpot_delta_buckets is None:
+                        acc.tpot_delta_buckets = {b: d for b, d in tpot_step_deltas}
+                    elif set(acc.tpot_delta_buckets) != {b for b, _ in tpot_step_deltas}:
+                        acc.tpot_bucket_schema_changed = True
+                    else:
+                        for b, d in tpot_step_deltas:
+                            acc.tpot_delta_buckets[b] += d
                 if eng_ttft_ms is not None:
                     acc.eng_ttft_avgs.append(eng_ttft_ms)
                 if eng_tpot_ms is not None:

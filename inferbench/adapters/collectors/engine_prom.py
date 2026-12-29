@@ -190,7 +190,7 @@ def _finalize_sparse_buckets(
     if len(ordered_keys) < 2:
         return None
     total = bucket_map[ordered_keys[-1]]
-    if total <= 0.0:
+    if total < 0.0:
         return None
     out: list[list[float | str]] = []
     running_max = 0.0
@@ -529,10 +529,12 @@ def aggregate_engine_metrics(
         hicache_load_back = _add_opt(hicache_load_back, em.hicache_load_back_tokens_total)
         spec_draft_tokens_total = _add_opt(spec_draft_tokens_total, em.spec_draft_tokens_total)
         spec_accepted_tokens_total = _add_opt(spec_accepted_tokens_total, em.spec_accepted_tokens_total)
-        agg_ttft_sum_s = _add_opt_float(agg_ttft_sum_s, em.ttft_sum_s)
-        agg_ttft_count = _add_opt(agg_ttft_count, em.ttft_count)
-        agg_tpot_sum_s = _add_opt_float(agg_tpot_sum_s, em.tpot_sum_s)
-        agg_tpot_count = _add_opt(agg_tpot_count, em.tpot_count)
+        if em.ttft_sum_s is not None and em.ttft_count is not None:
+            agg_ttft_sum_s = _add_opt_float(agg_ttft_sum_s, em.ttft_sum_s)
+            agg_ttft_count = _add_opt(agg_ttft_count, em.ttft_count)
+        if em.tpot_sum_s is not None and em.tpot_count is not None:
+            agg_tpot_sum_s = _add_opt_float(agg_tpot_sum_s, em.tpot_sum_s)
+            agg_tpot_count = _add_opt(agg_tpot_count, em.tpot_count)
         if em.cache_hit_rate is not None:
             cache_hits.append(em.cache_hit_rate)
         if em.kv_cache_usage_pct is not None:

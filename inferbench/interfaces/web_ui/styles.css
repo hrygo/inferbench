@@ -7591,6 +7591,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   font-size: 10px; font-weight: var(--weight-medium); line-height: 1;
   color: var(--ink-tertiary); background: var(--surface-subtle);
   border: 1px solid var(--border-default); vertical-align: middle;
+  white-space: nowrap; flex-shrink: 0;
 }
 .off-basis-tag.is-p95 { color: var(--accent); border-color: var(--border-strong); }
 .offline-series-grid {
@@ -8149,7 +8150,10 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
 .off-latency-val {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1-5);
+  max-width: 100%;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
   font-weight: var(--weight-semibold);
   font-size: var(--text-xs);

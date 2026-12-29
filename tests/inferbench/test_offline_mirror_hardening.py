@@ -814,3 +814,230 @@ const offState = vm.runInContext("offlineState", sandbox);
     )
     assert proc.returncode == 0, f"EGM Node VM test failed: {proc.stderr}\n{proc.stdout}"
 
+
+def test_pr200_review_fixes_histograms_index_sort_stream_series_and_export_stage(tmp_path: Path) -> None:
+    """Verify cold-start/restart/gap histograms, paired agg sum/count, index sort, stream downsample & stage_file."""
+    import asyncio
+    from unittest.mock import patch
+
+    from inferbench.adapters.collectors.engine_prom import (
+        aggregate_engine_metrics,
+        parse_prometheus_text,
+    )
+    from inferbench.adapters.export.cluster_metrics_io import (
+        downsample_instance_series,
+        downsample_instance_series_stream,
+    )
+    from inferbench.adapters.export.cluster_metrics_mirror import materialize_instance_metrics_stream
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+
+    # 1. Cold-start total=0 histogram buckets are preserved for t0 -> t1 first-wave delta P95
+    cold_prom = """
+sglang:time_to_first_token_seconds_bucket{le="0.1"} 0
+sglang:time_to_first_token_seconds_bucket{le="0.5"} 0
+sglang:time_to_first_token_seconds_bucket{le="+Inf"} 0
+sglang:time_to_first_token_seconds_sum 0
+sglang:time_to_first_token_seconds_count 0
+"""
+    cold_snap = parse_prometheus_text(cold_prom)
+    assert cold_snap.ttft_buckets == [[0.1, 0.0], [0.5, 0.0], ["+Inf", 0.0]]
+
+    # 2. First-wave delta + transient None scrape gap + mid-window restart (last >= first)
+    t0 = 1_700_000_000_000_000_000
+    members = [
+        {
+            "service_id": "svc-h",
+            "service_name": "svc-h",
+            "instance_id": "inst-h",
+            "node_id": "node-1",
+            "role": "unified",
+            "physical_device_indices": [0],
+            "metrics_urls": ["http://203.0.113.10:8000/metrics"],
+        }
+    ]
+    raw_rows = [
+        # t0: cold start (0)
+        {
+            "ts_ns": t0,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 0], [0.2, 0], [1.0, 0], ["+Inf", 0]],
+                    "ttft_sum_s": 0.0,
+                    "ttft_count": 0,
+                }
+            ],
+        },
+        # t0+10s: transient missing buckets scrape (must NOT wipe prev_ttft_buckets)
+        {
+            "ts_ns": t0 + 10_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [],
+        },
+        # t0+20s: 100 fast requests (all <= 0.1s -> P95 = 95ms)
+        {
+            "ts_ns": t0 + 20_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 100], [0.2, 100], [1.0, 100], ["+Inf", 100]],
+                    "ttft_sum_s": 5.0,
+                    "ttft_count": 100,
+                }
+            ],
+        },
+        # t0+30s: engine restarted (counters reset to 0)
+        {
+            "ts_ns": t0 + 30_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 0], [0.2, 0], [1.0, 0], ["+Inf", 0]],
+                    "ttft_sum_s": 0.0,
+                    "ttft_count": 0,
+                }
+            ],
+        },
+        # t0+40s: 100 requests after restart, 50 slow in (0.2, 1.0]s
+        # If naively subtracting last-first, deltas would be [0, 0, 50, 50] -> distorted 1000ms.
+        # Summing valid non-reset step deltas gives [150, 150, 200, 200] -> rank=190 -> 0.2 + 0.8*(40/50) = 840ms.
+        {
+            "ts_ns": t0 + 40_000_000_000,
+            "node_id": "node-1",
+            "cards": [],
+            "per_instance": [
+                {
+                    "metrics_url": "http://203.0.113.10:8000/metrics",
+                    "ttft_buckets": [[0.1, 50], [0.2, 50], [1.0, 100], ["+Inf", 100]],
+                    "ttft_sum_s": 40.0,
+                    "ttft_count": 100,
+                }
+            ],
+        },
+    ]
+    wide_gz = tmp_path / "restart_wide.jsonl.gz"
+    summaries, _ = materialize_instance_metrics_stream(
+        iter(raw_rows),
+        service_members=members,
+        run_progress_by_run={},
+        wide_gz_path=wide_gz,
+        summary_csv_path=tmp_path / "restart_summary.csv",
+    )
+    assert len(summaries) == 1
+    assert summaries[0]["engine_ttft_win_p95_ms"] == 840.0
+
+    # 3. aggregate_engine_metrics must accumulate (sum, count) strictly in pairs (skip buckets-only endpoints)
+    buckets_only_prom = """
+vllm:time_to_first_token_seconds_bucket{le="0.1"} 800
+vllm:time_to_first_token_seconds_bucket{le="+Inf"} 1000
+"""
+    sum_count_prom = """
+vllm:time_to_first_token_seconds_sum 50.0
+vllm:time_to_first_token_seconds_count 100
+"""
+    snap_a = parse_prometheus_text(buckets_only_prom)
+    snap_b = parse_prometheus_text(sum_count_prom)
+    with patch(
+        "inferbench.adapters.collectors.engine_prom.fetch_engine_metrics",
+        side_effect=lambda url, **kw: snap_a if ":8001" in url else snap_b,
+    ):
+        agg = aggregate_engine_metrics(("http://203.0.113.10:8001/metrics", "http://203.0.113.10:8002/metrics"))
+    assert agg.ttft_sum_s == 50.0
+    assert agg.ttft_count == 100
+
+    # 4. SQLite sort uses idx_m_inst_metrics_out_tps without TEMP B-TREE, and NULLs stay last in both DESC & ASC
+    # 5. query_instance_series streaming downsampler over > 1000 DB points matches downsample_instance_series
+    import gzip
+    import json
+
+    pts = [
+        {
+            "instance_id": "i-high",
+            "service_id": "s",
+            "node_id": "n1",
+            "role": "unified",
+            "ts_ns": t0 + i * 1_000_000_000,
+            "output_tok_s": float(10 + (i % 7)),
+            "ttft_p95_ms": float(50 + (i % 13)),
+            "engine_kv_cache_usage_pct": float(20 + (i % 11)),
+        }
+        for i in range(1205)
+    ]
+    series_wide_gz = tmp_path / "series_1205.jsonl.gz"
+    with gzip.open(series_wide_gz, "wt", encoding="utf-8") as fh:
+        for p in pts:
+            fh.write(json.dumps(p) + "\n")
+
+    svc = ControlPlaneService(state_dir=tmp_path / "cp-stage", auto_start_fleet_observer=False)
+    try:
+        store = svc.mirror_store
+        store.create_snapshot_from_parsed(
+            snapshot_id="MB-IDX",
+            manifest={"profile": "standard", "counts": {}},
+            archive_sha256="a" * 64,
+            source_filename="idx.tar.gz",
+            imported_by="tester",
+            nodes=[],
+            runtime_snapshots=[],
+            services=[],
+            service_snapshots=[],
+            node_topologies=[],
+            topology_revisions=[],
+            topology_changes=[],
+            global_topology={},
+            rollup_rows=[],
+            raw_rows=[],
+            service_rollup_rows=[],
+            highlight_windows=[],
+            events=[],
+            linked_experiments=[],
+            analysis_summary={},
+            instance_metrics_rows=[
+                {"service_id": "s", "instance_id": "i-low", "node_id": "n1", "output_tok_s_avg": 10.0, "hbm_pct_peak": 40.0},
+                {"service_id": "s", "instance_id": "i-null", "node_id": "n1", "output_tok_s_avg": None, "hbm_pct_peak": None},
+                {"service_id": "s", "instance_id": "i-high", "node_id": "n1", "output_tok_s_avg": 50.0, "hbm_pct_peak": 80.0},
+            ],
+            wide_gz_path=series_wide_gz,
+        )
+        desc_ids = [r["instance_id"] for r in store.query_instance_metrics("MB-IDX", sort="output_tok_s_avg:desc")["items"]]
+        asc_ids = [r["instance_id"] for r in store.query_instance_metrics("MB-IDX", sort="output_tok_s_avg:asc")["items"]]
+        assert desc_ids == ["i-high", "i-low", "i-null"]
+        assert asc_ids == ["i-low", "i-high", "i-null"]
+        with store._mirror_ro_conn("MB-IDX") as (conn, _meta):
+            plan = " ".join(
+                str(r[3])
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT * FROM mirror_instance_metrics_summary ORDER BY output_tok_s_avg DESC, instance_id ASC"
+                ).fetchall()
+            )
+        assert "idx_m_inst_metrics_out_tps" in plan and "TEMP B-TREE" not in plan, plan
+
+        ref = downsample_instance_series(pts, max_points=50)
+        streamed_fn = downsample_instance_series_stream(iter(pts), t_min=pts[0]["ts_ns"], t_max=pts[-1]["ts_ns"], max_points=50)
+        streamed_db = store.query_instance_series("MB-IDX", "i-high", max_points=50)
+        assert len(streamed_fn) <= 50
+        assert streamed_fn == ref
+        assert streamed_db["series_available"] is True
+        assert streamed_db["points"] == ref
+
+        # 6. stage_mirror_from_export delegates to stage_file(consume_source=False) and preserves source archive
+        export_res = svc.create_mirror_export({"mode": "cluster_metrics_only", "profile": "standard"})
+        eid = str(export_res["export_id"])
+        archive_path = Path(str(export_res["archive_path"]))
+        assert archive_path.is_file()
+        with patch.object(svc.mirror_importer, "stage_file", wraps=svc.mirror_importer.stage_file) as spy:
+            staged = asyncio.run(svc.stage_mirror_from_export(eid))
+        assert spy.call_count == 1
+        assert spy.call_args.kwargs.get("consume_source") is False
+        assert staged["status"] == "staged"
+        assert archive_path.is_file()
+    finally:
+        svc.shutdown()
+

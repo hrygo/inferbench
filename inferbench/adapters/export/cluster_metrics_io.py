@@ -175,6 +175,71 @@ def downsample_instance_series(
     return out
 
 
+def downsample_instance_series_stream(
+    rows: Iterator[Mapping[str, Any]],
+    *,
+    t_min: int,
+    t_max: int,
+    max_points: int = 300,
+) -> list[dict[str, Any]]:
+    """Streaming O(max_points) equal-width ts_ns bucket downsampler for ordered ts_ns rows."""
+    cap = max(1, min(1000, int(max_points)))
+    span = max(1, int(t_max) - int(t_min))
+    bucket_width = span / cap
+    max_fields = (
+        "ttft_p95_ms",
+        "engine_ttft_win_p95_ms",
+        "tpot_p95_ms",
+        "engine_tpot_win_p95_ms",
+        "inst_hbm_peak_pct",
+        "engine_kv_cache_usage_pct",
+    )
+    avg_fields = (
+        "engine_ttft_win_avg_ms",
+        "engine_tpot_win_avg_ms",
+        "output_tok_s",
+        "output_tok_s_per_gpu",
+    )
+    buckets: dict[int, dict[str, Any]] = {}
+    for pt in rows:
+        ts_ns = int(pt.get("ts_ns") or 0)
+        b_idx = max(0, min(cap - 1, int((ts_ns - t_min) / bucket_width)))
+        acc = buckets.get(b_idx)
+        if acc is None:
+            acc = {"ts_ns": ts_ns, "max": {}, "avg_sum": {}, "avg_cnt": {}}
+            buckets[b_idx] = acc
+        else:
+            acc["ts_ns"] = ts_ns
+        max_map = acc["max"]
+        for f in max_fields:
+            v = pt.get(f)
+            if v is not None:
+                fv = float(v)
+                prev = max_map.get(f)
+                if prev is None or fv > prev:
+                    max_map[f] = fv
+        sum_map = acc["avg_sum"]
+        cnt_map = acc["avg_cnt"]
+        for f in avg_fields:
+            v = pt.get(f)
+            if v is not None:
+                sum_map[f] = sum_map.get(f, 0.0) + float(v)
+                cnt_map[f] = cnt_map.get(f, 0) + 1
+    out: list[dict[str, Any]] = []
+    for b_idx in sorted(buckets):
+        acc = buckets[b_idx]
+        rep: dict[str, Any] = {"ts_ns": int(acc["ts_ns"])}
+        max_map = acc["max"]
+        for f in max_fields:
+            rep[f] = round(max_map[f], 4) if f in max_map else None
+        sum_map = acc["avg_sum"]
+        cnt_map = acc["avg_cnt"]
+        for f in avg_fields:
+            rep[f] = round(sum_map[f] / cnt_map[f], 4) if cnt_map.get(f, 0) > 0 else None
+        out.append(rep)
+    return out
+
+
 def _project_series_point(pt: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "ts_ns": int(pt.get("ts_ns") or 0),
