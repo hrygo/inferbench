@@ -97,6 +97,9 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
         warmups = extra.get("warmup_requests")
         if warmups is not None and int(warmups) > 0:
             cmd.extend(["--num-warmups", str(int(warmups))])
+        raw_ignore_eos = extra.get("ignore_eos")
+        if raw_ignore_eos is not None and not as_bool(raw_ignore_eos):
+            cmd.append("--disable-ignore-eos")
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:
@@ -134,6 +137,14 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             single_stream_tps = round(float(agg_tps), 2)
         else:
             single_stream_tps = None
+        raw_ignore_eos = spec.extra_params.get("ignore_eos")
+        extra_meta: dict[str, object] = {
+            "ignore_eos_effective": True if raw_ignore_eos is None else as_bool(raw_ignore_eos),
+        }
+        if raw_ignore_eos is None:
+            extra_meta["ignore_eos_note"] = (
+                "sglang_bench defaults to ignore_eos=True unless execution_policy.ignore_eos=False"
+            )
         return NormalizedBenchResult(
             engine=LoadGenEngine.SGLANG_BENCH,
             profile=spec.profile,
@@ -154,6 +165,7 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             e2e_p95_ms=pick_float(raw, "p95_e2e_latency_ms", "e2e_p95_ms"),
             agg_output_tps=agg_tps,
             single_stream_tps=single_stream_tps,
+            extra=extra_meta,
         )
 
     def parse_traces(

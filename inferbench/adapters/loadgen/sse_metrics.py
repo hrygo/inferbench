@@ -16,6 +16,7 @@ from inferbench.adapters.loadgen.parity_metrics import (
     compute_parity_metrics,
 )
 from inferbench.adapters.loadgen.resilience import BoundedReservoir, RollingSoakTracker
+from inferbench.adapters.loadgen.token_audit import build_token_length_audit
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProgressCallback,
@@ -227,6 +228,8 @@ class LiveAccumulator:
         self.total_e2e_ms: float = 0.0
         self.usage_token_count = 0
         self.chunk_fallback_count = 0
+        self.prompt_usage_count = 0
+        self.prompt_estimated_count = 0
         self.tpot_bases: set[str] = set()
         self.itl_bases: set[str] = set()
         self.finish_length = 0
@@ -238,6 +241,9 @@ class LiveAccumulator:
         self.itls = BoundedReservoir(capacity=10_000)
         self.e2es = BoundedReservoir(capacity=10_000)
         self.prefill_tps = BoundedReservoir(capacity=10_000)
+        self.prompt_tokens_res = BoundedReservoir(capacity=10_000)
+        self.usage_prompt_tokens_res = BoundedReservoir(capacity=10_000)
+        self.comp_tokens_res = BoundedReservoir(capacity=10_000)
         self.cold_ttfts = BoundedReservoir(capacity=5_000)
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
         self.first_trace_start_ns: int | None = None
@@ -274,6 +280,13 @@ class LiveAccumulator:
                     self.usage_token_count += 1
                 elif tr.token_count_source == "chunk_fallback":
                     self.chunk_fallback_count += 1
+                if tr.prompt_token_source == "usage":
+                    self.prompt_usage_count += 1
+                    self.usage_prompt_tokens_res.add(float(tr.prompt_tokens))
+                elif tr.prompt_token_source == "estimated":
+                    self.prompt_estimated_count += 1
+                self.prompt_tokens_res.add(float(tr.prompt_tokens))
+                self.comp_tokens_res.add(float(tr.completion_tokens))
                 if tr.tpot_basis:
                     self.tpot_bases.add(tr.tpot_basis)
                 if tr.itl_basis:
@@ -450,6 +463,12 @@ def finalize_trace(
     tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
     cache_hit_tokens = usage_cache_hit_tokens(usage)
     usage_prompt_tokens_val = usage_prompt_tokens(usage)
+    if usage_prompt_tokens_val is not None and usage_prompt_tokens_val > 0:
+        recorded_prompt_tokens = usage_prompt_tokens_val
+        prompt_token_source = "usage"
+    else:
+        recorded_prompt_tokens = req.prompt_tokens_est
+        prompt_token_source = "estimated" if ok else ""
     cache_hit_rate = (
         round(min(1.0, cache_hit_tokens / usage_prompt_tokens_val), 4)
         if cache_hit_tokens is not None and usage_prompt_tokens_val
@@ -461,7 +480,7 @@ def finalize_trace(
         ts_end_ns=ts_end,
         template_id=req.template_id,
         prompt_sha256=prompt_sha,
-        prompt_tokens=req.prompt_tokens_est,
+        prompt_tokens=recorded_prompt_tokens,
         completion_tokens=comp_tokens,
         ttft_ms=ttft_ms,
         tpot_ms=tpot_ms,
@@ -481,6 +500,7 @@ def finalize_trace(
         reasoning_tokens=reasoning_tokens,
         cache_hit_tokens=cache_hit_tokens,
         cache_hit_rate=cache_hit_rate,
+        prompt_token_source=prompt_token_source,
     )
 
 
@@ -520,6 +540,11 @@ def aggregate_bench_result(
         tag_leak = stream_stats.tag_leak
         usage_cnt = stream_stats.usage_token_count
         chunk_fb_cnt = stream_stats.chunk_fallback_count
+        prompt_usage_cnt = stream_stats.prompt_usage_count
+        prompt_est_cnt = stream_stats.prompt_estimated_count
+        audit_prompt_vals: Sequence[int | float] = stream_stats.prompt_tokens_res.values
+        audit_usage_prompt_vals: Sequence[int | float] = stream_stats.usage_prompt_tokens_res.values
+        audit_comp_vals: Sequence[int | float] = stream_stats.comp_tokens_res.values
         tpot_bases = set(stream_stats.tpot_bases)
         itl_bases = set(stream_stats.itl_bases)
     else:
@@ -532,6 +557,11 @@ def aggregate_bench_result(
         total_out_tokens = sum(t.completion_tokens for t in ok_traces)
         usage_cnt = sum(1 for t in ok_traces if t.token_count_source == "usage")
         chunk_fb_cnt = sum(1 for t in ok_traces if t.token_count_source == "chunk_fallback")
+        prompt_usage_cnt = sum(1 for t in ok_traces if t.prompt_token_source == "usage")
+        prompt_est_cnt = sum(1 for t in ok_traces if t.prompt_token_source == "estimated")
+        audit_prompt_vals = [t.prompt_tokens for t in ok_traces]
+        audit_usage_prompt_vals = [t.prompt_tokens for t in ok_traces if t.prompt_token_source == "usage"]
+        audit_comp_vals = [t.completion_tokens for t in ok_traces]
         tpot_bases = {t.tpot_basis for t in ok_traces if t.tpot_basis}
         itl_bases = {t.itl_basis for t in ok_traces if t.itl_basis}
         c_vals = []
@@ -567,6 +597,21 @@ def aggregate_bench_result(
             "usage" if chunk_fb_cnt == 0 else ("chunk_fallback" if usage_cnt == 0 else "mixed")
         )
         extra_out["token_count_source_breakdown"] = {"usage": usage_cnt, "chunk_fallback": chunk_fb_cnt}
+    token_audit = build_token_length_audit(
+        target_prompt_tokens=spec.prompt_tokens,
+        prompt_tokens=audit_prompt_vals,  # type: ignore[arg-type]
+        usage_prompt_tokens=audit_usage_prompt_vals,  # type: ignore[arg-type]
+        completion_tokens=audit_comp_vals,  # type: ignore[arg-type]
+        prompt_usage_count=prompt_usage_cnt,
+        prompt_estimated_count=prompt_est_cnt,
+        profile=spec.profile,
+        planned=planned,
+        ok_traces=() if stream_stats is not None else ok_traces,
+    )
+    if token_audit is not None:
+        extra_out["token_length_audit"] = token_audit
+        if "prompt_token_drift_warning" in token_audit:
+            extra_out["prompt_token_drift_warning"] = token_audit["prompt_token_drift_warning"]
     if tpot_bases or itl_bases:
         def _summarize_basis(bases: set[str]) -> str:
             if not bases:

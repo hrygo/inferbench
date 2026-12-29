@@ -15,6 +15,7 @@ from dataclasses import replace as _replace
 from typing import Any, Collection, Mapping, Sequence
 
 from inferbench.application.atom_catalog_extended import EXTENDED_SCENARIO_RECIPES
+from inferbench.application.atom_catalog_validation import collect_stage_semantic_warnings
 from inferbench.application.atom_definitions import ATOM_CATALOG
 from inferbench.application.atom_definitions import ATOM_CATEGORIES as ATOM_CATEGORIES
 from inferbench.application.engine_capabilities import ENGINE_CAPABILITY_MATRIX as ENGINE_CAPABILITY_MATRIX
@@ -702,6 +703,7 @@ def compose_experiment_spec(
             stages.append(st)
             seq += 1
 
+    compose_warnings.extend(collect_stage_semantic_warnings(stages))
     target_label = service_id or node_id
     default_name = (
         f"{recipe_obj.recipe_id}-{target_label}"

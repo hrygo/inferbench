@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, crc32_session_route
-from inferbench.adapters.loadgen.profiles._common import default_urls
+from inferbench.adapters.loadgen.profiles._common import (
+    build_deterministic_corpus,
+    default_urls,
+    pad_prompt_tokens,
+)
 from inferbench.domain.models import StageSpec
 
 _MAX_TRACE_RECORDS = 100_000
@@ -77,6 +81,7 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
 
     session_turns: dict[str, int] = {}
     session_history: dict[str, list[dict[str, str]]] = {}
+    system_prefix_cache: dict[str, str] = {}
     requests: list[PlannedRequest] = []
 
     for i, rec in enumerate(source):
@@ -102,17 +107,49 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
         template_id = str(rec.get("template_id") or "conversation_replay_trace")
         prefix_key = str(rec.get("prefix_key") or rec.get("shared_prefix") or "default")
 
-        history = session_history.setdefault(
-            session_id,
-            [{"role": "system", "content": f"[{prefix_key}] {system_prompt}"}],
-        )
-        turn_prompt = str(
+        if session_id not in session_history:
+            sys_content = f"[{prefix_key}] {system_prompt}"
+            if prompt_tokens_est >= 64:
+                sys_tokens = min(
+                    max(16, int(prompt_tokens_est * 0.4)),
+                    max(32, int(max(64, spec.prompt_tokens) * 0.4)),
+                )
+                cached_sys = system_prefix_cache.get(prefix_key)
+                if cached_sys is None:
+                    cached_sys = build_deterministic_corpus(
+                        sys_tokens,
+                        seed=_coerce_int(spec.extra_params.get("seed"), 42, minimum=0),
+                        salt=f"replay-sys-{prefix_key}",
+                        domain="prose",
+                    )
+                    system_prefix_cache[prefix_key] = cached_sys
+                sys_content = f"[{prefix_key}] {cached_sys}" if len(cached_sys) >= len(sys_content) else sys_content
+            session_history[session_id] = [{"role": "system", "content": sys_content}]
+        history = session_history[session_id]
+        existing_chars = sum(len(m["content"]) for m in history)
+        if len(history) > 1 and existing_chars >= prompt_tokens_est * 4:
+            # Compact prior user/assistant turns back to the shared system prefix when a
+            # trace repeats or shrinks (sliding window / context compaction) so repeated
+            # cycles never snowball unboundedly past target prompt_tokens_est.
+            history[:] = [history[0]]
+            existing_chars = len(history[0]["content"])
+        target_turn_tokens = max(16, (max(0, prompt_tokens_est * 4 - existing_chars) + 3) // 4)
+        turn_base = str(
             rec.get("prompt_tag")
             or f"[{session_id} turn {turn_idx} est_tokens={prompt_tokens_est}] Continue analysis."
+        )
+        turn_prompt = pad_prompt_tokens(
+            turn_base,
+            target_turn_tokens,
+            seed=_coerce_int(spec.extra_params.get("seed"), 42, minimum=0) + i,
+            salt=f"replay-trace-{session_id}-t{turn_idx}",
+            domain="prose",
         )
         messages = [*history, {"role": "user", "content": turn_prompt}]
         history.append({"role": "user", "content": turn_prompt})
         history.append({"role": "assistant", "content": f"[{session_id} turn {turn_idx} ack]"})
+        actual_est = max(1, sum(len(m["content"]) for m in messages) // 4)
+        effective_est = max(prompt_tokens_est, actual_est) if existing_chars > prompt_tokens_est * 4 else prompt_tokens_est
 
         payload = {
             "model": spec.model,
@@ -127,7 +164,7 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
                 template_id=template_id,
                 worker_url=crc32_session_route(session_id, urls),
                 payload=payload,
-                prompt_tokens_est=prompt_tokens_est,
+                prompt_tokens_est=effective_est,
                 user_id=session_id,
                 turn_idx=turn_idx,
                 is_cold=(turn_idx == 0),
@@ -141,18 +178,27 @@ def _build_synthetic_seeded(spec: StageSpec) -> list[PlannedRequest]:
     urls = default_urls(spec)
     seed = _coerce_int(spec.extra_params.get("seed"), 42, minimum=0)
     sessions = _coerce_int(spec.extra_params.get("sessions"), 8, minimum=1)
-    turns_per_session = _coerce_int(spec.extra_params.get("turns_per_session"), 4, minimum=1)
+    turns_per_session = _coerce_int(
+        spec.extra_params.get("turns_per_session", spec.extra_params.get("turns")),
+        4,
+        minimum=1,
+    )
     system_prompt = str(
         spec.extra_params.get("system_prompt")
         or "Shared enterprise coding assistant prefix for deterministic replay."
     )
     rng = random.Random(seed)
     target_count = max(1, int(spec.num_requests)) if spec.num_requests > 0 else sessions * turns_per_session
+    base_budget = max(64, int(spec.prompt_tokens))
+    sys_tokens = max(32, int(base_budget * 0.35))
+    sys_corpus = build_deterministic_corpus(sys_tokens, seed=seed, salt="replay-shared-system", domain="prose")
+    full_system_prompt = f"{system_prompt}\n\n{sys_corpus}" if len(system_prompt) < sys_tokens * 4 else system_prompt
+    per_turn_budget = max(32, (base_budget - sys_tokens) // max(1, turns_per_session))
 
     # Build a causal turn schedule across sessions while shuffling interleaving deterministically.
     session_next_turn: dict[str, int] = {f"replay_s{idx:03d}": 0 for idx in range(sessions)}
     session_history: dict[str, list[dict[str, str]]] = {
-        sid: [{"role": "system", "content": system_prompt}] for sid in session_next_turn
+        sid: [{"role": "system", "content": full_system_prompt}] for sid in session_next_turn
     }
     session_ids = list(session_next_turn.keys())
 
@@ -163,21 +209,29 @@ def _build_synthetic_seeded(spec: StageSpec) -> list[PlannedRequest]:
             # Wrap cleanly if num_requests exceeds sessions * turns_per_session
             for sid in session_ids:
                 session_next_turn[sid] = 0
-                session_history[sid] = [{"role": "system", "content": system_prompt}]
+                session_history[sid] = [{"role": "system", "content": full_system_prompt}]
             eligible = list(session_ids)
         sid = rng.choice(eligible)
         turn_idx = session_next_turn[sid]
         session_next_turn[sid] = turn_idx + 1
 
-        # Deterministic per-turn prompt size jitter within [0.5x, 1.0x] of spec.prompt_tokens
+        # Deterministic per-turn delta jitter within [0.5x, 1.0x] of per_turn_budget
         jitter_ratio = 0.5 + 0.5 * rng.random()
-        prompt_tokens_est = max(1, int(round(spec.prompt_tokens * jitter_ratio)))
+        turn_tokens = max(16, int(round(per_turn_budget * jitter_ratio)))
 
         history = session_history[sid]
-        user_msg = f"[{sid} turn {turn_idx} seed={seed} est_tokens={prompt_tokens_est}] Follow-up step."
+        user_base = f"[{sid} turn {turn_idx} seed={seed} est_tokens={turn_tokens}] Follow-up step."
+        user_msg = pad_prompt_tokens(
+            user_base,
+            turn_tokens,
+            seed=seed + i,
+            salt=f"replay-syn-{sid}-t{turn_idx}",
+            domain="prose",
+        )
         messages = [*history, {"role": "user", "content": user_msg}]
         history.append({"role": "user", "content": user_msg})
         history.append({"role": "assistant", "content": f"[{sid} turn {turn_idx} reply]"})
+        prompt_tokens_est = max(1, sum(len(m["content"]) for m in messages) // 4)
 
         payload = {
             "model": spec.model,
