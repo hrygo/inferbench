@@ -56,7 +56,16 @@ def collect_stage_semantic_warnings(stages: Sequence[Mapping[str, Any]]) -> list
         extra = stage.get("extra_params") if isinstance(stage.get("extra_params"), Mapping) else {}
         conc = _positive_int(stage.get("concurrency")) or 1
         req_rate = _positive_float(extra.get("request_rate"))
-        if profile not in _NON_OPEN_LOOP_PROFILES and req_rate > 0 and (conc <= 1 or conc < req_rate):
+        raw_unb = extra.get("open_loop_unbounded")
+        ol_unbounded = raw_unb is True or str(raw_unb or "").strip().lower() in ("1", "true", "yes", "on")
+        ol_max_inf = _positive_int(extra.get("open_loop_max_in_flight"))
+        if (
+            profile not in _NON_OPEN_LOOP_PROFILES
+            and req_rate > 0
+            and not ol_unbounded
+            and not (ol_max_inf >= req_rate)
+            and (conc <= 1 or conc < req_rate)
+        ):
             warnings.append(
                 f"Stage {stage_name!r}: open-loop request_rate={req_rate:g} rps with concurrency={conc} "
                 "may cap client dispatch and distort tail latency; raise concurrency if pure open-loop arrival is intended."

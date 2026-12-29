@@ -471,6 +471,12 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                     elif atom_id == "poisson_burst_arrival":
                         ov["num_requests"] = 8
                         ov["extra_params"] = {"request_rate": 50.0}
+                    elif atom_id == "slo_knee_point_finder":
+                        ov["num_requests"] = 4
+                        ov["extra_params"] = {
+                            "probe_requests_per_step": 4,
+                            "rate_bounds": [20.0, 60.0],
+                        }
                     elif atom_id == "soak_endurance_stability":
                         ov["num_requests"] = 8
                         ov["extra_params"] = {

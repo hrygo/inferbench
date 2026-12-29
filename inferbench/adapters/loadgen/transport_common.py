@@ -17,7 +17,7 @@ from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
 )
 from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, attach_routing_metadata
-from inferbench.adapters.loadgen.soak_runtime import SoakSessionState
+from inferbench.adapters.loadgen.soak_runtime import SoakSessionState, should_enable_soak_mode
 from inferbench.domain.models import StageSpec
 
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -536,6 +536,7 @@ class TransportExecutionContext:
     cb: CircuitBreaker | None
     pacer: PoissonPacer | None
     soak_state: SoakSessionState
+    soak_enabled: bool = False
 
 
 def init_execution_context(
@@ -579,7 +580,12 @@ def init_execution_context(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    soak_state = SoakSessionState(spec=spec, duration_sec=duration_sec, checkpoint_store=checkpoint_store)
+    soak_enabled = should_enable_soak_mode(spec, resolved_profile=spec.profile)
+    soak_state = SoakSessionState(
+        spec=spec,
+        duration_sec=duration_sec,
+        checkpoint_store=checkpoint_store if soak_enabled else None,
+    )
     return TransportExecutionContext(
         timeout_sec=timeout_sec,
         read_timeout=read_timeout,
@@ -594,6 +600,7 @@ def init_execution_context(
         cb=cb,
         pacer=build_pacer(spec),
         soak_state=soak_state,
+        soak_enabled=soak_enabled,
     )
 
 
@@ -613,6 +620,7 @@ def finalize_execution_meta(
     prefix_prime_sec: float = 0.0,
     prefix_prime_ok_count: int | None = None,
     aborted: bool = False,
+    open_loop_pacing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble standardized transport result metadata shared by httpx2 and urllib paths."""
     meta: dict[str, Any] = {
@@ -636,6 +644,8 @@ def finalize_execution_meta(
     if measurement_wall_sec is not None:
         meta["_measurement_wall_sec"] = measurement_wall_sec
     meta = attach_routing_metadata(meta, prepared)
+    if open_loop_pacing is not None:
+        meta["open_loop_pacing"] = open_loop_pacing
     if lag_summary is not None:
         meta["event_loop_lag"] = lag_summary
         if bool(lag_summary.get("saturated")):
@@ -645,7 +655,7 @@ def finalize_execution_meta(
         meta["stream_options_fallback_count"] = int(stream_options_fallback_count)
     if total_comp_tokens > 0 and reasoning_tokens > 0:
         meta["reasoning_tokens_ratio"] = round(reasoning_tokens / total_comp_tokens, 4)
-    if ctx.duration_sec > 0 and acc is not None and acc.soak is not None:
+    if ctx.soak_enabled and ctx.duration_sec > 0 and acc is not None and acc.soak is not None:
         windows, drift = acc.soak.finalize()
         meta["soak_windows"] = windows
         meta["soak_drift"] = drift

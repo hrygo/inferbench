@@ -49,6 +49,7 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             raise ValueError("extra_params.ready_check_timeout_sec must be a number") from exc
 
         out_file = out_dir / "sglang_bench_result.jsonl"
+        unbounded = as_bool(extra.get("open_loop_unbounded"))
         cmd = [
             "--backend",
             "sglang-oai-chat",
@@ -60,18 +61,22 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             dataset_name,
             "--num-prompts",
             str(spec.num_requests),
-            "--max-concurrency",
-            str(spec.concurrency),
-            "--random-input-len",
-            str(spec.prompt_tokens),
-            "--random-output-len",
-            str(spec.max_tokens),
-            "--ready-check-timeout-sec",
-            str(ready_timeout),
-            "--disable-tqdm",
-            "--output-file",
-            str(out_file),
         ]
+        if not unbounded:
+            cmd.extend(["--max-concurrency", str(spec.concurrency)])
+        cmd.extend(
+            [
+                "--random-input-len",
+                str(spec.prompt_tokens),
+                "--random-output-len",
+                str(spec.max_tokens),
+                "--ready-check-timeout-sec",
+                str(ready_timeout),
+                "--disable-tqdm",
+                "--output-file",
+                str(out_file),
+            ]
+        )
         if tokenizer_path:
             cmd.extend(["--tokenizer", tokenizer_path])
         if dataset_path:
@@ -145,6 +150,8 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             extra_meta["ignore_eos_note"] = (
                 "sglang_bench defaults to ignore_eos=True unless execution_policy.ignore_eos=False"
             )
+        if as_bool(spec.extra_params.get("open_loop_unbounded")):
+            extra_meta["open_loop_unbounded"] = True
         return NormalizedBenchResult(
             engine=LoadGenEngine.SGLANG_BENCH,
             profile=spec.profile,

@@ -614,7 +614,7 @@
           },
           "execution_policy": {
             "type": "object",
-            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, cache_cleanup_mode, cache_cleanup_on_failure, cache_cleanup_verify_metrics, cache_cleanup_cooldown_sec, cache_cleanup_timeout_sec, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos [aligned across httpx, sglang_bench (--disable-ignore-eos when false), vllm_bench (--ignore-eos when true), and evalscope (--extra-args ignore_eos=true)], temperature, seed, disable_thinking, chat_template_kwargs, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
+            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, cache_cleanup_mode, cache_cleanup_on_failure, cache_cleanup_verify_metrics, cache_cleanup_cooldown_sec, cache_cleanup_timeout_sec, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos [aligned across httpx, sglang_bench (--disable-ignore-eos when false), vllm_bench (--ignore-eos when true), and evalscope (--extra-args ignore_eos=true)], temperature, seed, disable_thinking, chat_template_kwargs, steady_state_window_mode [off|trim_pct|full_concurrency], steady_state_trim_pct [0.0..0.35], open_loop_max_in_flight [1..65535], open_loop_unbounded, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
           },
           "strict_policy": {
             "type": "boolean",

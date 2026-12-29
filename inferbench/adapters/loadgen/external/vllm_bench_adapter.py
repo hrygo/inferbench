@@ -31,6 +31,7 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         require_bench_tokenizer(spec, tokenizer_path=tokenizer_path, engine_name=self.engine_name.value)
         dataset_name = str(extra.get("dataset_name") or "random").strip()
         dataset_path = str(extra.get("dataset_path") or "").strip()
+        unbounded = as_bool(extra.get("open_loop_unbounded"))
         cmd = [
             "bench",
             "serve",
@@ -42,18 +43,22 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             dataset_name,
             "--num-prompts",
             str(spec.num_requests),
-            "--max-concurrency",
-            str(spec.concurrency),
-            "--random-input-len",
-            str(spec.prompt_tokens),
-            "--random-output-len",
-            str(spec.max_tokens),
-            "--save-result",
-            "--result-dir",
-            str(out_dir),
-            "--result-filename",
-            "vllm_bench_result.json",
         ]
+        if not unbounded:
+            cmd.extend(["--max-concurrency", str(spec.concurrency)])
+        cmd.extend(
+            [
+                "--random-input-len",
+                str(spec.prompt_tokens),
+                "--random-output-len",
+                str(spec.max_tokens),
+                "--save-result",
+                "--result-dir",
+                str(out_dir),
+                "--result-filename",
+                "vllm_bench_result.json",
+            ]
+        )
         if as_bool(extra.get("save_detailed", True)):
             cmd.append("--save-detailed")
         if tokenizer_path:
@@ -133,6 +138,8 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         extra_meta: dict[str, object] = {
             "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
         }
+        if as_bool(spec.extra_params.get("open_loop_unbounded")):
+            extra_meta["open_loop_unbounded"] = True
         if out_tps is None and agg_tps is not None:
             extra_meta["agg_tps_includes_input"] = True
         return NormalizedBenchResult(

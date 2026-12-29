@@ -1,13 +1,60 @@
-"""Unified soak checkpoint & sequence-watermark runtime shared by httpx2 and urllib paths."""
-
 from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.loadgen.resilience import SoakCheckpointStore
+from inferbench.adapters.loadgen.resilience import (
+    SoakCheckpointStore,
+    StreamingTraceWriter,
+    capture_process_resource_snapshot,
+)
 from inferbench.domain.models import StageSpec
+
+
+def should_enable_soak_mode(spec: StageSpec, *, resolved_profile: str | None = None) -> bool:
+    """Return True only when 24h soak checkpoints/rolling drift should be active."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    dur = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
+    if dur <= 0:
+        return False
+    raw_flag = extra.get("enable_soak_checkpoint")
+    if raw_flag is not None:
+        if isinstance(raw_flag, bool):
+            return raw_flag
+        return str(raw_flag).strip().lower() in ("1", "true", "yes", "on")
+    prof = str(resolved_profile or spec.profile or "").strip()
+    return prof in ("soak_endurance", "soak")
+
+
+def prepare_soak_artifacts(
+    spec: StageSpec,
+    *,
+    resolved_profile: str,
+    work_dir: Path,
+    job_id: str,
+) -> tuple[StreamingTraceWriter | None, SoakCheckpointStore | None, dict[str, Any] | None, list[Path]]:
+    """Initialize streaming trace writer, checkpoint store, and resource baseline for soak stages."""
+    if not should_enable_soak_mode(spec, resolved_profile=resolved_profile):
+        return None, None, None, []
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or spec.stage_name))[:48]
+    writer = StreamingTraceWriter(work_dir / f"soak_traces_{safe}.jsonl.gz")
+    cp_raw = str(spec.extra_params.get("checkpoint_path") or "").strip()
+    work_root = work_dir.resolve()
+    if cp_raw:
+        candidate = Path(cp_raw)
+        if not candidate.is_absolute():
+            candidate = work_dir / candidate
+        cp_path = candidate.resolve()
+        if cp_path == work_root or work_root not in cp_path.parents:
+            raise ValueError("checkpoint_path must stay inside work_dir")
+    else:
+        cp_path = (work_dir / f"soak_checkpoint_{safe}.json").resolve()
+    checkpoint_store = SoakCheckpointStore(cp_path)
+    cp_extra_dirs: list[Path] = []
+    res_before = capture_process_resource_snapshot(work_dir, extra_dirs=cp_extra_dirs)
+    return writer, checkpoint_store, res_before, cp_extra_dirs
 
 
 class SoakSessionState:

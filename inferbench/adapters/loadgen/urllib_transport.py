@@ -12,6 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError
+from inferbench.adapters.loadgen.open_loop_scheduler import (
+    build_open_loop_schedule,
+    resolve_open_loop_max_in_flight,
+    summarize_open_loop_pacing,
+)
 from inferbench.adapters.loadgen.parity_metrics import LOGPROBS_PREFIX
 from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
@@ -78,8 +83,16 @@ def execute_urllib(
         default_timeout_sec=120.0,
         routing_policy=prepared.policy,
     )
+    schedule = build_open_loop_schedule(spec)
+    ol_cap, ol_policy = (
+        resolve_open_loop_max_in_flight(spec) if schedule is not None else (conc, "closed_loop")
+    )
+    anchor_box = [time.monotonic(), time.time_ns()]
     local_stop = threading.Event()
     totals_lock = threading.Lock()
+    ol_sched_times: list[float] = []
+    ol_disp_times: list[float] = []
+    ol_inf = [0, 0]  # [current, max_observed]
     totals = {
         "comp": 0,
         "reasoning": 0,
@@ -90,10 +103,43 @@ def execute_urllib(
     def _send_one(req: PlannedRequest, *, record_trace: bool = True, probe_seq: int = 0) -> RequestTraceRecord:
         if stop_ev.is_set():
             return aborted_trace(req)
-        if ctx.pacer is not None and record_trace:
-            delay = ctx.pacer.reserve_delay()
+        sched_mono: float | None = None
+        sched_ns: int | None = None
+        if schedule is not None and record_trace:
+            sched_mono, sched_ns = schedule.reserve_slot(float(anchor_box[0]), int(anchor_box[1]))
+            delay = sched_mono - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
+            disp_now = time.monotonic()
+            with totals_lock:
+                ol_sched_times.append(sched_mono)
+                ol_disp_times.append(disp_now)
+                ol_inf[0] += 1
+                if ol_inf[0] > ol_inf[1]:
+                    ol_inf[1] = ol_inf[0]
+        try:
+            return _send_one_inner(
+                req,
+                record_trace=record_trace,
+                probe_seq=probe_seq,
+                sched_mono=sched_mono,
+                sched_ns=sched_ns,
+            )
+        finally:
+            if schedule is not None and record_trace:
+                with totals_lock:
+                    ol_inf[0] = max(0, ol_inf[0] - 1)
+
+    def _send_one_inner(
+        req: PlannedRequest,
+        *,
+        record_trace: bool = True,
+        probe_seq: int = 0,
+        sched_mono: float | None = None,
+        sched_ns: int | None = None,
+    ) -> RequestTraceRecord:
+        if stop_ev.is_set():
+            return aborted_trace(req)
         if record_trace:
             pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0) if isinstance(req.extra, dict) else 0
             if pause_ms > 0 and req.turn_idx > 0:
@@ -118,6 +164,7 @@ def execute_urllib(
                 is_non_stream_json = endpoint_path in ("/v1/embeddings", "/v1/rerank") or req_body_dict.get("stream") is False
                 ts_start, t_start = time.time_ns(), time.monotonic()
                 first_token_t: float | None = None
+                first_token_ts_ns: int | None = None
                 token_times: list[float] = []
                 content_chunks: list[str] = []
                 tool_call_acc: dict[int, dict[str, Any]] = {}
@@ -147,6 +194,7 @@ def execute_urllib(
                                 else:
                                     now_t = time.monotonic()
                                     first_token_t = now_t
+                                    first_token_ts_ns = time.time_ns()
                                     token_times.append(now_t)
                                     finish_reason = "stop"
                                     usage = {"prompt_tokens": p_tok or req.prompt_tokens_est, "completion_tokens": out_tok}
@@ -174,6 +222,7 @@ def execute_urllib(
                                     now_t = time.monotonic()
                                     if first_token_t is None:
                                         first_token_t = now_t
+                                        first_token_ts_ns = time.time_ns()
                                     token_times.append(now_t)
                                 if frame.finish_reason:
                                     finish_reason = frame.finish_reason
@@ -242,6 +291,10 @@ def execute_urllib(
                 err_code=err_code,
                 usage=usage,
                 tool_calls=final_tool_calls,
+                first_token_ts_ns=first_token_ts_ns,
+                scheduled_start_ns=sched_ns,
+                dispatch_start_ns=ts_start,
+                scheduled_mono=sched_mono,
             )
             if attempt < ctx.max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
                 time.sleep(backoff_fn(attempt))
@@ -276,6 +329,7 @@ def execute_urllib(
             window_sec=ctx.window_sec,
             progress_cb=progress_cb,
             prior_elapsed_sec=0.0,
+            enable_soak=ctx.soak_enabled,
         )
         if (ctx.duration_sec > 0 or progress_cb is not None)
         else None
@@ -324,6 +378,8 @@ def execute_urllib(
                     prefix_prime_ok += 1
             prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
         measurement_started = time.monotonic()
+        anchor_box[0] = measurement_started
+        anchor_box[1] = time.time_ns()
         if acc is not None:
             acc.t0 = measurement_started
         if ctx.duration_sec > 0 and acc is not None:
@@ -354,8 +410,9 @@ def execute_urllib(
                     if not _record_cb(tr):
                         break
 
-            with ThreadPoolExecutor(max_workers=max(1, conc)) as pool:
-                futs = [pool.submit(_soak_worker) for _ in range(max(1, conc))]
+            dur_workers = max(1, min(ol_cap, 256) if schedule is not None else conc)
+            with ThreadPoolExecutor(max_workers=dur_workers) as pool:
+                futs = [pool.submit(_soak_worker) for _ in range(dur_workers)]
                 for fut in futs:
                     fut.result()
             _maybe_save_urllib_cp(force=True)
@@ -505,12 +562,31 @@ def execute_urllib(
                     if not _record_cb(tr):
                         break
 
-            worker_n = max(1, min(conc, len(planned) or 1))
+            batch_cap = min(ol_cap, 256) if schedule is not None else conc
+            worker_n = max(1, min(batch_cap, len(planned) or 1))
             with ThreadPoolExecutor(max_workers=worker_n) as pool:
                 futs = [pool.submit(_batch_worker) for _ in range(worker_n)]
                 for fut in futs:
                     fut.result()
         measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
+
+    open_loop_pacing: dict[str, Any] | None = None
+    if schedule is not None and ol_disp_times:
+        s_span = max(0.0, max(ol_sched_times) - min(ol_sched_times)) if len(ol_sched_times) >= 2 else 0.0
+        d_span = max(0.0, max(ol_disp_times) - min(ol_disp_times)) if len(ol_disp_times) >= 2 else 0.0
+        open_loop_pacing = summarize_open_loop_pacing(
+            target_rps=schedule.rate_rps,
+            traces=traces,
+            dispatched_count=len(ol_disp_times),
+            scheduled_span_sec=s_span,
+            dispatch_span_sec=d_span,
+            duration_sec=ctx.soak_state.remaining_duration_sec if ctx.duration_sec > 0 else 0.0,
+            measurement_wall_sec=measurement_wall_sec or 0.0,
+            open_loop_max_in_flight=ol_cap,
+            in_flight_policy=ol_policy,
+            max_in_flight_observed=ol_inf[1],
+            throttled_request_count=1 if ol_inf[1] >= ol_cap and schedule.rate_rps > ol_cap else 0,
+        )
 
     meta = finalize_execution_meta(
         transport="urllib_threadpool",
@@ -526,5 +602,6 @@ def execute_urllib(
         prefix_prime_sec=prefix_prime_sec,
         prefix_prime_ok_count=prefix_prime_ok if ctx.prefix_prime_reqs else None,
         aborted=stop_ev.is_set(),
+        open_loop_pacing=open_loop_pacing,
     )
     return traces, meta

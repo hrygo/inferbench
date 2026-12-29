@@ -200,6 +200,7 @@ _ALLOWED_STAGE_OVERRIDE_KEYS: frozenset[str] = frozenset(
         "num_requests",
         "prompt_tokens",
         "max_tokens",
+        "duration_sec",
         "engine",
         "model",
         "estimated_duration_sec",
@@ -512,6 +513,10 @@ def compose_experiment_spec(
                 "chat_template_kwargs",
                 "warmup_use_cache_salt",
                 "allow_fallback_httpx",
+                "steady_state_window_mode",
+                "steady_state_trim_pct",
+                "open_loop_max_in_flight",
+                "open_loop_unbounded",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
@@ -550,11 +555,25 @@ def compose_experiment_spec(
                 eff_ttft = int(round(float(extra.get("slo_ttft_ms", 2000.0))))
                 eff_tpot = int(round(float(extra.get("slo_tpot_ms", 50.0))))
                 extra["goodput"] = f"ttft:{eff_ttft} tpot:{eff_tpot}"
+            if "duration_sec" in merged_ov and merged_ov["duration_sec"] is not None:
+                try:
+                    raw_dur_ov = float(merged_ov["duration_sec"])
+                except (TypeError, ValueError):
+                    raw_dur_ov = -1.0
+                if raw_dur_ov < 0 or isinstance(merged_ov["duration_sec"], bool):
+                    _record_override_issue(
+                        f"duration_sec for {stage_ov_key!r} must be >= 0, got {merged_ov['duration_sec']!r}",
+                        strict=strict_policy,
+                        warnings_out=compose_warnings,
+                    )
+                elif raw_dur_ov > 0 and not is_utility and tmpl.profile != "slo_knee_point_finder":
+                    extra["duration_sec"] = int(raw_dur_ov) if raw_dur_ov.is_integer() else raw_dur_ov
             if tmpl.profile == "soak_endurance":
                 if (
                     "duration_sec" not in atom_extra_ov
                     and "duration_sec" not in custom_extra_ov
                     and "duration_sec" not in stage_extra_ov
+                    and "duration_sec" not in merged_ov
                     and "soak_duration_sec" in policy
                 ):
                     extra["duration_sec"] = int(policy["soak_duration_sec"])
@@ -565,6 +584,18 @@ def compose_experiment_spec(
                     and "window_sec" not in stage_extra_ov
                 ):
                     extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
+            if (
+                tmpl.profile == "slo_knee_point_finder"
+                and "probe_requests_per_step" in extra
+                and "probe_requests_per_step" not in atom_extra_ov
+                and "probe_requests_per_step" not in custom_extra_ov
+                and "probe_requests_per_step" not in stage_extra_ov
+                and abs(eff_sample_scale - 1.0) > 1e-6
+            ):
+                extra["probe_requests_per_step"] = max(
+                    tmpl.min_requests,
+                    int(round(int(extra["probe_requests_per_step"]) * eff_sample_scale)),
+                )
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
             extra["routing_sensitivity"] = atom.routing_sensitivity
@@ -614,8 +645,8 @@ def compose_experiment_spec(
             est_dur = int(merged_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
             if tmpl.profile == "cache_cleanup":
                 est_dur += int(policy.get("cache_cleanup_cooldown_sec", 0) or 0)
-            if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
-                est_dur = max(est_dur, int(extra["duration_sec"]))
+            if not is_probe and tmpl.profile != "slo_knee_point_finder" and float(extra.get("duration_sec", 0) or 0) > 0:
+                est_dur = max(est_dur, int(round(float(extra["duration_sec"]))))
 
             st: dict[str, Any] = {
                 "seq_no": seq,

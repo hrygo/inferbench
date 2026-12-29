@@ -37,12 +37,17 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "cache_cleanup_verify_metrics",
         "cache_cleanup_cooldown_sec",
         "cache_cleanup_timeout_sec",
+        "steady_state_window_mode",
+        "steady_state_trim_pct",
+        "open_loop_max_in_flight",
+        "open_loop_unbounded",
     }
 )
 
 _FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
 _CACHE_CLEANUP_MODES = ("off", "between_stages", "between_atoms", "before_cold_stage")
 _CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
+_STEADY_STATE_WINDOW_MODES = ("off", "trim_pct", "full_concurrency")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -53,6 +58,7 @@ _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("soak_duration_sec", 60, 86400),
     ("retracted_delta_abort_max", 0, 100_000),
     ("cache_cleanup_cooldown_sec", 0, 120),
+    ("open_loop_max_in_flight", 1, 65_535),
 )
 
 _FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
@@ -61,6 +67,7 @@ _FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
     ("read_timeout_sec", 1.0, 3600.0),
     ("temperature", 0.0, 2.0),
     ("cache_cleanup_timeout_sec", 1.0, 120.0),
+    ("steady_state_trim_pct", 0.0, 0.35),
 )
 
 _BOOL_KEYS: tuple[str, ...] = (
@@ -71,6 +78,7 @@ _BOOL_KEYS: tuple[str, ...] = (
     "flush_cache_between_stages",
     "allow_fallback_httpx",
     "cache_cleanup_verify_metrics",
+    "open_loop_unbounded",
 )
 
 
@@ -111,6 +119,10 @@ class ExecutionPolicy:
     cache_cleanup_verify_metrics: bool | None = None
     cache_cleanup_cooldown_sec: int | None = None
     cache_cleanup_timeout_sec: float | None = None
+    steady_state_window_mode: str | None = None
+    steady_state_trim_pct: float | None = None
+    open_loop_max_in_flight: int | None = None
+    open_loop_unbounded: bool | None = None
 
     @classmethod
     def from_mapping(
@@ -227,6 +239,20 @@ class ExecutionPolicy:
                     warnings_out.append(msg)
             else:
                 kwargs["cache_cleanup_on_failure"] = cc_fail
+
+        if _is_present(src.get("steady_state_window_mode")):
+            ss_mode = str(src["steady_state_window_mode"]).strip().lower()
+            if ss_mode not in _STEADY_STATE_WINDOW_MODES:
+                msg = (
+                    f"Invalid execution_policy.steady_state_window_mode {src['steady_state_window_mode']!r}; "
+                    f"supported={list(_STEADY_STATE_WINDOW_MODES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["steady_state_window_mode"] = ss_mode
 
         if recipe_id == "soak_24h_unattended":
             kwargs.setdefault("soak_duration_sec", 86400)

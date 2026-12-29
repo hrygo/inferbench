@@ -14,6 +14,7 @@ from inferbench.adapters.loadgen.parity_metrics import (
     compute_embedding_rerank_summary,
     compute_lora_adapter_metrics,
     compute_parity_metrics,
+    compute_template_breakdown,
 )
 from inferbench.adapters.loadgen.resilience import BoundedReservoir, RollingSoakTracker
 from inferbench.adapters.loadgen.token_audit import build_token_length_audit
@@ -31,6 +32,10 @@ from inferbench.domain.models import (
     StageSpec,
 )
 from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
+from inferbench.domain.steady_state import (
+    classify_sample_confidence,
+    compute_steady_state_summary,
+)
 
 
 @dataclass(frozen=True)
@@ -213,6 +218,7 @@ class LiveAccumulator:
         window_sec: float,
         progress_cb: ProgressCallback | None,
         prior_elapsed_sec: float = 0.0,
+        enable_soak: bool = True,
     ) -> None:
         self.t0 = time.monotonic()
         self.prior_elapsed_sec = max(0.0, float(prior_elapsed_sec))
@@ -254,7 +260,7 @@ class LiveAccumulator:
                 planned_duration_sec=self.duration_sec,
                 prior_elapsed_sec=self.prior_elapsed_sec,
             )
-            if self.duration_sec > 0
+            if (self.duration_sec > 0 and enable_soak)
             else None
         )
         self.win_sec = 15.0
@@ -417,11 +423,36 @@ def finalize_trace(
     err_code: str,
     usage: dict[str, Any] | None = None,
     tool_calls: Sequence[Mapping[str, Any]] | None = None,
+    first_token_ts_ns: int | None = None,
+    scheduled_start_ns: int | None = None,
+    dispatch_start_ns: int | None = None,
+    scheduled_mono: float | None = None,
+    t_end_override: float | None = None,
+    ts_end_override: int | None = None,
 ) -> RequestTraceRecord:
-    t_end, ts_end = time.monotonic(), time.time_ns()
-    e2e_ms = round((t_end - t_start) * 1000.0, 2)
-    ttft_ms = round((first_token_t - t_start) * 1000.0, 2) if first_token_t is not None else None
+    t_end = float(t_end_override) if t_end_override is not None else time.monotonic()
+    ts_end = int(ts_end_override) if ts_end_override is not None else time.time_ns()
+    e2e_ms = round(max(0.0, (t_end - t_start) * 1000.0), 2)
+    ttft_ms = round(max(0.0, (first_token_t - t_start) * 1000.0), 2) if first_token_t is not None else None
     ok = not err_code and 200 <= http_status < 300
+    eff_dispatch_ns = int(dispatch_start_ns) if dispatch_start_ns is not None else int(ts_start)
+    if first_token_ts_ns is not None:
+        rec_ft_ns: int | None = int(first_token_ts_ns)
+    elif first_token_t is not None:
+        rec_ft_ns = int(ts_start) + max(0, int(round((first_token_t - t_start) * 1_000_000_000.0)))
+    else:
+        rec_ft_ns = None
+    server_ttft_ms = ttft_ms if (ok and ttft_ms is not None) else None
+    client_queue_delay_ms: float | None = None
+    if scheduled_mono is not None:
+        client_queue_delay_ms = round(max(0.0, (t_start - float(scheduled_mono)) * 1000.0), 2)
+    elif scheduled_start_ns is not None:
+        client_queue_delay_ms = round(max(0.0, (eff_dispatch_ns - int(scheduled_start_ns)) / 1_000_000.0), 2)
+    scheduled_ttft_ms = (
+        round(server_ttft_ms + (client_queue_delay_ms or 0.0), 2)
+        if (ok and server_ttft_ms is not None and (scheduled_mono is not None or scheduled_start_ns is not None))
+        else None
+    )
     usage_tokens = usage_completion_tokens(usage)
     reasoning_tokens = usage_reasoning_tokens(usage)
     if usage_tokens is not None:
@@ -501,6 +532,12 @@ def finalize_trace(
         cache_hit_tokens=cache_hit_tokens,
         cache_hit_rate=cache_hit_rate,
         prompt_token_source=prompt_token_source,
+        scheduled_start_ns=int(scheduled_start_ns) if scheduled_start_ns is not None else None,
+        dispatch_start_ns=eff_dispatch_ns,
+        first_token_ts_ns=rec_ft_ns,
+        client_queue_delay_ms=client_queue_delay_ms,
+        server_ttft_ms=server_ttft_ms,
+        scheduled_ttft_ms=scheduled_ttft_ms,
     )
 
 
@@ -586,6 +623,7 @@ def aggregate_bench_result(
         empty_cnt = sum(1 for t in ok_traces if t.content_empty)
         tag_leak = sum(1 for t in ok_traces if t.tag_leak_flag)
 
+    extra_out["sample_confidence"] = classify_sample_confidence(ok_cnt)
     extra_out["cold_warm_evidence"] = {
         "basis": "response_usage_cache_hit_tokens",
         "cold_count": cold_evidence_count,
@@ -629,111 +667,79 @@ def aggregate_bench_result(
     if ttft_cold_p95 is not None and ttft_warm_p95 is not None and ttft_warm_p95 > 0:
         extra_out["cold_vs_warm_speedup"] = round(ttft_cold_p95 / ttft_warm_p95, 3)
 
+    if stream_stats is None:
+        eff_target_c = 1 if bool(spec.extra_params.get("single_stream")) else max(1, int(spec.concurrency or 1))
+        ss_summary = compute_steady_state_summary(
+            traces,
+            target_concurrency=eff_target_c,
+            mode=str(spec.extra_params.get("steady_state_window_mode") or "off"),
+            trim_pct=float(spec.extra_params.get("steady_state_trim_pct", 0.0) or 0.0),
+        )
+        if ss_summary is not None:
+            extra_out["steady_state_summary"] = ss_summary
+
     pos_tpots = [x for x in tpots if x > 0]
     single_stream_tps = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2) if pos_tpots else None
     ttft_p50_ms = round(percentile(ttfts, 50.0), 2) if ttfts else None
     tpot_p50_ms = round(percentile(tpots, 50.0), 2) if tpots else None
     if int(spec.concurrency or 0) == 1 and ok_cnt > 0:
         e2e_output_tps = round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0
-        prefill_tps_p50: float | None = None
         if stream_stats is not None:
             active_e2e_sec = float(getattr(stream_stats, "total_e2e_ms", 0.0) or 0.0) / 1000.0
             if active_e2e_sec <= 0 and e2es and ok_cnt <= len(e2es):
                 active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
             pf_res = getattr(stream_stats, "prefill_tps", None)
             pf_vals = pf_res.values if pf_res is not None else []
-            if pf_vals:
-                prefill_tps_p50 = round(percentile(pf_vals, 50.0), 2)
         else:
             active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
-            prefill_rates = [
+            pf_vals = [
                 t.prompt_tokens / (t.ttft_ms / 1000.0)
                 for t in ok_traces
                 if t.ttft_ms is not None and t.ttft_ms > 0 and t.prompt_tokens > 0
             ]
-            if prefill_rates:
-                prefill_tps_p50 = round(percentile(prefill_rates, 50.0), 2)
+        prefill_tps_p50 = round(percentile(pf_vals, 50.0), 2) if pf_vals else None
         active_output_tps = (
             round(total_out_tokens / max(0.001, active_e2e_sec), 2)
             if (total_out_tokens and active_e2e_sec > 0)
             else None
         )
         extra_out["single_stream_summary"] = {
-            "concurrency": 1,
-            "decode_tps": single_stream_tps,
-            "e2e_output_tps": e2e_output_tps,
-            "active_output_tps": active_output_tps,
-            "prefill_tps_p50": prefill_tps_p50,
-            "ttft_p50_ms": ttft_p50_ms,
-            "tpot_p50_ms": tpot_p50_ms,
+            "concurrency": 1, "decode_tps": single_stream_tps, "e2e_output_tps": e2e_output_tps,
+            "active_output_tps": active_output_tps, "prefill_tps_p50": prefill_tps_p50,
+            "ttft_p50_ms": ttft_p50_ms, "tpot_p50_ms": tpot_p50_ms,
         }
 
     if ("slo_ttft_ms" in spec.extra_params or "slo_tpot_ms" in spec.extra_params) and stream_stats is None:
         slo_ttft = float(spec.extra_params.get("slo_ttft_ms", 2000.0))
         slo_tpot = float(spec.extra_params.get("slo_tpot_ms", 50.0))
         ok_t = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
+        has_sched = any(t.scheduled_ttft_ms is not None for t in ok_t)
         compliant = sum(
-            1
-            for t in ok_t
-            if t.ttft_ms is not None and t.ttft_ms <= slo_ttft and (t.tpot_ms is None or t.tpot_ms <= slo_tpot)
+            1 for t in ok_t
+            if (eff_ttft := (t.scheduled_ttft_ms if t.scheduled_ttft_ms is not None else t.ttft_ms)) is not None
+            and eff_ttft <= slo_ttft and (t.tpot_ms is None or t.tpot_ms <= slo_tpot)
         )
         extra_out["goodput"] = {
-            "total_requests": total_req,
-            "slo_compliant_count": compliant,
+            "total_requests": total_req, "slo_compliant_count": compliant,
             "slo_attainment_rate": round(compliant / total_req, 4) if total_req else 0.0,
             "goodput_rps": round(compliant / max(0.001, effective_wall_sec), 3),
-            "slo_ttft_ms": slo_ttft,
-            "slo_tpot_ms": slo_tpot,
+            "slo_ttft_ms": slo_ttft, "slo_tpot_ms": slo_tpot,
+            "ttft_slo_basis": "scheduled_ttft_ms" if has_sched else "server_ttft_ms",
         }
 
     if stream_stats is None:
-        tmpl_buckets: dict[str, list[RequestTraceRecord]] = {}
-        for t in traces:
-            tmpl_buckets.setdefault(t.template_id or "default", []).append(t)
-        if len(tmpl_buckets) >= 2:
-            breakdown: dict[str, dict[str, Any]] = {}
-            for tid, rows in sorted(tmpl_buckets.items()):
-                ok_r = [r for r in rows if not r.error_code and 200 <= r.http_status < 300]
-                r_ttft = [r.ttft_ms for r in ok_r if r.ttft_ms is not None]
-                r_tpot = [r.tpot_ms for r in ok_r if r.tpot_ms is not None]
-                r_itl = [r.itl_ms for r in ok_r if r.itl_ms is not None]
-                breakdown[tid] = {
-                    "count": len(rows),
-                    "ok_count": len(ok_r),
-                    "ttft_p50_ms": round(percentile(r_ttft, 50.0), 2) if r_ttft else None,
-                    "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
-                    "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
-                    "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
-                    "itl_p99_ms": round(percentile(r_itl, 99.0), 2) if r_itl else None,
-                }
-            extra_out["template_breakdown"] = breakdown
-            if "bg_decode" in tmpl_buckets and "burst_prefill" in tmpl_buckets:
-                burst_intervals = [
-                    (int(r.ts_start_ns), int(r.ts_end_ns))
-                    for r in tmpl_buckets["burst_prefill"]
-                    if not r.error_code and 200 <= r.http_status < 300
-                ]
-                bg_ok = [
-                    r for r in tmpl_buckets["bg_decode"] if not r.error_code and 200 <= r.http_status < 300
-                ]
-                if bg_ok and burst_intervals:
-                    overlapped = sum(
-                        1
-                        for r in bg_ok
-                        if any(int(r.ts_start_ns) <= b_end and int(r.ts_end_ns) >= b_start for b_start, b_end in burst_intervals)
-                    )
-                    extra_out["interference_overlap_ratio"] = round(overlapped / len(bg_ok), 4)
-                else:
-                    extra_out["interference_overlap_ratio"] = 0.0
+        extra_out.update(compute_template_breakdown(traces))
 
     if spec.profile == "reasoning_cot_asymmetric" or spec.extra_params.get("expect_reasoning"):
-        extra_out["reasoning_tokens_source"] = str(extra_out.get("reasoning_tokens_source") or ("usage" if usage_cnt > 0 else ("chunk_fallback" if chunk_fb_cnt > 0 else "none")))
+        extra_out["reasoning_tokens_source"] = str(
+            extra_out.get("reasoning_tokens_source")
+            or ("usage" if usage_cnt > 0 else ("chunk_fallback" if chunk_fb_cnt > 0 else "none"))
+        )
         extra_out["truncation_rate"] = round(finish_len / ok_cnt, 4) if ok_cnt else 0.0
 
     if spec.profile == "heavy_tail_replay":
         tail_ok = sum(
-            1
-            for t in traces
+            1 for t in traces
             if t.template_id == "heavy_tail_tail_gt40k" and not t.error_code and 200 <= t.http_status < 300
         )
         extra_out["tail_sample_count"] = tail_ok
@@ -744,45 +750,32 @@ def aggregate_bench_result(
 
     if spec.profile == "parity":
         extra_out["parity_metrics"] = compute_parity_metrics(traces, captured_responses)
-
     if spec.profile == "multi_lora_adapter_switch":
         extra_out.update(compute_lora_adapter_metrics(traces, planned))
-
     if spec.profile == "embedding_rerank":
         extra_out["embedding_rerank_summary"] = compute_embedding_rerank_summary(traces, effective_wall_sec)
 
     validator_id = str(spec.extra_params.get("response_validator") or "").strip()
     validated = run_registered_validator(spec.profile, captured_responses, validator_id=validator_id)
     if validated is not None:
-        val_key, val_res = validated
-        extra_out[val_key] = val_res
+        extra_out[validated[0]] = validated[1]
 
     return NormalizedBenchResult(
-        engine=LoadGenEngine.HTTPX,
-        profile=spec.profile,
-        load_mode=spec.load_mode,
-        model=spec.model,
-        concurrency=spec.concurrency,
-        total_requests=total_req,
-        ok_count=ok_cnt,
-        error_count=err_cnt,
-        wall_sec=round(effective_wall_sec, 3),
+        engine=LoadGenEngine.HTTPX, profile=spec.profile, load_mode=spec.load_mode,
+        model=spec.model, concurrency=spec.concurrency, total_requests=total_req,
+        ok_count=ok_cnt, error_count=err_cnt, wall_sec=round(effective_wall_sec, 3),
         ttft_p50_ms=ttft_p50_ms,
         ttft_p95_ms=round(percentile(ttfts, 95.0), 2) if ttfts else None,
         ttft_p99_ms=round(percentile(ttfts, 99.0), 2) if ttfts else None,
         ttft_max_ms=round(max(ttfts), 2) if ttfts else None,
-        ttft_cold_p95_ms=ttft_cold_p95,
-        ttft_warm_p95_ms=ttft_warm_p95,
+        ttft_cold_p95_ms=ttft_cold_p95, ttft_warm_p95_ms=ttft_warm_p95,
         tpot_p50_ms=tpot_p50_ms,
         tpot_p95_ms=round(percentile(tpots, 95.0), 2) if tpots else None,
         tpot_p99_ms=round(percentile(tpots, 99.0), 2) if tpots else None,
         itl_p95_ms=round(percentile(itls, 95.0), 2) if itls else None,
         e2e_p95_ms=round(percentile(e2es, 95.0), 2) if e2es else None,
         agg_output_tps=round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0,
-        single_stream_tps=single_stream_tps,
-        ttft_gt_120s_count=ttft_gt_120s,
-        finish_length_count=finish_len,
-        empty_content_count=empty_cnt,
-        tag_leak_count=tag_leak,
-        extra=extra_out,
+        single_stream_tps=single_stream_tps, ttft_gt_120s_count=ttft_gt_120s,
+        finish_length_count=finish_len, empty_content_count=empty_cnt,
+        tag_leak_count=tag_leak, extra=extra_out,
     )

@@ -812,6 +812,12 @@ class RequestTraceRecord:
     cache_hit_tokens: int | None = None
     cache_hit_rate: float | None = None
     prompt_token_source: str = ""
+    scheduled_start_ns: int | None = None
+    dispatch_start_ns: int | None = None
+    first_token_ts_ns: int | None = None
+    client_queue_delay_ms: float | None = None
+    server_ttft_ms: float | None = None
+    scheduled_ttft_ms: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -850,10 +856,25 @@ class RequestTraceRecord:
                 values[int_key] = int(values[int_key])
             elif int_key in values or int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
                 values[int_key] = default_val
-        for opt_int in ("reasoning_tokens", "cache_hit_tokens"):
+        for opt_int in (
+            "reasoning_tokens",
+            "cache_hit_tokens",
+            "scheduled_start_ns",
+            "dispatch_start_ns",
+            "first_token_ts_ns",
+        ):
             if opt_int in values and values[opt_int] is not None:
                 values[opt_int] = int(values[opt_int])
-        for float_key in ("ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "cache_hit_rate"):
+        for float_key in (
+            "ttft_ms",
+            "tpot_ms",
+            "itl_ms",
+            "e2e_ms",
+            "cache_hit_rate",
+            "client_queue_delay_ms",
+            "server_ttft_ms",
+            "scheduled_ttft_ms",
+        ):
             if float_key in values and values[float_key] is not None:
                 values[float_key] = float(values[float_key])
         for bool_key in ("content_empty", "tag_leak_flag"):

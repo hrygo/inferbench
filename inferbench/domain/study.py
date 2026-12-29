@@ -179,16 +179,28 @@ class StudySuiteSpec:
     prompt_seed: int = 20261222
     telemetry_t1_enabled: bool = True
     telemetry_interval_sec: int = 5
+    steady_state_window_mode: str = "off"
+    steady_state_trim_pct: float = 0.0
+    open_loop_unbounded: bool = False
     def __post_init__(self) -> None:
         if self.replicates < 1:
             raise ValueError("replicates must be >= 1")
         if self.warmup_requests < 0:
             raise ValueError("warmup_requests must be >= 0")
+        ss_mode = str(self.steady_state_window_mode or "off").strip().lower()
+        if ss_mode not in ("off", "trim_pct", "full_concurrency"):
+            raise ValueError(f"invalid steady_state_window_mode: {self.steady_state_window_mode!r}")
+        trim_val = float(self.steady_state_trim_pct or 0.0)
+        if not (0.0 <= trim_val <= 0.35):
+            raise ValueError("steady_state_trim_pct must be between 0.0 and 0.35")
         object.__setattr__(self, "atoms", tuple(self.atoms))
         object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
         object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
+        object.__setattr__(self, "steady_state_window_mode", ss_mode)
+        object.__setattr__(self, "steady_state_trim_pct", round(trim_val, 4))
+        object.__setattr__(self, "open_loop_unbounded", bool(self.open_loop_unbounded))
     def checksum_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "atoms": list(self.atoms),
             "ignore_eos_perf": self.ignore_eos_perf,
             "max_tokens_by_atom": dict(self.max_tokens_by_atom),
@@ -198,6 +210,13 @@ class StudySuiteSpec:
             "telemetry_t1_enabled": self.telemetry_t1_enabled,
             "telemetry_interval_sec": self.telemetry_interval_sec,
         }
+        if self.steady_state_window_mode != "off":
+            payload["steady_state_window_mode"] = self.steady_state_window_mode
+        if self.steady_state_trim_pct > 0.0:
+            payload["steady_state_trim_pct"] = self.steady_state_trim_pct
+        if self.open_loop_unbounded:
+            payload["open_loop_unbounded"] = True
+        return payload
     @property
     def suite_checksum(self) -> str:
         blob = json.dumps(self.checksum_payload(), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
@@ -208,7 +227,7 @@ class StudySuiteSpec:
         blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "atoms": list(self.atoms), "ignore_eos_perf": self.ignore_eos_perf,
             "max_tokens_by_atom": dict(self.max_tokens_by_atom),
             "rounds_by_atom": dict(self.rounds_by_atom), "replicates": self.replicates,
@@ -217,6 +236,13 @@ class StudySuiteSpec:
             "telemetry_interval_sec": self.telemetry_interval_sec,
             "suite_checksum": self.suite_checksum,
         }
+        if self.steady_state_window_mode != "off":
+            out["steady_state_window_mode"] = self.steady_state_window_mode
+        if self.steady_state_trim_pct > 0.0:
+            out["steady_state_trim_pct"] = self.steady_state_trim_pct
+        if self.open_loop_unbounded:
+            out["open_loop_unbounded"] = True
+        return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
         src = dict(data or {})
@@ -230,6 +256,9 @@ class StudySuiteSpec:
             prompt_seed=int(src.get("prompt_seed", 20261222)),
             telemetry_t1_enabled=bool(src.get("telemetry_t1_enabled", True)),
             telemetry_interval_sec=int(src.get("telemetry_interval_sec", 5)),
+            steady_state_window_mode=str(src.get("steady_state_window_mode", "off") or "off"),
+            steady_state_trim_pct=float(src.get("steady_state_trim_pct", 0.0) or 0.0),
+            open_loop_unbounded=bool(src.get("open_loop_unbounded", False)),
         )
         declared = src.get("suite_checksum")
         if declared is not None and str(declared) != spec.suite_checksum:

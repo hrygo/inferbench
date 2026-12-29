@@ -10,6 +10,12 @@ from typing import Any
 
 from inferbench.adapters.loadgen.client_scaling import EventLoopLagMonitor
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError, RoutingExecutor
+from inferbench.adapters.loadgen.open_loop_scheduler import (
+    build_open_loop_schedule,
+    execute_open_loop_httpx,
+    resolve_open_loop_max_in_flight,
+    summarize_open_loop_pacing,
+)
 from inferbench.adapters.loadgen.parity_metrics import LOGPROBS_PREFIX
 from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
@@ -65,9 +71,15 @@ async def send_one_httpx(
     record_routing: bool = True,
     probe_seq: int | None = None,
     retry_backoff_fn: Any = None,
+    scheduled_start_ns: int | None = None,
+    scheduled_mono: float | None = None,
+    mono_clock: Any = None,
+    wall_ns_clock: Any = None,
 ) -> tuple[RequestTraceRecord, int]:
     """Send a single streaming chat/completions request over an httpx2 AsyncClient."""
     backoff_fn = retry_backoff_fn or retry_backoff_sec
+    now_mono = mono_clock or time.monotonic
+    now_ns = wall_ns_clock or time.time_ns
     psha = prompt_sha256(req.payload)
     so_state = (
         stream_options_state
@@ -102,9 +114,10 @@ async def send_one_httpx(
             url = resolve_endpoint_url(routed.url, endpoint_path)
             is_non_stream_json = endpoint_path in ("/v1/embeddings", "/v1/rerank") or body.get("stream") is False
             injected_dp = bool(routed.injected_dp)
-            ts_start = time.time_ns()
-            t_start = time.monotonic()
+            ts_start = now_ns()
+            t_start = now_mono()
             first_token_t: float | None = None
+            first_token_ts_ns: int | None = None
             token_times: list[float] = []
             content_chunks: list[str] = []
             tool_call_acc: dict[int, dict[str, Any]] = {}
@@ -129,8 +142,9 @@ async def send_one_httpx(
                         if not ok_json:
                             err_code = j_err
                         else:
-                            now_t = time.monotonic()
+                            now_t = now_mono()
                             first_token_t = now_t
+                            first_token_ts_ns = now_ns()
                             token_times.append(now_t)
                             finish_reason = "stop"
                             usage = {"prompt_tokens": p_tok or req.prompt_tokens_est, "completion_tokens": out_tok}
@@ -180,9 +194,10 @@ async def send_one_httpx(
                                 if frame.reasoning:
                                     reasoning_deltas += 1
                                 if frame.content or frame.reasoning or frame.tool_calls:
-                                    now_t = time.monotonic()
+                                    now_t = now_mono()
                                     if first_token_t is None:
                                         first_token_t = now_t
+                                        first_token_ts_ns = now_ns()
                                     token_times.append(now_t)
                                 if frame.finish_reason:
                                     finish_reason = frame.finish_reason
@@ -191,7 +206,7 @@ async def send_one_httpx(
                 except Exception as exc:
                     http_status = 0
                     err_code = type(exc).__name__
-            elapsed_ms = (time.monotonic() - t_start) * 1000.0
+            elapsed_ms = (now_mono() - t_start) * 1000.0
 
             if (
                 injected_so
@@ -239,6 +254,12 @@ async def send_one_httpx(
             err_code=err_code,
             usage=usage,
             tool_calls=final_tool_calls,
+            first_token_ts_ns=first_token_ts_ns,
+            scheduled_start_ns=scheduled_start_ns,
+            dispatch_start_ns=ts_start,
+            scheduled_mono=scheduled_mono,
+            t_end_override=now_mono(),
+            ts_end_override=now_ns(),
         )
         usage_tokens = usage_completion_tokens(usage)
         reasoning_tokens = usage_reasoning_tokens(usage)
@@ -275,8 +296,14 @@ async def execute_httpx(
     prepared_routing: PreparedRouting | None = None,
     shard_context: ShardRoutingContext | None = None,
     retry_backoff_fn: Any = None,
+    mono_clock: Any = None,
+    wall_ns_clock: Any = None,
+    async_sleep: Any = None,
 ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
     """Execute planned requests asynchronously using the provided ``httpx2`` module."""
+    now_mono = mono_clock or time.monotonic
+    now_ns = wall_ns_clock or time.time_ns
+    sleep_fn = async_sleep or asyncio.sleep
     prepared = prepared_routing or prepare_runtime_executor(spec, planned, shard_context=shard_context)
     executor = prepared.executor
     extra = spec.extra_params
@@ -288,15 +315,22 @@ async def execute_httpx(
         default_timeout_sec=300.0,
         routing_policy=prepared.policy,
     )
+    schedule = build_open_loop_schedule(spec)
+    ol_cap, _ = resolve_open_loop_max_in_flight(spec) if schedule is not None else (conc, "closed_loop")
+    conn_target = max(conc, min(ol_cap, 1024))
     measure_lag = should_measure_event_loop_lag(spec)
     timeout = httpx2_mod.Timeout(connect=15.0, read=ctx.read_timeout, write=30.0, pool=30.0)
-    limits = httpx2_mod.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
+    limits = httpx2_mod.Limits(
+        max_connections=max(256, conn_target * 2),
+        max_keepalive_connections=max(64, conn_target),
+    )
     acc = LiveAccumulator(
         total_est=len(planned),
         duration_sec=ctx.duration_sec,
         window_sec=ctx.window_sec,
         progress_cb=progress_cb,
         prior_elapsed_sec=0.0,
+        enable_soak=ctx.soak_enabled,
     )
     collected: list[RequestTraceRecord] = []
     reasoning_toks = 0
@@ -305,9 +339,10 @@ async def execute_httpx(
     cp_io_lock = asyncio.Lock()
     stream_options_state: dict[str, Any] = {"disabled": False, "fallback_count": 0}
     idx_box = [ctx.soak_state.start_seq]
-    deadline = (time.monotonic() + ctx.soak_state.remaining_duration_sec) if ctx.duration_sec > 0 else 0.0
+    deadline = (now_mono() + ctx.soak_state.remaining_duration_sec) if ctx.duration_sec > 0 else 0.0
     local_stop = threading.Event()
     lag_summary: dict[str, Any] | None = None
+    open_loop_pacing: dict[str, Any] | None = None
 
     async def _maybe_save_checkpoint(*, force: bool = False, last_req_id: str = "") -> None:
         payload = ctx.soak_state.prepare_checkpoint_payload(acc=acc, force=force, last_req_id=last_req_id)
@@ -322,7 +357,7 @@ async def execute_httpx(
     if not ctx.soak_state.already_completed:
         async with httpx2_mod.AsyncClient(timeout=timeout, limits=limits) as client:
             if ctx.warmup_reqs:
-                warmup_started = time.monotonic()
+                warmup_started = now_mono()
                 warmup_sem = asyncio.Semaphore(conc)
 
                 async def _warmup_one(w_idx: int, w: PlannedRequest) -> None:
@@ -340,12 +375,14 @@ async def execute_httpx(
                             record_routing=False,
                             probe_seq=w_idx,
                             retry_backoff_fn=retry_backoff_fn,
+                            mono_clock=now_mono,
+                            wall_ns_clock=now_ns,
                         )
 
                 await asyncio.gather(*(_warmup_one(i, w) for i, w in enumerate(ctx.warmup_reqs)))
-                warmup_sec = max(0.0, time.monotonic() - warmup_started)
+                warmup_sec = max(0.0, now_mono() - warmup_started)
             if ctx.prefix_prime_reqs and not stop_ev.is_set():
-                prime_started = time.monotonic()
+                prime_started = now_mono()
                 for p_idx, p_req in enumerate(ctx.prefix_prime_reqs):
                     if stop_ev.is_set():
                         break
@@ -363,11 +400,14 @@ async def execute_httpx(
                         record_routing=False,
                         probe_seq=p_seq,
                         retry_backoff_fn=retry_backoff_fn,
+                        mono_clock=now_mono,
+                        wall_ns_clock=now_ns,
                     )
                     if not p_tr.error_code and 200 <= p_tr.http_status < 300:
                         prefix_prime_ok += 1
-                prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
-            measurement_started = time.monotonic()
+                prefix_prime_sec = max(0.0, now_mono() - prime_started)
+            measurement_started = now_mono()
+            measurement_started_ns = now_ns()
             if ctx.duration_sec > 0:
                 deadline = measurement_started + ctx.soak_state.remaining_duration_sec
             acc.t0 = measurement_started
@@ -378,18 +418,29 @@ async def execute_httpx(
                 and has_dual_streams(planned)
             )
             use_causal = (not use_dual) and ctx.duration_sec <= 0 and has_causal_groups(planned)
+            use_true_open_loop = (schedule is not None) and (not use_dual) and (not use_causal)
 
-            async def _dispatch_one(seq: int, req: PlannedRequest) -> bool:
+            async def _dispatch_one(
+                seq: int,
+                req: PlannedRequest,
+                *,
+                scheduled_start_ns: int | None = None,
+                scheduled_mono: float | None = None,
+                skip_pacer: bool = False,
+            ) -> bool:
                 nonlocal reasoning_toks, total_comp_toks
-                if ctx.pacer is not None:
-                    delay = ctx.pacer.reserve_delay()
+                if not skip_pacer and schedule is not None:
+                    sched_m, sched_n = schedule.reserve_slot(measurement_started, measurement_started_ns)
+                    scheduled_mono = sched_m
+                    scheduled_start_ns = sched_n
+                    delay = sched_m - now_mono()
                     if delay > 0:
-                        await asyncio.sleep(delay)
+                        await sleep_fn(delay)
                 if stop_ev.is_set() or local_stop.is_set():
                     return False
                 pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
                 if pause_ms > 0 and req.turn_idx > 0:
-                    await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
+                    await sleep_fn(min(pause_ms, 5000) / 1000.0)
                 with acc.lock:
                     acc.in_flight += 1
                 try:
@@ -404,6 +455,10 @@ async def execute_httpx(
                         stream_options_state=stream_options_state,
                         executor=executor,
                         retry_backoff_fn=retry_backoff_fn,
+                        scheduled_start_ns=scheduled_start_ns,
+                        scheduled_mono=scheduled_mono,
+                        mono_clock=now_mono,
+                        wall_ns_clock=now_ns,
                     )
                 finally:
                     with acc.lock:
@@ -415,7 +470,7 @@ async def execute_httpx(
                 ctx.soak_state.mark_seq_done(seq)
                 if trace_writer is not None:
                     trace_writer.append(tr)
-                else:
+                elif len(collected) < 50_000:
                     collected.append(tr)
                 await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
                 if ctx.cb is not None:
@@ -430,7 +485,7 @@ async def execute_httpx(
             async def _worker() -> None:
                 while not stop_ev.is_set() and not local_stop.is_set():
                     if ctx.duration_sec > 0:
-                        if time.monotonic() >= deadline or not planned:
+                        if now_mono() >= deadline or not planned:
                             break
                         seq = idx_box[0]
                         idx_box[0] += 1
@@ -453,8 +508,30 @@ async def execute_httpx(
             )
             if lag_monitor is not None:
                 lag_monitor.start()
+            ol_stats: dict[str, Any] | None = None
             try:
-                if use_dual:
+                if use_true_open_loop and schedule is not None:
+                    ol_stats = await execute_open_loop_httpx(
+                        planned,
+                        spec=spec,
+                        schedule=schedule,
+                        start_seq=ctx.soak_state.start_seq,
+                        duration_sec=ctx.duration_sec,
+                        remaining_duration_sec=ctx.soak_state.remaining_duration_sec,
+                        stop_ev=stop_ev,
+                        local_stop=local_stop,
+                        dispatch_fn=lambda s, r, sns, sm: _dispatch_one(
+                            s,
+                            r,
+                            scheduled_start_ns=sns,
+                            scheduled_mono=sm,
+                            skip_pacer=True,
+                        ),
+                        mono_clock=now_mono,
+                        wall_ns_clock=now_ns,
+                        async_sleep=sleep_fn,
+                    )
+                elif use_dual:
                     bg_items, burst_items = split_dual_streams(planned)
                     burst_interval = max(0.0, float(extra.get("burst_interval_sec", 0.05) or 0.0))
                     bg_conc = max(1, conc - 1) if conc > 1 else 1
@@ -475,7 +552,7 @@ async def execute_httpx(
                             if stop_ev.is_set() or local_stop.is_set():
                                 break
                             if b_pos > 0 and burst_interval > 0:
-                                await asyncio.sleep(burst_interval)
+                                await sleep_fn(burst_interval)
                             if not await _dispatch_one(seq, req):
                                 break
 
@@ -531,9 +608,24 @@ async def execute_httpx(
                     worker_n = max(1, min(conc, len(planned) if ctx.duration_sec <= 0 else conc))
                     await asyncio.gather(*(_worker() for _ in range(worker_n)))
             finally:
-                measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
+                measurement_wall_sec = max(0.0, now_mono() - measurement_started)
                 if lag_monitor is not None:
                     lag_summary = await lag_monitor.stop()
+            if ol_stats is not None and schedule is not None:
+                pacing_traces = collected
+                open_loop_pacing = summarize_open_loop_pacing(
+                    target_rps=schedule.rate_rps,
+                    traces=pacing_traces,
+                    dispatched_count=int(ol_stats["dispatched_count"]),
+                    scheduled_span_sec=float(ol_stats["scheduled_span_sec"]),
+                    dispatch_span_sec=float(ol_stats["dispatch_span_sec"]),
+                    duration_sec=ctx.soak_state.remaining_duration_sec if ctx.duration_sec > 0 else 0.0,
+                    measurement_wall_sec=measurement_wall_sec or 0.0,
+                    open_loop_max_in_flight=int(ol_stats["open_loop_max_in_flight"]),
+                    in_flight_policy=str(ol_stats["in_flight_policy"]),
+                    max_in_flight_observed=int(ol_stats["max_in_flight_observed"]),
+                    throttled_request_count=int(ol_stats["throttled_request_count"]),
+                )
 
         await _maybe_save_checkpoint(force=True)
 
@@ -552,6 +644,7 @@ async def execute_httpx(
         prefix_prime_sec=prefix_prime_sec,
         prefix_prime_ok_count=prefix_prime_ok if ctx.prefix_prime_reqs else None,
         aborted=stop_ev.is_set(),
+        open_loop_pacing=open_loop_pacing,
     )
     if stop_ev.is_set() and not (ctx.cb and ctx.cb.tripped) and ctx.duration_sec <= 0:
         seen_ids = {t.req_id for t in collected}
