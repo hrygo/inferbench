@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import queue
 import threading
 import time
 import urllib.error
@@ -11,6 +10,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from inferbench.adapters.loadgen.causal_scheduler import execute_causal_sessions_urllib
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError
 from inferbench.adapters.loadgen.open_loop_scheduler import (
     OpenLoopPacingCollector,
@@ -41,7 +41,6 @@ from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProgressCallback,
     append_logprob_steps,
-    build_causal_queues,
     clone_for_cycle,
     finalize_execution_meta,
     has_causal_groups,
@@ -53,7 +52,6 @@ from inferbench.adapters.loadgen.transport_common import (
     request_body_with_flags,
     resolve_endpoint_url,
     split_dual_streams,
-    split_root_barrier_requests,
 )
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 from inferbench.domain.routing_policy import ShardRoutingContext
@@ -108,6 +106,7 @@ def execute_urllib(
         probe_seq: int = 0,
         deadline: float = 0.0,
         track_in_flight: bool = False,
+        skip_tool_pause: bool = False,
     ) -> RequestTraceRecord | None:
         if stop_ev.is_set():
             return aborted_trace(req)
@@ -145,6 +144,7 @@ def execute_urllib(
                 probe_seq=probe_seq,
                 sched_mono=sched_mono,
                 sched_ns=sched_ns,
+                skip_tool_pause=skip_tool_pause,
             )
             if ol_collector is not None and record_trace:
                 ol_collector.record(tr)
@@ -163,12 +163,13 @@ def execute_urllib(
         probe_seq: int = 0,
         sched_mono: float | None = None,
         sched_ns: int | None = None,
+        skip_tool_pause: bool = False,
     ) -> RequestTraceRecord:
         if stop_ev.is_set():
             return aborted_trace(req)
         first_dispatch_mono = time.monotonic()
         first_dispatch_ns = time.time_ns()
-        if record_trace:
+        if record_trace and not skip_tool_pause:
             pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0) if isinstance(req.extra, dict) else 0
             if pause_ms > 0 and req.turn_idx > 0:
                 time.sleep(min(pause_ms, 5000) / 1000.0)
@@ -502,77 +503,37 @@ def execute_urllib(
                 for fut in futs:
                     fut.result()
         elif has_causal_groups(planned):
-            barrier_items, post_items = split_root_barrier_requests(planned)
-            for _b_seq, b_req in barrier_items:
-                tr = _send_one(b_req, record_trace=True)
+            trace_lock = threading.Lock()
+
+            def _run_causal_barrier(b_req: PlannedRequest) -> bool:
+                tr = _send_one(b_req, record_trace=True, skip_tool_pause=True)
                 if tr is None:
-                    break
+                    return False
                 if acc is not None:
                     acc.record(tr)
-                traces.append(tr)
-                if not _record_cb(tr):
-                    break
-            causal_target = [req for _seq, req in post_items]
-            group_order, group_queues = build_causal_queues(causal_target)
-            ready_q: queue.Queue[str | None] = queue.Queue()
-            for gkey in group_order:
-                ready_q.put(gkey)
-            worker_n = max(1, min(conc, len(group_order))) if group_order else 0
-            state_lock = threading.Lock()
-            remaining = [len(causal_target)]
+                with trace_lock:
+                    traces.append(tr)
+                return _record_cb(tr)
 
-            def _signal_done() -> None:
-                for _ in range(worker_n):
-                    ready_q.put(None)
+            def _run_causal_turn(req: PlannedRequest) -> bool:
+                tr = _send_one(req, record_trace=True, track_in_flight=True, skip_tool_pause=True)
+                if tr is None:
+                    return False
+                if acc is not None:
+                    acc.record(tr)
+                with trace_lock:
+                    traces.append(tr)
+                return _record_cb(tr)
 
-            drain_contiguous = conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))
-
-            def _causal_urllib_worker() -> None:
-                while not stop_ev.is_set() and not local_stop.is_set():
-                    with state_lock:
-                        if remaining[0] <= 0:
-                            break
-                    try:
-                        gkey = ready_q.get(timeout=0.2)
-                    except queue.Empty:
-                        continue
-                    if gkey is None:
-                        break
-                    q = group_queues[gkey]
-                    while q and not stop_ev.is_set() and not local_stop.is_set():
-                        _seq, req = q.popleft()
-                        if acc is not None:
-                            with acc.lock:
-                                acc.in_flight += 1
-                        try:
-                            tr = _send_one(req, record_trace=True, track_in_flight=True)
-                        finally:
-                            if acc is not None:
-                                with acc.lock:
-                                    acc.in_flight = max(0, acc.in_flight - 1)
-                        if tr is None:
-                            _signal_done()
-                            return
-                        if acc is not None:
-                            acc.record(tr)
-                        with state_lock:
-                            traces.append(tr)
-                            remaining[0] -= 1
-                            done_all = remaining[0] <= 0
-                        ok_cont = _record_cb(tr)
-                        if not ok_cont or stop_ev.is_set() or local_stop.is_set() or done_all:
-                            _signal_done()
-                            return
-                        if not drain_contiguous:
-                            if q:
-                                ready_q.put(gkey)
-                            break
-
-            if worker_n > 0:
-                with ThreadPoolExecutor(max_workers=worker_n) as pool:
-                    futs = [pool.submit(_causal_urllib_worker) for _ in range(worker_n)]
-                    for fut in futs:
-                        fut.result()
+            execute_causal_sessions_urllib(
+                planned,
+                conc=conc,
+                single_stream=(conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))),
+                stop_ev=stop_ev,
+                local_stop=local_stop,
+                dispatch_barrier_fn=_run_causal_barrier,
+                dispatch_turn_fn=_run_causal_turn,
+            )
         else:
             seq_lock = threading.Lock()
             local_idx = [0]

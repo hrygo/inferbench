@@ -3,25 +3,40 @@
 from __future__ import annotations
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest
-from inferbench.adapters.loadgen.profiles.atomic_profiles import _pad_prompt_tokens
+from inferbench.adapters.loadgen.profiles._common import (
+    build_range_rng,
+    default_urls,
+    pad_prompt_tokens,
+    resolve_chars_per_token,
+    resolve_range_ratios,
+    sample_token_budget,
+)
 from inferbench.domain.models import StageSpec
 
 
 def build_standard_requests(spec: StageSpec) -> list[PlannedRequest]:
-    url = (spec.target_urls or ("http://127.0.0.1:30000",))[0]
+    url = default_urls(spec)[0]
     seed = int(spec.extra_params.get("seed", 42))
+    domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
+    cpt = resolve_chars_per_token(spec)
+    in_ratio, out_ratio = resolve_range_ratios(spec)
+    rng = build_range_rng(spec, salt="standard")
     requests: list[PlannedRequest] = []
     for i in range(spec.num_requests):
-        content = _pad_prompt_tokens(
+        ptok = sample_token_budget(spec.prompt_tokens, in_ratio, rng, minimum=16)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, rng, minimum=1)
+        content = pad_prompt_tokens(
             f"[{spec.profile}] Probe request #{i}.",
-            spec.prompt_tokens,
+            ptok,
             seed=seed + i,
             salt=f"{spec.profile}-{i}",
+            domain=domain,
+            chars_per_token=cpt,
         )
         payload = {
             "model": spec.model,
             "stream": True,
-            "max_tokens": spec.max_tokens,
+            "max_tokens": mtok,
             "temperature": 0.0,
             "messages": [{"role": "user", "content": content}],
         }
@@ -31,7 +46,7 @@ def build_standard_requests(spec: StageSpec) -> list[PlannedRequest]:
                 template_id=spec.profile,
                 worker_url=url,
                 payload=payload,
-                prompt_tokens_est=spec.prompt_tokens,
+                prompt_tokens_est=ptok,
             )
         )
     return requests

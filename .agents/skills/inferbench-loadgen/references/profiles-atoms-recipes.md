@@ -62,7 +62,8 @@
 ## 6. 多会话独立长前缀 `extra_params`（DP / Cache-Aware Router 压测）
 
 - `kv_cache_eviction_thrash`：支持 `pool_count`（`2–64`，默认 `3`）与 `shared_prefix_ratio`（`0.30–0.95`，默认 `0.80`），每个前缀池使用独立内容盐值与池级 `user_id`（`kve_pool_XX`），可在 Web UI 单原子「调参」中直接配置 `独立前缀池数` 与 `前缀复用比例`。
-- `coding_long_horizon`：新增 `session_prefix_mode`（`shared_root` 默认 | `per_session` 每会话独立长前缀）、`shared_prefix_ratio`（`0.10–0.95`，默认 `0.65`）与 `shared_system_tokens`（`0–32768`，默认 `0`，仅 `per_session` 模式下置于最前端），支持模拟“少量公共 System Prompt + 每会话各自独立长上下文 + 90% 跨轮复用”的多 Rank 真实负载，并在 Web UI「长程编码多轮会话」调参面板直接暴露。
+- `coding_long_horizon`：新增 `session_prefix_mode`（`shared_root` 默认 | `per_session` 每会话独立长前缀）、`shared_prefix_ratio`（`0.10–0.95`，默认 `0.65`）、`shared_system_tokens`（`0–32768`，默认 `0`，仅 `per_session` 模式下置于最前端）、`context_growth_mode`（`fixed_budget` 默认定长预算 | `snowball` 真雪球逐轮累加历史 `messages`）与 `turn_delta_tokens`（默认 `(prompt_tokens - root_tokens) // turns_per_user`），支持模拟“少量公共 System Prompt + 每会话各自独立长上下文 + 逐轮雪球前缀累加”的多 Rank 真实负载；并发因果会话由 `causal_scheduler` 将虚拟 `sessions` 与 `concurrency` 解耦，`tool_pause_ms` 思考停顿期立即释放活跃 HTTP 并发槽位，并在 Web UI「长程编码多轮会话」调参面板直接暴露。
+- **工作负载真实度与长度校准策略（`execution_policy` / `suite_spec` / `extra_params`）**：`input_range_ratio`（`0.0..0.95`，在 `[prompt_tokens*(1-r), prompt_tokens*(1+r)]` 内确定性随机采样）、`output_range_ratio`（`0.0..0.95`，在 `[max_tokens*(1-r), max_tokens*(1+r)]` 内确定性随机采样）、`prompt_length_calibration`（`off` 默认 | `auto` 发压前调用 `POST /tokenize` 动态校准 `chars_per_token`，`404`/超时自动回退 `code=3.0` / `cjk=1.8` / `prose=4.0` 并写 `extra.token_calibration`；Study `ComparabilityGuard` 对跨臂校准漂移 `> 5%` 或来源不一致输出 `COMPARABILITY_CALIBRATION_MISMATCH` 告警）、`chars_per_token_override`（`0.5..12.0` 显式覆写）。
 
 ## 7. SSE 计量、思考控制与预热 `extra_params`
 

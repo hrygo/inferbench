@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import heapq
 import json
 import secrets
 import zlib
@@ -189,6 +190,43 @@ def partition_requests(planned: list[PlannedRequest], shards: int) -> list[list[
         chunks.append(planned[offset : offset + step])
         offset += step
     return [c for c in chunks if c]
+
+
+def partition_requests_lpt(
+    planned: list[PlannedRequest],
+    shards: int,
+) -> tuple[list[list[PlannedRequest]], str]:
+    """Partition requests across worker processes, switching to LPT balancing when token weights vary."""
+    count = max(1, min(shards, len(planned))) if planned else 1
+    if count == 1:
+        return [list(planned)], "contiguous"
+    weights = [
+        max(1, int(getattr(r, "prompt_tokens_est", 0) or 0))
+        + 2
+        * max(
+            0,
+            int(
+                (
+                    getattr(r, "payload", None)
+                    if isinstance(getattr(r, "payload", None), dict)
+                    else {}
+                ).get("max_tokens")
+                or 0
+            ),
+        )
+        for r in planned
+    ]
+    if not weights or min(weights) == max(weights):
+        return partition_requests(planned, count), "contiguous"
+    indexed = sorted(enumerate(planned), key=lambda item: (-weights[item[0]], item[0]))
+    heap: list[tuple[int, int, int]] = [(0, 0, sid) for sid in range(count)]
+    buckets: list[list[tuple[int, PlannedRequest]]] = [[] for _ in range(count)]
+    for orig_idx, req in indexed:
+        cur_w, cur_len, sid = heapq.heappop(heap)
+        buckets[sid].append((orig_idx, req))
+        heapq.heappush(heap, (cur_w + weights[orig_idx], cur_len + 1, sid))
+    chunks = [[req for _idx, req in sorted(bucket, key=lambda x: x[0])] for bucket in buckets if bucket]
+    return chunks, "lpt"
 
 
 _STREAM_OPTIONS_REJECT_HINTS: tuple[str, ...] = (

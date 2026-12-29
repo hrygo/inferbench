@@ -166,6 +166,61 @@ def extract_node_identity(summary: Mapping[str, Any]) -> str | None:
     return _canonical_sha({"node_id": str(node_id), "hostname": str(s.get("hostname") or node_id)})
 
 
+COMPARABILITY_CALIBRATION_MISMATCH = "COMPARABILITY_CALIBRATION_MISMATCH"
+
+
+def _extract_token_calibration(summary: Mapping[str, Any]) -> dict[str, Any] | None:
+    top = _extract_dict(summary)
+    raw = top.get("token_calibration")
+    if isinstance(raw, Mapping) and raw:
+        return dict(raw)
+    stages = top.get("stages")
+    if isinstance(stages, Iterable) and not isinstance(stages, (str, bytes, Mapping)):
+        for st in stages:
+            if not isinstance(st, Mapping):
+                continue
+            metrics = st.get("metrics") if isinstance(st.get("metrics"), Mapping) else st
+            st_extra = metrics.get("extra") if isinstance(metrics, Mapping) else None
+            cal = st_extra.get("token_calibration") if isinstance(st_extra, Mapping) else None
+            if isinstance(cal, Mapping) and cal:
+                return dict(cal)
+    return None
+
+
+def _compare_token_calibration(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    arm_id: str | None,
+) -> ComparabilityWarning | None:
+    b_cal = _extract_token_calibration(baseline)
+    c_cal = _extract_token_calibration(candidate)
+    if b_cal is None and c_cal is None:
+        return None
+    b_eff = b_cal or {"source": "off", "chars_per_token": 4.0}
+    c_eff = c_cal or {"source": "off", "chars_per_token": 4.0}
+    b_src = str(b_eff.get("source") or "off").strip().lower()
+    c_src = str(c_eff.get("source") or "off").strip().lower()
+    try:
+        b_cpt = float(b_eff.get("chars_per_token") or 4.0)
+        c_cpt = float(c_eff.get("chars_per_token") or 4.0)
+    except (TypeError, ValueError):
+        return None
+    denom = max(abs(b_cpt), abs(c_cpt), 1e-9)
+    rel_drift = abs(b_cpt - c_cpt) / denom
+    if b_src == c_src and rel_drift <= 0.05:
+        return None
+    return ComparabilityWarning(
+        COMPARABILITY_CALIBRATION_MISMATCH,
+        (
+            f"prompt token calibration mismatch: baseline ({b_src}, chars_per_token={b_cpt:g}) "
+            f"vs candidate ({c_src}, chars_per_token={c_cpt:g}, drift={rel_drift * 100.0:.1f}%)"
+        ),
+        arm_id,
+        "token_calibration",
+    )
+
+
 def infer_legacy_plan_checksum(summary: Mapping[str, Any], plan_checksum: str | None = None) -> str | None:
     if plan_checksum:
         return str(plan_checksum)
@@ -336,6 +391,9 @@ class ComparabilityGuard:
                         waived_now,
                     )
                 )
+        cal_warning = _compare_token_calibration(baseline, candidate, arm_id=arm_id)
+        if cal_warning is not None:
+            warnings.append(cal_warning)
         blocking = [
             w
             for w in warnings

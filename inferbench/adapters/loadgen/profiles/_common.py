@@ -1,12 +1,20 @@
-"""Shared deterministic prompt, payload, and URL helpers for built-in loadgen profiles."""
+"""Shared deterministic prompt, payload, calibration, and token-variance helpers for loadgen profiles."""
 
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 from typing import Any
 
 from inferbench.domain.models import StageSpec
+
+DEFAULT_CHARS_PER_TOKEN = 4.0
+DOMAIN_HEURISTIC_CHARS_PER_TOKEN: dict[str, float] = {
+    "code": 3.0,
+    "cjk": 1.8,
+    "prose": 4.0,
+}
 
 _MODULES = (
     "scheduler", "kv_router", "radix_tree", "batch_planner", "spec_decoder",
@@ -43,6 +51,15 @@ _PROSE_TOPICS = (
     "disaggregated prefill-decode transfer bandwidth saturation and backpressure",
 )
 
+_CJK_TOPICS = (
+    "多租户突发流量下的分布式 KV 缓存驱逐与工作集防抖策略",
+    "分块预填充调度在首字时延 TTFT 与解码帧间延迟 ITL 之间的权衡",
+    "数据并行推理副本间的会话亲和路由与前缀缓存命中率保持",
+    "长程多轮编码 Agent 场景下的前缀树显存碎片整理与滑动窗口控制",
+    "批大小上升阶段的投机解码草稿长度自适应调节与接受率退化门禁",
+    "分离式预填充与解码节点间的 KV 带宽饱和、反压及尾延迟隔离",
+)
+
 
 def default_urls(spec: StageSpec, *, default_port: int = 30000) -> tuple[str, ...]:
     """Resolve target URLs from StageSpec with a consistent loopback fallback."""
@@ -51,6 +68,62 @@ def default_urls(spec: StageSpec, *, default_port: int = 30000) -> tuple[str, ..
     loopback = "127.0.0.1"
     port = int(spec.extra_params.get("target_port", default_port))
     return (f"http://{loopback}:{port}",)
+
+
+def _clamp_finite_float(raw: Any, *, lo: float, hi: float, default: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(lo, min(hi, val))
+
+
+def resolve_chars_per_token(spec: StageSpec, *, default: float = DEFAULT_CHARS_PER_TOKEN) -> float:
+    """Resolve effective character-per-token density for synthetic prompt construction."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    if extra.get("_calibrated_chars_per_token") is not None:
+        return _clamp_finite_float(extra["_calibrated_chars_per_token"], lo=0.5, hi=12.0, default=default)
+    if extra.get("chars_per_token_override") is not None:
+        return _clamp_finite_float(extra["chars_per_token_override"], lo=0.5, hi=12.0, default=default)
+    return default
+
+
+def resolve_range_ratios(spec: StageSpec) -> tuple[float, float]:
+    """Return clamped ``(input_range_ratio, output_range_ratio)`` in ``[0.0, 0.95]``."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    in_r = _clamp_finite_float(extra.get("input_range_ratio"), lo=0.0, hi=0.95, default=0.0)
+    out_r = _clamp_finite_float(extra.get("output_range_ratio"), lo=0.0, hi=0.95, default=0.0)
+    return round(in_r, 4), round(out_r, 4)
+
+
+def build_range_rng(spec: StageSpec, *, salt: str = "") -> random.Random:
+    """Build an isolated deterministic RNG for ISL/OSL sampling so defaults never shift base seeds."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    seed = int(extra.get("seed", 42) or 42)
+    digest = hashlib.sha256(f"range|{seed}|{spec.profile}|{salt}".encode("utf-8")).digest()
+    return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def sample_token_budget(
+    base_tokens: int,
+    ratio: float,
+    rng: random.Random,
+    *,
+    minimum: int = 1,
+) -> int:
+    """Sample a deterministic uniform integer token budget in ``[base*(1-r), base*(1+r)]``."""
+    base = max(minimum, int(base_tokens or 0))
+    if ratio <= 0.0:
+        return base
+    lo = max(minimum, int(round(base * (1.0 - ratio))))
+    hi = max(lo, int(round(base * (1.0 + ratio))))
+    if lo == hi:
+        return lo
+    return rng.randint(lo, hi)
 
 
 def build_chat_payload(
@@ -130,19 +203,37 @@ def _prose_block(rng: random.Random, block_idx: int) -> str:
     )
 
 
+def _cjk_block(rng: random.Random, block_idx: int) -> str:
+    topic = rng.choice(_CJK_TOPICS)
+    m1, m2 = rng.sample(_METRICS, 2)
+    val1 = round(rng.uniform(10.0, 980.0), 2)
+    val2 = round(rng.uniform(0.05, 0.99), 3)
+    node_num = rng.randint(1, 64)
+    return (
+        f"第 {block_idx} 节：针对节点副本 {node_num:02d} 的「{topic}」实测表明，"
+        f"关键指标 {m1}={val1}、{m2}={val2}。运维团队校准了准入水位线、验证了确定性回放顺序，"
+        f"并在隔离干扰流量后记录了多路并发解码流的分位数稳定性。\n\n"
+    )
+
+
 def build_deterministic_corpus(
     target_tokens: int,
     *,
     seed: int = 42,
     salt: str = "",
     domain: str = "code",
+    chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
 ) -> str:
-    """Build deterministic high-entropy synthetic corpus (~4 chars/token) without naive repetition.
+    """Build deterministic high-entropy synthetic corpus without naive repetition.
 
-    Identical (seed, salt, domain) yields identical output (and shared prefixes), while
-    distinct salts diverge on line 1 and across every generated block.
+    Identical (seed, salt, domain, chars_per_token) yields identical output (and shared
+    prefixes), while distinct salts diverge on line 1 and across every generated block.
     """
-    target_chars = max(64, int(target_tokens) * 4)
+    cpt = _clamp_finite_float(chars_per_token, lo=0.5, hi=12.0, default=DEFAULT_CHARS_PER_TOKEN)
+    if abs(cpt - DEFAULT_CHARS_PER_TOKEN) < 1e-9:
+        target_chars = max(64, int(target_tokens) * 4)
+    else:
+        target_chars = max(32, int(round(max(1, int(target_tokens)) * cpt)))
     salt_norm = str(salt or "default")
     domain_norm = str(domain or "code").strip().lower()
     digest = hashlib.sha256(f"{int(seed)}|{salt_norm}|{domain_norm}".encode("utf-8")).digest()
@@ -155,6 +246,8 @@ def build_deterministic_corpus(
     while total_len < target_chars:
         if domain_norm == "prose":
             chunk = _prose_block(rng, block_idx)
+        elif domain_norm == "cjk":
+            chunk = _cjk_block(rng, block_idx)
         else:
             chunk = _code_block(rng, block_idx)
         parts.append(chunk)
@@ -170,16 +263,33 @@ def pad_prompt_tokens(
     seed: int = 42,
     salt: str = "context",
     domain: str = "code",
+    chars_per_token: float = DEFAULT_CHARS_PER_TOKEN,
 ) -> str:
-    """Pad a deterministic prompt so its ~4-char/token size matches the stage budget."""
-    target_chars = max(0, int(target_tokens)) * 4
-    need_chars = target_chars - len(base_text) - 24
+    """Pad a deterministic prompt so its calibrated character length matches the token budget."""
+    cpt = _clamp_finite_float(chars_per_token, lo=0.5, hi=12.0, default=DEFAULT_CHARS_PER_TOKEN)
+    if abs(cpt - DEFAULT_CHARS_PER_TOKEN) < 1e-9:
+        target_chars = max(0, int(target_tokens)) * 4
+        need_chars = target_chars - len(base_text) - 24
+        if need_chars <= 0:
+            return base_text
+        filler = build_deterministic_corpus(
+            max(1, (need_chars + 3) // 4),
+            seed=seed,
+            salt=salt,
+            domain=domain,
+        )
+        return f"{base_text}\n\n{filler[:need_chars]}"
+
+    effective_tokens = max(1, int(target_tokens) - 6)
+    target_chars = max(0, int(round(effective_tokens * cpt)))
+    need_chars = target_chars - len(base_text) - 2
     if need_chars <= 0:
         return base_text
     filler = build_deterministic_corpus(
-        max(1, (need_chars + 3) // 4),
+        max(1, int(math.ceil(need_chars / cpt)) + 8),
         seed=seed,
         salt=salt,
         domain=domain,
+        chars_per_token=cpt,
     )
     return f"{base_text}\n\n{filler[:need_chars]}"
