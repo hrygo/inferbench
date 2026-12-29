@@ -127,6 +127,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
         """New/refactored modules must stay under the 800-LOC ceiling."""
         checked = [
             INFERBENCH_ROOT / "application" / "atom_catalog.py",
+            INFERBENCH_ROOT / "application" / "atom_catalog_validation.py",
             INFERBENCH_ROOT / "application" / "insight_extractors.py",
             INFERBENCH_ROOT / "application" / "presets.py",
             INFERBENCH_ROOT / "domain" / "atom_registry.py",
@@ -136,6 +137,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "adapters" / "loadgen" / "urllib_transport.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "transport_common.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "sse_metrics.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "token_audit.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "soak_runtime.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "validators.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "parity_metrics.py",

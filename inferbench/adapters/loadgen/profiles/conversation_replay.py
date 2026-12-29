@@ -127,6 +127,12 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
             session_history[session_id] = [{"role": "system", "content": sys_content}]
         history = session_history[session_id]
         existing_chars = sum(len(m["content"]) for m in history)
+        if len(history) > 1 and existing_chars >= prompt_tokens_est * 4:
+            # Compact prior user/assistant turns back to the shared system prefix when a
+            # trace repeats or shrinks (sliding window / context compaction) so repeated
+            # cycles never snowball unboundedly past target prompt_tokens_est.
+            history[:] = [history[0]]
+            existing_chars = len(history[0]["content"])
         target_turn_tokens = max(16, (max(0, prompt_tokens_est * 4 - existing_chars) + 3) // 4)
         turn_base = str(
             rec.get("prompt_tag")
@@ -142,6 +148,8 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
         messages = [*history, {"role": "user", "content": turn_prompt}]
         history.append({"role": "user", "content": turn_prompt})
         history.append({"role": "assistant", "content": f"[{session_id} turn {turn_idx} ack]"})
+        actual_est = max(1, sum(len(m["content"]) for m in messages) // 4)
+        effective_est = max(prompt_tokens_est, actual_est) if existing_chars > prompt_tokens_est * 4 else prompt_tokens_est
 
         payload = {
             "model": spec.model,
@@ -156,7 +164,7 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
                 template_id=template_id,
                 worker_url=crc32_session_route(session_id, urls),
                 payload=payload,
-                prompt_tokens_est=prompt_tokens_est,
+                prompt_tokens_est=effective_est,
                 user_id=session_id,
                 turn_idx=turn_idx,
                 is_cold=(turn_idx == 0),

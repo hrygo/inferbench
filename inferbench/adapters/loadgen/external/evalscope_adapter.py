@@ -119,7 +119,10 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         if isinstance(raw_extra_args, dict):
             merged_extra_args.update(raw_extra_args)
         elif isinstance(raw_extra_args, str) and raw_extra_args.strip():
-            parsed_extra = json.loads(raw_extra_args)
+            try:
+                parsed_extra = json.loads(raw_extra_args)
+            except json.JSONDecodeError as exc:
+                raise ValueError("extra_params.extra_args must be a valid JSON object") from exc
             if not isinstance(parsed_extra, dict):
                 raise ValueError("extra_params.extra_args must be a JSON object")
             merged_extra_args.update(parsed_extra)

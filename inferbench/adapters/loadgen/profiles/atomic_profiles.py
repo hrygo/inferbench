@@ -23,6 +23,7 @@ from inferbench.adapters.loadgen.profiles._common import build_chat_payload as _
 from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
 from inferbench.adapters.loadgen.profiles._common import default_urls as _default_urls
 from inferbench.adapters.loadgen.profiles._common import pad_prompt_tokens as _pad_prompt_tokens
+from inferbench.adapters.loadgen.transport_common import parse_optional_bool
 from inferbench.domain.models import StageSpec
 
 
@@ -33,7 +34,9 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
     phase = str(spec.extra_params.get("phase", "cold")).strip().lower()
     ratio = min(0.95, max(0.0, float(spec.extra_params.get("shared_prefix_ratio", 0.85))))
     seed = int(spec.extra_params.get("seed", 42))
-    prime_enabled = phase == "warm" and bool(spec.extra_params.get("prefix_prime_barrier", True))
+    prime_enabled = phase == "warm" and parse_optional_bool(
+        spec.extra_params.get("prefix_prime_barrier"), default=True
+    )
     prefix_tokens = max(32, int(spec.prompt_tokens * ratio))
     suffix_tokens = max(16, spec.prompt_tokens - prefix_tokens)
     shared_prefix = _build_repo_context(prefix_tokens, seed=seed, salt="shared-root")

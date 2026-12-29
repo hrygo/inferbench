@@ -622,6 +622,265 @@ process.stdout.write("OK");
             self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
             self.assertEqual(res.stdout, "OK")
 
+    def test_multiprocess_shard_worker_forwards_ignore_eos_and_body_flags(self) -> None:
+        captured_Tasks: list[tuple[object, ...]] = []
+
+        class _ExecutingShardPool:
+            def __init__(self, max_workers: int) -> None:
+                self.max_workers = max_workers
+
+            def __enter__(self) -> _ExecutingShardPool:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def submit(self, fn: object, task: tuple[object, ...]):
+                captured_Tasks.append(task)
+                return _DoneFuture(fn(task))  # type: ignore[operator]
+
+        lines = [
+            _sse_frame({"choices": [{"delta": {"content": "ok"}}]}),
+            _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            _sse_frame({"choices": [], "usage": {"prompt_tokens": 16, "completion_tokens": 1}}),
+            "data: [DONE]",
+        ]
+        client = _CapturingAsyncClient(lines)
+        engine = HttpxAsyncLoadGen({}, worker_processes=2)
+        planned = [
+            PlannedRequest(
+                req_id=f"mp_eos_{i}",
+                template_id="smoke",
+                worker_url="http://127.0.0.1:8000",
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                prompt_tokens_est=16,
+            )
+            for i in range(4)
+        ]
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="mp_eos",
+            node_id="n1",
+            profile="smoke",
+            concurrency=4,
+            num_requests=4,
+            extra_params={"worker_processes": 2, "ignore_eos": True, "disable_thinking": True},
+        )
+        with (
+            mock.patch("inferbench.adapters.loadgen.httpx_engine.ProcessPoolExecutor", _ExecutingShardPool),
+            mock.patch("inferbench.adapters.loadgen.httpx_engine.as_completed", side_effect=lambda futs: list(futs)),
+            mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client),
+        ):
+            traces, meta = engine._execute_requests(planned, spec=spec, stop_ev=threading.Event())
+        self.assertEqual(len(traces), 4)
+        self.assertEqual(meta["worker_processes"], 2)
+        self.assertEqual(len(client.payloads), 4)
+        self.assertTrue(all(p.get("ignore_eos") is True for p in client.payloads))
+        self.assertTrue(
+            all((p.get("chat_template_kwargs") or {}).get("enable_thinking") is False for p in client.payloads)  # type: ignore[union-attr]
+        )
+
+    def test_token_audit_uses_planned_baseline_for_heterogeneous_and_skips_intel(self) -> None:
+        from inferbench.adapters.loadgen.profiles.atomic_profiles import (
+            build_prefill_decode_interference_requests,
+        )
+
+        pdi_spec = StageSpec(
+            seq_no=1,
+            stage_name="pdi",
+            node_id="n1",
+            profile="prefill_decode_interference",
+            target_urls=("http://127.0.0.1:8000",),
+            concurrency=8,
+            num_requests=16,
+            prompt_tokens=24576,
+            max_tokens=64,
+            extra_params={"bg_prompt_tokens": 1024, "burst_prompt_tokens": 24576, "burst_ratio": 0.25},
+        )
+        planned = build_prefill_decode_interference_requests(pdi_spec)
+        base_t = time.monotonic()
+        exact_traces = [
+            HttpxAsyncLoadGen._finalize_trace(
+                req=req,
+                prompt_sha="sha",
+                ts_start=1 + idx,
+                t_start=base_t,
+                first_token_t=base_t + 0.01,
+                token_times=[base_t + 0.01],
+                content_chunks=["ok"],
+                finish_reason="stop",
+                http_status=200,
+                err_code="",
+                usage={"prompt_tokens": req.prompt_tokens_est, "completion_tokens": 4},
+            )
+            for idx, req in enumerate(planned)
+        ]
+        pdi_norm = HttpxAsyncLoadGen._aggregate(
+            spec=pdi_spec, traces=exact_traces, wall_sec=1.0, meta={}, planned=planned
+        )
+        pdi_audit = pdi_norm.extra["token_length_audit"]
+        self.assertEqual(pdi_audit["target_prompt_tokens"], 24576)
+        self.assertEqual(pdi_audit["planned_prompt_tokens_mean"], 6912.0)
+        self.assertEqual(pdi_audit["prompt_token_drift_pct"], 0.0)
+        self.assertNotIn("prompt_token_drift_warning", pdi_audit)
+
+        intel_spec = StageSpec(
+            seq_no=1,
+            stage_name="intel",
+            node_id="n1",
+            profile="intel",
+            concurrency=1,
+            num_requests=1,
+            prompt_tokens=2048,
+            max_tokens=64,
+        )
+        short_req = PlannedRequest(
+            req_id="intel_0", template_id="intel", worker_url="http://127.0.0.1:8000", payload={}, prompt_tokens_est=96
+        )
+        short_tr = HttpxAsyncLoadGen._finalize_trace(
+            req=short_req,
+            prompt_sha="sha",
+            ts_start=1,
+            t_start=base_t,
+            first_token_t=base_t + 0.01,
+            token_times=[base_t + 0.01],
+            content_chunks=["42"],
+            finish_reason="stop",
+            http_status=200,
+            err_code="",
+            usage={"prompt_tokens": 110, "completion_tokens": 2},
+        )
+        intel_norm = HttpxAsyncLoadGen._aggregate(
+            spec=intel_spec, traces=[short_tr], wall_sec=1.0, meta={}, planned=[short_req]
+        )
+        self.assertIs(intel_norm.extra["token_length_audit"]["drift_check_skipped"], True)
+        self.assertNotIn("prompt_token_drift_warning", intel_norm.extra)
+
+    def test_multi_dp_prefix_prime_covers_ranks_preserves_seq_and_warns_on_failure(self) -> None:
+        warm_dp_spec = StageSpec(
+            seq_no=2,
+            stage_name="warm_dp",
+            node_id="n1",
+            profile="prefix_cold_warm",
+            target_urls=("http://127.0.0.1:8000",),
+            concurrency=4,
+            num_requests=4,
+            prompt_tokens=512,
+            max_tokens=32,
+            extra_params={
+                "phase": "warm",
+                "shared_prefix_ratio": 0.8,
+                "warmup_requests": 1,
+                "routing_policy": {
+                    "effective_dp_size": 4,
+                    "dp_routing_owner": "client_routed",
+                    "routing_mode": "round_robin",
+                    "wire_mode": "json_body",
+                    "dp_rank_body_key": "data_parallel_rank",
+                    "routing_fallback_mode": "best_effort",
+                },
+            },
+        )
+        warm_reqs = build_prefix_cold_warm_requests(warm_dp_spec)
+        lines = [
+            _sse_frame({"choices": [{"delta": {"content": "ok"}}]}),
+            _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            _sse_frame({"choices": [], "usage": {"prompt_tokens": 512, "completion_tokens": 1}}),
+            "data: [DONE]",
+        ]
+        client = _CapturingAsyncClient(lines)
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client):
+            traces, meta = asyncio.run(engine._execute_httpx(warm_reqs, spec=warm_dp_spec, stop_ev=threading.Event()))
+        self.assertEqual(len(traces), 4)
+        self.assertEqual(meta["prefix_prime_requests"], 4)
+        self.assertEqual(meta["prefix_prime_ok_count"], 4)
+        self.assertNotIn("prefix_prime_warning", meta)
+        prime_ranks = [
+            p.get("data_parallel_rank") for p in client.payloads if "Prefix Cache Prime" in str(p)
+        ]
+        self.assertEqual(prime_ranks, [0, 1, 2, 3])
+        measured_ranks = [
+            p.get("data_parallel_rank")
+            for p in client.payloads
+            if "Prefix Cache Prime" not in str(p) and "inferbench warmup probe" not in str(p)
+        ]
+        # Measured sequence must start cleanly at rank 0 despite 1 warmup + 4 primes
+        self.assertEqual(sorted(measured_ranks), [0, 1, 2, 3])
+
+        # Failing prime emits prefix_prime_warning
+        class _FailingPrimeClient(_CapturingAsyncClient):
+            def stream(self, method: str, url: str, *, json: dict[str, object], headers: dict[str, str]) -> _CapturingStream:
+                st = super().stream(method, url, json=json, headers=headers)
+                if "Prefix Cache Prime" in str(json):
+                    st.status_code = 503
+                return st
+
+        fail_client = _FailingPrimeClient(lines)
+        with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=fail_client):
+            _ftr, fmeta = asyncio.run(engine._execute_httpx(warm_reqs, spec=warm_dp_spec, stop_ev=threading.Event()))
+        self.assertEqual(fmeta["prefix_prime_ok_count"], 0)
+        self.assertIn("prefix_prime_warning", fmeta)
+
+        # String "false" disables prefix_prime_barrier consistently
+        disabled_reqs = build_prefix_cold_warm_requests(
+            StageSpec(
+                seq_no=2,
+                stage_name="warm_off",
+                node_id="n1",
+                profile="prefix_cold_warm",
+                target_urls=("http://127.0.0.1:8000",),
+                concurrency=2,
+                num_requests=2,
+                prompt_tokens=512,
+                max_tokens=32,
+                extra_params={"phase": "warm", "prefix_prime_barrier": "false"},
+            )
+        )
+        self.assertTrue(all(not r.extra.get("prefix_prime_barrier") for r in disabled_reqs))
+
+    def test_conversation_replay_repeat_compacts_bounded_history_and_evalscope_invalid_json(self) -> None:
+        repeat_spec = StageSpec(
+            seq_no=1,
+            stage_name="r_rep",
+            node_id="n1",
+            profile="conversation_replay",
+            target_urls=("http://127.0.0.1:8000",),
+            concurrency=1,
+            num_requests=6,
+            prompt_tokens=1024,
+            max_tokens=32,
+            extra_params={
+                "repeat": True,
+                "trace_records": [
+                    {"session_id": "s1", "prompt_tokens": 256, "max_tokens": 32},
+                    {"session_id": "s1", "prompt_tokens": 768, "max_tokens": 32},
+                ],
+            },
+        )
+        reqs = build_conversation_replay_requests(repeat_spec)
+        self.assertEqual([r.user_id for r in reqs], ["s1"] * 6)
+        self.assertEqual([r.turn_idx for r in reqs], [0, 1, 2, 3, 4, 5])
+        c_cycle0 = sum(len(m["content"]) for m in reqs[0].payload["messages"])
+        c_cycle1 = sum(len(m["content"]) for m in reqs[2].payload["messages"])
+        c_cycle2 = sum(len(m["content"]) for m in reqs[4].payload["messages"])
+        # Bounded across repeat cycles instead of snowballing past 768*4 chars
+        self.assertLess(abs(c_cycle1 - c_cycle0), 128)
+        self.assertLess(abs(c_cycle2 - c_cycle0), 128)
+
+        with tempfile.TemporaryDirectory() as td, self.assertRaisesRegex(ValueError, "valid JSON object"):
+            EvalScopeAdapter(runner=None).build_command(  # type: ignore[arg-type]
+                StageSpec(
+                    seq_no=1,
+                    stage_name="ev_bad",
+                    node_id="n",
+                    profile="smoke",
+                    target_urls=("http://127.0.0.1:8000",),
+                    extra_params={"extra_args": "{not-json}"},
+                ),
+                out_dir=Path(td),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

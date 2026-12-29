@@ -342,43 +342,109 @@ def build_warmup_requests(
     return out
 
 
-def build_prefix_prime_requests(planned: list[PlannedRequest]) -> list[PlannedRequest]:
-    """Build serial shared-prefix prime barrier requests (one per unique worker_url)."""
-    seen_urls: set[str] = set()
+_SHARD_TRANSPORT_EXTRA_KEYS: tuple[str, ...] = (
+    "ignore_eos",
+    "include_usage",
+    "temperature",
+    "seed",
+    "chat_template_kwargs",
+    "disable_thinking",
+    "read_timeout_sec",
+    "transient_retry_max",
+    "circuit_breaker_threshold",
+    "event_loop_lag_interval_sec",
+)
+
+
+def parse_optional_bool(value: Any, *, default: bool = False) -> bool:
+    """Coerce optional boolean policy/extra flags consistently across string and native bools."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    low = str(value).strip().lower()
+    if low in ("0", "false", "no", "off"):
+        return False
+    if low in ("1", "true", "yes", "on"):
+        return True
+    return bool(value)
+
+
+def extract_shard_transport_extra(extra_params: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract picklable transport/request-body policy keys forwarded to multiprocess shards."""
+    if not isinstance(extra_params, dict):
+        return {}
+    return {key: extra_params[key] for key in _SHARD_TRANSPORT_EXTRA_KEYS if key in extra_params}
+
+
+def _make_prefix_prime_probe(req: PlannedRequest, probe_idx: int) -> PlannedRequest:
+    extra = req.extra if isinstance(req.extra, dict) else {}
+    payload = copy.deepcopy(req.payload)
+    prime_chars = int(extra.get("prefix_prime_chars", 0) or 0)
+    messages = payload.get("messages")
+    if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+        orig = str(messages[0].get("content") or "")
+        prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
+        messages[0]["content"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
+    elif isinstance(payload.get("prompt"), str):
+        orig = str(payload["prompt"])
+        prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
+        payload["prompt"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
+    payload["max_tokens"] = min(16, max(1, int(payload.get("max_tokens") or 16)))
+    return PlannedRequest(
+        req_id=f"{req.req_id}__prefix_prime_{probe_idx}",
+        template_id=req.template_id,
+        worker_url=req.worker_url,
+        payload=payload,
+        prompt_tokens_est=max(1, prime_chars // 4) if prime_chars > 0 else req.prompt_tokens_est,
+        user_id=req.user_id,
+        turn_idx=0,
+        is_cold=True,
+        extra={"prefix_prime_probe": True, "probe_seq": probe_idx},
+    )
+
+
+def build_prefix_prime_requests(
+    planned: list[PlannedRequest],
+    *,
+    routing_policy: Any = None,
+) -> list[PlannedRequest]:
+    """Build serial shared-prefix prime barrier requests covering target URLs and active DP ranks."""
+    from inferbench.domain.routing_policy import compute_dp_rank
+
+    injects_dp = bool(getattr(routing_policy, "injects_dp_rank", False))
+    dp_size = max(1, int(getattr(routing_policy, "effective_dp_size", 1) or 1)) if injects_dp else 1
+    routing_mode = str(getattr(routing_policy, "routing_mode", "") or "").strip().lower()
     primes: list[PlannedRequest] = []
-    for req in planned:
+
+    if dp_size > 1 and routing_mode == "round_robin":
+        by_url: dict[str, list[PlannedRequest]] = {}
+        for req in planned:
+            extra = req.extra if isinstance(req.extra, dict) else {}
+            if extra.get("prefix_prime_barrier") is True:
+                by_url.setdefault(str(req.worker_url or ""), []).append(req)
+        for candidates in by_url.values():
+            target_count = min(dp_size, len(candidates))
+            for rank_idx in range(target_count):
+                primes.append(_make_prefix_prime_probe(candidates[rank_idx], len(primes)))
+        return primes
+
+    seen_targets: set[tuple[str, int]] = set()
+    for idx, req in enumerate(planned):
         extra = req.extra if isinstance(req.extra, dict) else {}
         if extra.get("prefix_prime_barrier") is not True:
             continue
         url_key = str(req.worker_url or "")
-        if url_key in seen_urls:
+        if dp_size > 1:
+            session_key = str(req.user_id or "").strip()
+            rank_key = compute_dp_rank(session_key, dp_size) if session_key else (idx % dp_size)
+        else:
+            rank_key = 0
+        dedup_key = (url_key, rank_key)
+        if dedup_key in seen_targets:
             continue
-        seen_urls.add(url_key)
-        payload = copy.deepcopy(req.payload)
-        prime_chars = int(extra.get("prefix_prime_chars", 0) or 0)
-        messages = payload.get("messages")
-        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
-            orig = str(messages[0].get("content") or "")
-            prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
-            messages[0]["content"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
-        elif isinstance(payload.get("prompt"), str):
-            orig = str(payload["prompt"])
-            prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
-            payload["prompt"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
-        payload["max_tokens"] = min(16, max(1, int(payload.get("max_tokens") or 16)))
-        primes.append(
-            PlannedRequest(
-                req_id=f"{req.req_id}__prefix_prime_{len(primes)}",
-                template_id=req.template_id,
-                worker_url=req.worker_url,
-                payload=payload,
-                prompt_tokens_est=max(1, prime_chars // 4) if prime_chars > 0 else req.prompt_tokens_est,
-                user_id=req.user_id,
-                turn_idx=0,
-                is_cold=True,
-                extra={"prefix_prime_probe": True},
-            )
-        )
+        seen_targets.add(dedup_key)
+        primes.append(_make_prefix_prime_probe(req, len(primes)))
     return primes
 
 
@@ -387,13 +453,7 @@ def should_measure_event_loop_lag(spec: StageSpec) -> bool:
     extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
     raw = extra.get("measure_event_loop_lag")
     if raw is not None:
-        if isinstance(raw, bool):
-            return raw
-        low = str(raw).strip().lower()
-        if low in ("0", "false", "no", "off"):
-            return False
-        if low in ("1", "true", "yes", "on"):
-            return True
+        return parse_optional_bool(raw, default=False)
     eff_conc = 1 if bool(extra.get("single_stream")) else max(1, int(spec.concurrency or 0))
     req_rate = float(extra.get("request_rate", 0.0) or 0.0)
     return eff_conc >= 16 or req_rate >= 10.0
@@ -484,6 +544,7 @@ def init_execution_context(
     spec: StageSpec,
     checkpoint_store: SoakCheckpointStore | None,
     default_timeout_sec: float,
+    routing_policy: Any = None,
 ) -> TransportExecutionContext:
     """Parse shared execution parameters, pacer, circuit breaker, warmup probes, and soak state."""
     extra = spec.extra_params
@@ -502,9 +563,9 @@ def init_execution_context(
         else []
     )
     prefix_prime_reqs = (
-        build_prefix_prime_requests(planned)
+        build_prefix_prime_requests(planned, routing_policy=routing_policy)
         if spec.profile not in ("env_probe", "intel", "cache_cleanup")
-        and extra.get("prefix_prime_barrier") is not False
+        and parse_optional_bool(extra.get("prefix_prime_barrier"), default=True)
         and planned
         else []
     )
@@ -550,6 +611,8 @@ def finalize_execution_meta(
     include_zero_warmup: bool = False,
     lag_summary: dict[str, Any] | None = None,
     prefix_prime_sec: float = 0.0,
+    prefix_prime_ok_count: int | None = None,
+    aborted: bool = False,
 ) -> dict[str, Any]:
     """Assemble standardized transport result metadata shared by httpx2 and urllib paths."""
     meta: dict[str, Any] = {
@@ -560,8 +623,16 @@ def finalize_execution_meta(
     if include_zero_warmup or ctx.warmup_reqs:
         meta["warmup_requests"] = len(ctx.warmup_reqs)
     if ctx.prefix_prime_reqs:
-        meta["prefix_prime_requests"] = len(ctx.prefix_prime_reqs)
+        total_primes = len(ctx.prefix_prime_reqs)
+        meta["prefix_prime_requests"] = total_primes
         meta["prefix_prime_sec"] = round(prefix_prime_sec, 4)
+        if prefix_prime_ok_count is not None:
+            meta["prefix_prime_ok_count"] = int(prefix_prime_ok_count)
+            if int(prefix_prime_ok_count) < total_primes and not aborted:
+                meta["prefix_prime_warning"] = (
+                    f"Shared-prefix prime barrier incomplete ({int(prefix_prime_ok_count)}/{total_primes} "
+                    "succeeded); warm KV prefix cache state is unverified."
+                )
     if measurement_wall_sec is not None:
         meta["_measurement_wall_sec"] = measurement_wall_sec
     meta = attach_routing_metadata(meta, prepared)

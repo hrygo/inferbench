@@ -53,7 +53,9 @@ from inferbench.adapters.loadgen.transport_common import (
     build_pacer,
     check_open_file_limit,
     crc32_session_route,
+    extract_shard_transport_extra,
     format_client_saturation_warning,
+    parse_optional_bool,
     round_robin_route,
     should_measure_event_loop_lag,
 )
@@ -105,6 +107,8 @@ def _execute_shard_worker(
         elif isinstance(item, ShardRoutingContext):
             shard_context = item
         elif isinstance(item, Mapping):
+            if isinstance(item.get("transport_extra"), Mapping):
+                routing_extra.update(dict(item["transport_extra"]))
             if "shard_context" in item:
                 shard_context = unpack_shard_context(item.get("shard_context"))
             elif "policy" in item and ("shard_id" in item or "sorted_urls" in item):
@@ -373,7 +377,10 @@ class HttpxAsyncLoadGen:
             and duration_sec <= 0
             and request_rate <= 0
             and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
-            and not any(isinstance(getattr(r, "extra", None), dict) and r.extra.get("prefix_prime_barrier") for r in planned)
+            and not (
+                parse_optional_bool(spec.extra_params.get("prefix_prime_barrier"), default=True)
+                and any(isinstance(getattr(r, "extra", None), dict) and r.extra.get("prefix_prime_barrier") for r in planned)
+            )
             and not _has_causal_groups(planned)
         )
         if can_mp:
@@ -445,6 +452,7 @@ class HttpxAsyncLoadGen:
                     "routing_resolution_source": prepared.resolution_source,
                     "routing_warnings": list(prepared.warnings),
                     "routing_legacy": bool(prepared.legacy),
+                    "transport_extra": extract_shard_transport_extra(spec.extra_params),
                 },
             )
             for shard_idx, chunk in enumerate(chunks)

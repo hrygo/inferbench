@@ -76,6 +76,7 @@ def execute_urllib(
         spec=spec,
         checkpoint_store=checkpoint_store,
         default_timeout_sec=120.0,
+        routing_policy=prepared.policy,
     )
     local_stop = threading.Event()
     totals_lock = threading.Lock()
@@ -86,10 +87,10 @@ def execute_urllib(
         "so_fallback_count": 0,
     }
 
-    def _send_one(req: PlannedRequest, *, record_trace: bool = True) -> RequestTraceRecord:
+    def _send_one(req: PlannedRequest, *, record_trace: bool = True, probe_seq: int = 0) -> RequestTraceRecord:
         if stop_ev.is_set():
             return aborted_trace(req)
-        if ctx.pacer is not None:
+        if ctx.pacer is not None and record_trace:
             delay = ctx.pacer.reserve_delay()
             if delay > 0:
                 time.sleep(delay)
@@ -98,7 +99,7 @@ def execute_urllib(
             if pause_ms > 0 and req.turn_idx > 0:
                 time.sleep(min(pause_ms, 5000) / 1000.0)
         psha = prompt_sha256(req.payload)
-        logical_seq = executor.allocate_seq()
+        logical_seq = executor.allocate_seq() if record_trace else int(probe_seq)
         last_tr: RequestTraceRecord | None = None
         for attempt in range(ctx.max_retry + 1):
             routed = executor.prepare(req, seq=logical_seq, headers=dict(ctx.headers))
@@ -299,19 +300,28 @@ def execute_urllib(
     traces: list[RequestTraceRecord] = []
     warmup_sec = 0.0
     prefix_prime_sec = 0.0
+    prefix_prime_ok = 0
     measurement_wall_sec: float | None = None
     if not ctx.soak_state.already_completed:
         if ctx.warmup_reqs:
             warmup_started = time.monotonic()
             with ThreadPoolExecutor(max_workers=max(1, min(conc, len(ctx.warmup_reqs)))) as wpool:
-                list(wpool.map(lambda r: _send_one(r, record_trace=False), ctx.warmup_reqs))
+                list(
+                    wpool.map(
+                        lambda item: _send_one(item[1], record_trace=False, probe_seq=item[0]),
+                        enumerate(ctx.warmup_reqs),
+                    )
+                )
             warmup_sec = max(0.0, time.monotonic() - warmup_started)
         if ctx.prefix_prime_reqs and not stop_ev.is_set():
             prime_started = time.monotonic()
-            for p_req in ctx.prefix_prime_reqs:
+            for p_idx, p_req in enumerate(ctx.prefix_prime_reqs):
                 if stop_ev.is_set():
                     break
-                _send_one(p_req, record_trace=False)
+                p_seq = int(p_req.extra.get("probe_seq", p_idx)) if isinstance(p_req.extra, dict) else p_idx
+                p_tr = _send_one(p_req, record_trace=False, probe_seq=p_seq)
+                if not p_tr.error_code and 200 <= p_tr.http_status < 300:
+                    prefix_prime_ok += 1
             prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
         measurement_started = time.monotonic()
         if acc is not None:
@@ -514,5 +524,7 @@ def execute_urllib(
         acc=acc,
         include_zero_warmup=False,
         prefix_prime_sec=prefix_prime_sec,
+        prefix_prime_ok_count=prefix_prime_ok if ctx.prefix_prime_reqs else None,
+        aborted=stop_ev.is_set(),
     )
     return traces, meta
