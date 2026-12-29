@@ -255,8 +255,10 @@ function renderStageCard(stage, planStage, maxVals, opts) {
         '<span class="stage-seq">' + esc(seqNo) + '</span>' +
         '<strong class="stage-title" title="' + esc(titleTooltip) + '">' + titleHtml + '</strong>' +
       '</div>' +
-      (quickBits.length ? '<span class="stage-quick-metrics">' + esc(quickBits.join(" · ")) + '</span>' : "") +
-      '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
+      '<div class="stage-disclosure-tail">' +
+        (quickBits.length ? '<span class="stage-quick-metrics">' + esc(quickBits.join(" · ")) + '</span>' : "") +
+        '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
+      '</div>' +
     '</summary>' +
     '<div class="stage-disclosure-body">' + bodyHtml + '</div>' +
   '</details>';
