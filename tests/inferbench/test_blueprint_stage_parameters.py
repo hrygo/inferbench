@@ -227,9 +227,44 @@ class BlueprintStageParametersBackendTest(unittest.TestCase):
         self.assertEqual([s["concurrency"] for s in stages[:3]], [1, 4, 8])
         self.assertTrue(all(s["extra_params"]["turns_per_user"] == 6 for s in stages[:3]))
         self.assertEqual(stages[3]["extra_params"]["pd_phase"], "kv_transfer_short_out")
+        self.assertEqual(stages[3]["extra_params"]["template_suffix"], "pd_kv_transfer")
         self.assertEqual(stages[3]["prompt_tokens"], 32768)
         self.assertEqual(stages[4]["extra_params"]["pd_phase"], "decode_pool_bandwidth")
+        self.assertEqual(stages[4]["extra_params"]["template_suffix"], "pd_decode_pool")
         self.assertEqual(stages[4]["max_tokens"], 1024)
+
+    def test_numeric_validation_rejects_fractional_inf_nan_and_invalid_prefix_ratio(self) -> None:
+        for bad_val in (1.9, float("inf"), float("-inf"), float("nan"), "1.5", True):
+            with self.subTest(bad_concurrency=bad_val):
+                with self.assertRaises(ValueError):
+                    compose_experiment_spec(
+                        node_id="node-1",
+                        atom_ids=("goodput_concurrency_sweep",),
+                        engine="httpx",
+                        overrides={"goodput_concurrency_sweep": {"stages": [{"concurrency": bad_val}]}},
+                    )
+        for bad_ratio in (float("nan"), float("inf"), float("-inf"), "invalid", True):
+            with self.subTest(bad_ratio=bad_ratio):
+                with self.assertRaisesRegex(ValueError, r"stages\[0\]\.extra_params\.shared_prefix_ratio"):
+                    compose_experiment_spec(
+                        node_id="node-1",
+                        atom_ids=("prefix_ratio_matrix",),
+                        engine="httpx",
+                        overrides={
+                            "prefix_ratio_matrix": {
+                                "stages": [{"concurrency": 4, "extra_params": {"shared_prefix_ratio": bad_ratio}}]
+                            }
+                        },
+                    )
+        # Integer-valued float like 4.0 is accepted cleanly.
+        ok = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=("goodput_concurrency_sweep",),
+            engine="httpx",
+            overrides={"goodput_concurrency_sweep": {"stages": [{"concurrency": 4.0, "num_requests": 8.0}]}},
+        )
+        self.assertEqual(ok["stages"][0]["concurrency"], 4)
+        self.assertEqual(ok["stages"][0]["num_requests"], 8)
 
 
 class BlueprintStageParametersFrontendTest(unittest.TestCase):
@@ -470,6 +505,260 @@ process.stdout.write(JSON.stringify({ ov1, ov11 }));
         )
         self.assertEqual(len(spec11["stages"]), 11)
         self.assertEqual([s["concurrency"] for s in spec11["stages"]], list(range(1, 12)))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_pr216_review_fixes_hetero_atoms_clone_intensity_noop_and_soak_duration(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const catalog = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const files = process.argv.slice(3).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+
+const elements = new Map();
+function makeEl(id, val = "") {
+  const listeners = {};
+  const el = {
+    id, value: String(val), checked: true, hidden: false, open: false, innerHTML: "", textContent: "",
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener(evt, fn) { (listeners[evt] = listeners[evt] || []).push(fn); },
+    click() { (listeners.click || []).forEach((fn) => fn({ target: el, preventDefault() {} })); },
+    showModal() { el.open = true; }, close() { el.open = false; }, querySelectorAll() { return []; },
+  };
+  elements.set(id, el);
+  return el;
+}
+
+const dialog = makeEl("atom-tune-dialog");
+const panel = makeEl("atom-override-panel");
+const bpPreview = makeEl("blueprint-preview");
+const bpStats = makeEl("blueprint-stats");
+const bpStatStages = makeEl("bp-stat-stages");
+const bpStatDuration = makeEl("bp-stat-duration");
+const bpStatMode = makeEl("bp-stat-mode");
+const bpSummary = makeEl("blueprint-summary");
+const bpWarnings = makeEl("blueprint-warnings");
+const qpRecipe = { value: "" };
+const context = {
+  console, Number, Math, String, Array, Object, JSON, Set, Map,
+  $: (id) => { if (!elements.has(id)) makeEl(id, ""); return elements.get(id); },
+  esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  pad2: (n) => String(n).padStart(2, "0"),
+  formatDuration: (s) => (Number(s) === 86400 ? "24 小时" : String(s || 0) + "s"),
+  parseTargetUrls: () => [], iconSvg: () => "", cleanCatalogTitle: (t) => String(t || ""),
+  freshFlow: () => ({}), showToast: () => {}, closeDialogSmooth: (d) => { if (d) d.close(); },
+  renderNodeSelect: () => {}, renderRecipeCards: () => {}, renderAtomCards: () => {},
+  updateAtomSummary: () => {}, syncJourney: () => {}, setView: () => {}, setFeedback: () => {},
+  setScenarioMode: () => {}, applyExecutionPolicyInputs: () => {}, applyCriteriaInputs: () => {},
+  getStandardCriteria: () => ({}), readAcceptanceCriteriaOverrides: () => ({}), syncPolicyUi: () => {},
+  ui: {
+    atomTuneDialog: dialog, atomOverridePanel: panel, blueprintPreview: bpPreview, blueprintStats: bpStats,
+    bpStatStages, bpStatDuration, bpStatMode, blueprintSummary: bpSummary, blueprintWarnings: bpWarnings,
+    qpRecipe, qpModel: { value: "DeepSeek-V4-Flash" }, qpName: makeEl("qp-name"), qpTarget: { value: "" },
+    loadModeGroup: { querySelectorAll: () => [] }, loadModeHint: makeEl("load-mode-hint"),
+    engineGroup: { querySelectorAll: () => [] }, intensityGroup: { querySelectorAll: () => [] },
+    composeStatus: makeEl("compose-status"), detailPanel: { open: false },
+  },
+  state: {
+    loadMode: "remote", engine: "httpx", selectedNode: "node-1", selectedAtoms: [],
+    nodes: [{ node_id: "node-1", status: "online", host_ip: "203.0.113.10", capabilities: { listening_ports: [8000] } }],
+    atomOverrides: {},
+  },
+  catalogCache: { atoms: catalog, recipes: [], control_available_engines: ["httpx"] },
+};
+vm.createContext(context);
+vm.runInContext(
+  files + "\n;globalThis.__api = { setIntensity: (v) => { composeIntensity = v; }, openAtomTuneDialog, renderExecutionBlueprint, generateLadderStages, cloneExperimentToCompose, resolveClientAtomStages, getDraft: () => tuneDraftState };",
+  context,
+);
+
+// [P1-1a] Single-stream button preserves all hetero sub-templates on multi-template atoms.
+for (const [aid, expectedLen] of [
+  ["prefix_cold_warm_pair", 2],
+  ["context_length_ladder", 4],
+  ["prefix_ratio_matrix", 3],
+  ["disaggregated_pd_transfer", 2],
+]) {
+  elements.clear();
+  context.__api.openAtomTuneDialog(aid, -1);
+  elements.get("btn-ov-single-stream").click();
+  const d = context.__api.getDraft();
+  if (d.stages.length !== expectedLen || d.stages.some((s) => s.concurrency !== 1)) {
+    throw new Error("single-stream button clobbered hetero atom " + aid + ": " + JSON.stringify(d.stages));
+  }
+  elements.get("btn-ov-apply").click();
+}
+const cwSingleOv = context.state.atomOverrides.prefix_cold_warm_pair;
+const pdSingleOv = context.state.atomOverrides.disaggregated_pd_transfer;
+if (JSON.stringify(cwSingleOv.stages.map((s) => s.template_suffix)) !== '["prefix_cold","prefix_warm"]') {
+  throw new Error("cold/warm single-stream lost template_suffix: " + JSON.stringify(cwSingleOv));
+}
+if (JSON.stringify(pdSingleOv.stages.map((s) => s.extra_params && s.extra_params.pd_phase)) !== '["kv_transfer_short_out","decode_pool_bandwidth"]') {
+  throw new Error("disaggregated PD single-stream lost pd_phase: " + JSON.stringify(pdSingleOv));
+}
+
+// [P1-1b] Orthogonal ladder expansion on prefix_cold_warm_pair and disaggregated_pd_transfer + 32-cap warning.
+for (const aid of ["prefix_cold_warm_pair", "disaggregated_pd_transfer"]) {
+  delete context.state.atomOverrides[aid];
+  elements.clear();
+  context.__api.openAtomTuneDialog(aid, -1);
+  const atom = catalog.find((a) => a.atom_id === aid);
+  const d = context.__api.getDraft();
+  elements.set("ov-ladder-auto-reqs", { id: "ov-ladder-auto-reqs", checked: true, addEventListener() {} });
+  context.__api.generateLadderStages(atom, d, "1, 4");
+  if (d.stages.length !== 4) throw new Error(aid + " orthogonal ladder expected 4 stages, got " + d.stages.length);
+  elements.get("btn-ov-apply").click();
+}
+const cwOrthOv = context.state.atomOverrides.prefix_cold_warm_pair;
+const pdOrthOv = context.state.atomOverrides.disaggregated_pd_transfer;
+
+// Cap check: 20 concurrency steps * 2 sub-templates = 40 -> truncated to 32 with note.
+elements.clear();
+context.__api.openAtomTuneDialog("prefix_cold_warm_pair", -1);
+const cwAtom = catalog.find((a) => a.atom_id === "prefix_cold_warm_pair");
+const dCap = context.__api.getDraft();
+elements.set("ov-ladder-auto-reqs", { id: "ov-ladder-auto-reqs", checked: true, addEventListener() {} });
+context.__api.generateLadderStages(cwAtom, dCap, "1-20");
+if (dCap.stages.length !== 32 || !dCap.ladderNote.includes("截断至 32")) {
+  throw new Error("orthogonal cap truncation failed: len=" + dCap.stages.length + " note=" + dCap.ladderNote);
+}
+
+// [P1-2] cloneExperimentToCompose preserves template_suffix/warmup_requests/pd_phase & detects non-scalar diffs.
+context.__api.setIntensity("standard");
+context.__api.cloneExperimentToCompose({
+  experiment: { name: "swapped-cw-and-prefix" },
+  plan: {
+    stages: [
+      { seq_no: 1, stage_name: "01_prefix_warm", stage_label: "热缓存阶段", profile: "prefix_cold_warm", engine: "httpx", concurrency: 4, num_requests: 16, prompt_tokens: 16384, max_tokens: 128, extra_params: { atom_id: "prefix_cold_warm_pair", phase: "warm", warmup_requests: 2 } },
+      { seq_no: 2, stage_name: "02_prefix_cold", stage_label: "冷缓存阶段", profile: "prefix_cold_warm", engine: "httpx", concurrency: 4, num_requests: 16, prompt_tokens: 16384, max_tokens: 128, extra_params: { atom_id: "prefix_cold_warm_pair", phase: "cold", warmup_requests: 0 } },
+      { seq_no: 3, stage_name: "03_prefix_r0", stage_label: "共享 10%", profile: "prefix_ratio_matrix", engine: "httpx", concurrency: 8, num_requests: 16, prompt_tokens: 8192, max_tokens: 128, extra_params: { atom_id: "prefix_ratio_matrix", shared_prefix_ratio: 0.1 } },
+      { seq_no: 4, stage_name: "04_prefix_r50", stage_label: "共享 50%", profile: "prefix_ratio_matrix", engine: "httpx", concurrency: 8, num_requests: 16, prompt_tokens: 8192, max_tokens: 128, extra_params: { atom_id: "prefix_ratio_matrix", shared_prefix_ratio: 0.5 } },
+      { seq_no: 5, stage_name: "05_prefix_r85", stage_label: "共享 85%", profile: "prefix_ratio_matrix", engine: "httpx", concurrency: 8, num_requests: 16, prompt_tokens: 8192, max_tokens: 128, extra_params: { atom_id: "prefix_ratio_matrix", shared_prefix_ratio: 0.85 } },
+      { seq_no: 6, stage_name: "06_pd_kv_transfer", stage_label: "KV 传输", profile: "disaggregated_pd_transfer", engine: "httpx", concurrency: 4, num_requests: 12, prompt_tokens: 16384, max_tokens: 16, extra_params: { atom_id: "disaggregated_pd_transfer", pd_phase: "kv_transfer_short_out" } },
+      { seq_no: 7, stage_name: "07_pd_decode_pool", stage_label: "Decode 池", profile: "disaggregated_pd_transfer", engine: "httpx", concurrency: 8, num_requests: 16, prompt_tokens: 4096, max_tokens: 512, extra_params: { atom_id: "disaggregated_pd_transfer", pd_phase: "decode_pool_bandwidth" } },
+      { seq_no: 8, stage_name: "08_pd_decode_pool_2", stage_label: "Decode 池 2", profile: "disaggregated_pd_transfer", engine: "httpx", concurrency: 16, num_requests: 32, prompt_tokens: 4096, max_tokens: 512, extra_params: { atom_id: "disaggregated_pd_transfer", pd_phase: "decode_pool_bandwidth" } },
+    ],
+  },
+});
+const clonedCw = context.state.atomOverrides.prefix_cold_warm_pair;
+const clonedPm = context.state.atomOverrides.prefix_ratio_matrix;
+const clonedPd = context.state.atomOverrides.disaggregated_pd_transfer;
+if (!clonedCw || JSON.stringify(clonedCw.stages.map((s) => s.template_suffix)) !== '["prefix_warm","prefix_cold"]') {
+  throw new Error("clone failed to preserve swapped cold/warm template_suffix: " + JSON.stringify(clonedCw));
+}
+if (!clonedPm || clonedPm.stages[0].extra_params.shared_prefix_ratio !== 0.1) {
+  throw new Error("clone failed to detect shared_prefix_ratio diff: " + JSON.stringify(clonedPm));
+}
+if (!clonedPd || JSON.stringify(clonedPd.stages.map((s) => s.template_suffix)) !== '["pd_kv_transfer","pd_decode_pool","pd_decode_pool"]') {
+  throw new Error("clone failed to preserve 3-stage PD template_suffix: " + JSON.stringify(clonedPd));
+}
+
+// [P1-3] Single-stage save branch: heavy intensity alignment, stage_label preservation, and no-op cleanup.
+context.state.atomOverrides = {};
+context.__api.setIntensity("heavy");
+elements.clear();
+context.__api.openAtomTuneDialog("baseline_smoke", -1);
+// In heavy (2x), baseline_smoke defaults to c=4, n=8. Editing only max_tokens must NOT lock concurrency/num_requests.
+context.__api.getDraft().stages[0].max_tokens = 256;
+elements.get("btn-ov-apply").click();
+const heavyMtokOv = context.state.atomOverrides.baseline_smoke;
+if (!heavyMtokOv || heavyMtokOv.max_tokens !== 256 || heavyMtokOv.concurrency !== undefined || heavyMtokOv.num_requests !== undefined) {
+  throw new Error("heavy mode unrelated edit locked scaled concurrency/reqs: " + JSON.stringify(heavyMtokOv));
+}
+// Changing concurrency back to template default 2 under heavy (scaled 4) MUST emit concurrency=2.
+delete context.state.atomOverrides.baseline_smoke;
+elements.clear();
+context.__api.openAtomTuneDialog("baseline_smoke", -1);
+context.__api.getDraft().stages[0].concurrency = 2;
+elements.get("btn-ov-apply").click();
+const heavyExplicitC2 = context.state.atomOverrides.baseline_smoke;
+if (!heavyExplicitC2 || heavyExplicitC2.concurrency !== 2) {
+  throw new Error("heavy mode explicit c=2 was dropped: " + JSON.stringify(heavyExplicitC2));
+}
+// Custom stage_label on single-stage atom must switch to stages[] instead of being silently dropped.
+context.__api.setIntensity("standard");
+delete context.state.atomOverrides.baseline_smoke;
+elements.clear();
+context.__api.openAtomTuneDialog("baseline_smoke", -1);
+context.__api.getDraft().stages[0].stage_label = "自定义冒烟档";
+elements.get("btn-ov-apply").click();
+const customLabelOv = context.state.atomOverrides.baseline_smoke;
+if (!customLabelOv || !Array.isArray(customLabelOv.stages) || customLabelOv.stages[0].stage_label !== "自定义冒烟档") {
+  throw new Error("single-stage custom stage_label was dropped: " + JSON.stringify(customLabelOv));
+}
+// No-op apply must NOT leave an empty override object (no false '已调参' badge).
+for (const noopAid of ["baseline_smoke", "goodput_concurrency_sweep", "coding_multiturn_session"]) {
+  delete context.state.atomOverrides[noopAid];
+  elements.clear();
+  context.__api.openAtomTuneDialog(noopAid, -1);
+  elements.get("btn-ov-apply").click();
+  if (context.state.atomOverrides[noopAid] !== undefined) {
+    throw new Error("no-op apply left override for " + noopAid + ": " + JSON.stringify(context.state.atomOverrides[noopAid]));
+  }
+}
+
+// [P2-4] soak_24h_unattended recipe propagates duration_sec=86400 into extra_params & blueprint preview.
+qpRecipe.value = "soak_24h_unattended";
+context.state.selectedAtoms = ["soak_endurance_stability"];
+context.state.atomOverrides = {};
+context.__api.renderExecutionBlueprint();
+if (!bpPreview.innerHTML.includes("时长=24 小时")) {
+  throw new Error("soak_24h_unattended preview did not show 24h duration_sec: " + bpPreview.innerHTML);
+}
+
+process.stdout.write(JSON.stringify({ cwOrthOv, pdOrthOv, clonedCw, clonedPd }));
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "pr216_review_fixes_harness.js"
+            cat_file = Path(td) / "catalog.json"
+            script.write_text(harness, encoding="utf-8")
+            cat_file.write_text(json.dumps(list_atoms(), ensure_ascii=False), encoding="utf-8")
+            res = subprocess.run(
+                [
+                    "node",
+                    str(script),
+                    str(cat_file),
+                    str(_WEB_UI / "app-blueprint.js"),
+                    str(_WEB_UI / "app-compose-helpers.js"),
+                    str(_WEB_UI / "app-compose-tune.js"),
+                    str(_WEB_UI / "app-compose.js"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        emitted = json.loads(res.stdout)
+
+        # Verify backend parity on orthogonal expansion & cloned overrides.
+        spec_cw = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=("prefix_cold_warm_pair",),
+            engine="httpx",
+            overrides={"prefix_cold_warm_pair": emitted["cwOrthOv"]},
+        )
+        self.assertEqual([s["extra_params"]["phase"] for s in spec_cw["stages"]], ["cold", "warm", "cold", "warm"])
+        self.assertEqual([s["concurrency"] for s in spec_cw["stages"]], [1, 1, 4, 4])
+        self.assertEqual([s["extra_params"]["warmup_requests"] for s in spec_cw["stages"]], [0, 2, 0, 2])
+
+        spec_swapped = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=("prefix_cold_warm_pair",),
+            engine="httpx",
+            overrides={"prefix_cold_warm_pair": emitted["clonedCw"]},
+        )
+        self.assertEqual([s["extra_params"]["phase"] for s in spec_swapped["stages"]], ["warm", "cold"])
+        self.assertEqual([s["extra_params"]["warmup_requests"] for s in spec_swapped["stages"]], [2, 0])
+
+        spec_pd = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=("disaggregated_pd_transfer",),
+            engine="httpx",
+            overrides={"disaggregated_pd_transfer": emitted["clonedPd"]},
+        )
+        self.assertEqual(
+            [s["extra_params"]["pd_phase"] for s in spec_pd["stages"]],
+            ["kv_transfer_short_out", "decode_pool_bandwidth", "decode_pool_bandwidth"],
+        )
 
 
 if __name__ == "__main__":

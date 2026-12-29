@@ -8,6 +8,7 @@ every stage.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from dataclasses import replace as _replace
@@ -47,6 +48,7 @@ class ExpandedCustomStage:
     template: AtomStageTemplate
     stage_extra: dict[str, Any]
     model: str | None = None
+    template_suffix: str = ""
 
 
 def parse_positive_int_steps(raw: Any) -> list[int] | None:
@@ -82,15 +84,40 @@ def scaled_step_requests(tmpl: AtomStageTemplate, c: int) -> int:
 def _coerce_int(raw: Any, *, field: str, min_value: int, ov_key: str, idx: int) -> int:
     if isinstance(raw, bool):
         raise ValueError(f"{ov_key}.stages[{idx}].{field} must be an integer, got bool")
-    try:
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise ValueError(f"{ov_key}.stages[{idx}].{field} must be an integer, got {raw!r}")
         val = int(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{ov_key}.stages[{idx}].{field} must be an integer, got {raw!r}") from exc
+    elif isinstance(raw, int):
+        val = raw
+    else:
+        try:
+            val = int(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{ov_key}.stages[{idx}].{field} must be an integer, got {raw!r}") from exc
     if val < min_value:
         raise ValueError(
             f"{ov_key}.stages[{idx}].{field} must be >= {min_value}, got {val}"
         )
     return val
+
+
+def _coerce_shared_prefix_ratio(raw: Any, *, ov_key: str, idx: int) -> float:
+    if isinstance(raw, bool):
+        raise ValueError(
+            f"{ov_key}.stages[{idx}].extra_params.shared_prefix_ratio must be a finite number, got bool"
+        )
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"{ov_key}.stages[{idx}].extra_params.shared_prefix_ratio must be a finite number, got {raw!r}"
+        ) from exc
+    if not math.isfinite(val):
+        raise ValueError(
+            f"{ov_key}.stages[{idx}].extra_params.shared_prefix_ratio must be finite, got {raw!r}"
+        )
+    return round(min(0.95, max(0.0, val)), 4)
 
 
 def validate_custom_stages_override(
@@ -146,8 +173,18 @@ def validate_custom_stages_override(
                 ov_key=ov_key,
                 idx=idx,
             )
-        if "extra_params" in item and item["extra_params"] is not None and not isinstance(item["extra_params"], Mapping):
-            raise ValueError(f"{ov_key}.stages[{idx}].extra_params must be an object")
+        if "extra_params" in item and item["extra_params"] is not None:
+            if not isinstance(item["extra_params"], Mapping):
+                raise ValueError(f"{ov_key}.stages[{idx}].extra_params must be an object")
+            if (
+                "shared_prefix_ratio" in item["extra_params"]
+                and item["extra_params"]["shared_prefix_ratio"] is not None
+            ):
+                _coerce_shared_prefix_ratio(
+                    item["extra_params"]["shared_prefix_ratio"],
+                    ov_key=ov_key,
+                    idx=idx,
+                )
 
 
 def _sanitize_suffix(raw: str) -> str:
@@ -269,8 +306,11 @@ def expand_custom_stage_templates(
 
         stage_extra = dict(item.get("extra_params") or {})
         if "shared_prefix_ratio" in stage_extra and stage_extra["shared_prefix_ratio"] is not None:
-            ratio = float(stage_extra["shared_prefix_ratio"])
-            stage_extra["shared_prefix_ratio"] = round(min(0.95, max(0.0, ratio)), 4)
+            stage_extra["shared_prefix_ratio"] = _coerce_shared_prefix_ratio(
+                stage_extra["shared_prefix_ratio"],
+                ov_key=atom.atom_id,
+                idx=idx,
+            )
 
         merged_extra_preview = {**base_tmpl.extra_params, **stage_extra}
         if atom.atom_id == "prefix_cold_warm_pair":
@@ -327,6 +367,7 @@ def expand_custom_stage_templates(
                 template=resolved_tmpl,
                 stage_extra=stage_extra,
                 model=item_model or None,
+                template_suffix=base_tmpl.stage_suffix,
             )
         )
 

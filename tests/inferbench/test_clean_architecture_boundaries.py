@@ -128,6 +128,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
         checked = [
             INFERBENCH_ROOT / "application" / "atom_catalog.py",
             INFERBENCH_ROOT / "application" / "atom_catalog_validation.py",
+            INFERBENCH_ROOT / "application" / "atom_stage_overrides.py",
             INFERBENCH_ROOT / "application" / "insight_extractors.py",
             INFERBENCH_ROOT / "application" / "presets.py",
             INFERBENCH_ROOT / "domain" / "atom_registry.py",

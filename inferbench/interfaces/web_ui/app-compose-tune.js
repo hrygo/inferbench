@@ -28,20 +28,9 @@ function buildTuneDraftForAtom(atom, focusIdx) {
   const isSoak = aid === "soak_endurance_stability";
   const recipeDefaultDur = (isSoak && recipeId === "soak_24h_unattended") ? 86400 : 0;
   const sharedExtra = Object.assign({}, baseEx, ovEx);
-  if (isSoak && !sharedExtra.duration_sec) sharedExtra.duration_sec = recipeDefaultDur || 300;
-  if (aid === "coding_multiturn_session" && ovEx.tool_pause_ms === undefined && isSingleStream) {
-    sharedExtra.tool_pause_ms = 0;
-  }
-  return {
-    atomId: aid,
-    focusIdx: Number.isInteger(focusIdx) ? focusIdx : -1,
-    engine: ov.engine || "",
-    extra: sharedExtra,
-    stages: stages.map((s) => cloneTuneObj(s)),
-    forceSingleConc: false,
-    ladderNote: "",
-    ladderTone: "",
-  };
+  if (isSoak && !ovEx.duration_sec) sharedExtra.duration_sec = recipeDefaultDur || Number(baseEx.duration_sec || 300);
+  if (aid === "coding_multiturn_session" && ovEx.tool_pause_ms === undefined && isSingleStream) sharedExtra.tool_pause_ms = 0;
+  return { atomId: aid, focusIdx: Number.isInteger(focusIdx) ? focusIdx : -1, engine: ov.engine || "", extra: sharedExtra, stages: stages.map((s) => cloneTuneObj(s)), forceSingleConc: false, ladderNote: "", ladderTone: "" };
 }
 
 function openAtomTuneDialog(atomId, focusIdx) {
@@ -243,16 +232,16 @@ function readSharedFieldsIntoDraft(atom, draft) {
   const dEl = $("ov-dur");
   if (dEl && Number(dEl.value) >= 60) draft.extra.duration_sec = Math.min(86400, Math.round(Number(dEl.value)));
   const pEl = $("ov-pool-count");
-  if (pEl && Number.isFinite(Number(pEl.value))) draft.extra.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
+  if (pEl && String(pEl.value ?? "").trim() !== "" && Number.isFinite(Number(pEl.value))) draft.extra.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
   const prEl = $("ov-prefix-ratio");
-  if (prEl && Number.isFinite(Number(prEl.value))) {
+  if (prEl && String(prEl.value ?? "").trim() !== "" && Number.isFinite(Number(prEl.value))) {
     const minRatio = aid === "kv_cache_eviction_thrash" ? 0.3 : 0.1;
     draft.extra.shared_prefix_ratio = Math.round(Math.max(minRatio, Math.min(0.95, Number(prEl.value))) * 100) / 100;
   }
   const pmEl = $("ov-prefix-mode");
   if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) draft.extra.session_prefix_mode = pmEl.value;
   const sysEl = $("ov-sys-tokens");
-  if (sysEl && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
+  if (sysEl && String(sysEl.value ?? "").trim() !== "" && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
     draft.extra.shared_system_tokens = Math.max(0, Math.min(32768, Math.round(Number(sysEl.value))));
   }
   const tEl = $("ov-turns");
@@ -288,29 +277,15 @@ function generateLadderStages(atom, draft, rawText) {
 
   if (ltype === "context_length") {
     const lens = parseRangeStepsInput(rawText, { allowK: true, minVal: 256, maxVal: 262144 });
-    if (!lens.length) {
-      draft.ladderTone = "error";
-      draft.ladderNote = "请输入有效上下文长度，例如 4k, 8k, 16k, 32k, 64k";
-      return false;
-    }
+    if (!lens.length) { draft.ladderTone = "error"; draft.ladderNote = "请输入有效上下文长度，例如 4k, 8k, 16k, 32k, 64k"; return false; }
     draft.stages = lens.map((ptok) => {
       const lbl = ptok >= 1024 && ptok % 1024 === 0 ? (Math.round(ptok / 1024) + "K 上下文") : (ptok + " 上下文");
       const conc = ptok >= 65536 ? 1 : (ptok >= 32768 ? 2 : Number(base.concurrency || 4));
-      return Object.assign(cloneTuneObj(base), {
-        template_suffix: String(baseTmpls[0].stage_suffix || ""),
-        stage_label: lbl,
-        prompt_tokens: ptok,
-        concurrency: conc,
-        num_requests: autoReqs ? Math.max(2, conc * 2) : Number(base.num_requests || 8),
-      });
+      return Object.assign(cloneTuneObj(base), { template_suffix: String(baseTmpls[0].stage_suffix || ""), stage_label: lbl, prompt_tokens: ptok, concurrency: conc, num_requests: autoReqs ? Math.max(2, conc * 2) : Number(base.num_requests || 8) });
     });
   } else if (ltype === "prefix_ratio") {
     const pcts = parseRangeStepsInput(rawText, { minVal: 0, maxVal: 95 });
-    if (!pcts.length) {
-      draft.ladderTone = "error";
-      draft.ladderNote = "请输入 0~95 的百分比列表，例如 0, 25, 50, 75, 90";
-      return false;
-    }
+    if (!pcts.length) { draft.ladderTone = "error"; draft.ladderNote = "请输入 0~95 的百分比列表，例如 0, 25, 50, 75, 90"; return false; }
     draft.stages = pcts.map((pct) => {
       const row = cloneTuneObj(base);
       row.template_suffix = String(baseTmpls[0].stage_suffix || "");
@@ -320,18 +295,28 @@ function generateLadderStages(atom, draft, rawText) {
     });
   } else {
     const steps = parseRangeStepsInput(rawText, { minVal: 1, maxVal: 512 });
-    if (!steps.length) {
-      draft.ladderTone = "error";
-      draft.ladderNote = "请输入有效并发阶梯，例如 1-10 或 1, 2, 4, 8";
-      return false;
+    if (!steps.length) { draft.ladderTone = "error"; draft.ladderNote = "请输入有效并发阶梯，例如 1-10 或 1, 2, 4, 8"; return false; }
+    const isMultiTemplateHetero = baseTmpls.length > 1 && !PURE_CONCURRENCY_LADDER_ATOMS.has(aid);
+    if (isMultiTemplateHetero) {
+      const generated = [];
+      for (const c of steps) {
+        const cTag = c === 1 ? "单路 c=1" : ("并发 " + c);
+        for (const t of baseTmpls) {
+          const baseLbl = String(t.stage_label || t.stage_suffix || aid);
+          generated.push({ template_suffix: String(t.stage_suffix || ""), stage_suffix: String(t.stage_suffix || aid), stage_label: steps.length === 1 ? baseLbl : (baseLbl + " · " + cTag), profile: t.profile, concurrency: c, num_requests: autoReqs ? scaledStepRequestsClient(t, c) : Number(t.num_requests || 8), prompt_tokens: Number(t.prompt_tokens ?? 0), max_tokens: Number(t.max_tokens ?? 0), estimated_duration_sec: Number(t.estimated_duration_sec || 60), extra_params: cloneTuneObj(t.extra_params || {}) });
+        }
+      }
+      const truncated = generated.length > MAX_CUSTOM_STAGES;
+      draft.stages = generated.slice(0, MAX_CUSTOM_STAGES);
+      draft.focusIdx = -1;
+      draft.ladderTone = "ok";
+      draft.ladderNote = truncated
+        ? ("原正交展开共 " + generated.length + " 个阶段，已按上限截断至 " + MAX_CUSTOM_STAGES + " 个阶段，可继续逐行微调。")
+        : ("已正交生成 " + draft.stages.length + " 个阶段（保留全部异构子模板），可继续逐行微调。");
+      return true;
     }
     const baseTmpl0 = baseTmpls[0] || base;
-    draft.stages = steps.map((c) => Object.assign(cloneTuneObj(base), {
-      template_suffix: String(baseTmpl0.stage_suffix || ""),
-      stage_label: c === 1 ? "单路 (c=1)" : ("并发 " + c),
-      concurrency: c,
-      num_requests: autoReqs ? scaledStepRequestsClient(baseTmpl0, c) : Number(base.num_requests || 8),
-    }));
+    draft.stages = steps.map((c) => Object.assign(cloneTuneObj(base), { template_suffix: String(baseTmpl0.stage_suffix || ""), stage_label: c === 1 ? "单路 (c=1)" : ("并发 " + c), concurrency: c, num_requests: autoReqs ? scaledStepRequestsClient(baseTmpl0, c) : Number(base.num_requests || 8) }));
   }
   draft.focusIdx = -1;
   draft.ladderTone = "ok";
@@ -375,6 +360,7 @@ function buildCompactSharedExtra(atom, draft) {
   const tmpl = (Array.isArray(atom.stage_templates) && atom.stage_templates[0]) || {};
   const tmplEx = tmpl.extra_params || {};
   const isSingleMode = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
+  const recipeId = ui.qpRecipe ? String(ui.qpRecipe.value || "") : "";
   const baseToolPause = isSingleMode ? 0 : Number(tmplEx.tool_pause_ms ?? 250);
   const out = {};
   const ex = draft.extra || {};
@@ -382,23 +368,29 @@ function buildCompactSharedExtra(atom, draft) {
     out.request_rate = Number(ex.request_rate);
   }
   if (aid === "soak_endurance_stability" && Number(ex.duration_sec) >= 60) {
-    out.duration_sec = Math.min(86400, Math.round(Number(ex.duration_sec)));
+    const defSoak = recipeId === "soak_24h_unattended" ? 86400 : Number(tmplEx.duration_sec || 300);
+    const durVal = Math.min(86400, Math.round(Number(ex.duration_sec)));
+    if (durVal !== defSoak) out.duration_sec = durVal;
   }
   if (aid === "kv_cache_eviction_thrash") {
-    if (ex.pool_count !== undefined) out.pool_count = Number(ex.pool_count);
-    if (ex.shared_prefix_ratio !== undefined) out.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
+    if (ex.pool_count !== undefined && Number(ex.pool_count) !== Number(tmplEx.pool_count ?? 3)) out.pool_count = Number(ex.pool_count);
+    if (ex.shared_prefix_ratio !== undefined && Math.abs(Number(ex.shared_prefix_ratio) - Number(tmplEx.shared_prefix_ratio ?? 0.8)) > 1e-6) {
+      out.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
+    }
   }
   if (aid === "coding_multiturn_session") {
-    if (ex.session_prefix_mode) out.session_prefix_mode = ex.session_prefix_mode;
-    if (ex.shared_prefix_ratio !== undefined) out.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
-    if (ex.shared_system_tokens !== undefined) out.shared_system_tokens = Number(ex.shared_system_tokens);
-    if (ex.turns_per_user !== undefined) out.turns_per_user = Number(ex.turns_per_user);
-    if (ex.sessions !== undefined) out.sessions = Number(ex.sessions);
+    if (ex.session_prefix_mode && ex.session_prefix_mode !== String(tmplEx.session_prefix_mode ?? "shared_root")) out.session_prefix_mode = ex.session_prefix_mode;
+    if (ex.shared_prefix_ratio !== undefined && Math.abs(Number(ex.shared_prefix_ratio) - Number(tmplEx.shared_prefix_ratio ?? 0.65)) > 1e-6) {
+      out.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
+    }
+    if (ex.shared_system_tokens !== undefined && Number(ex.shared_system_tokens) !== Number(tmplEx.shared_system_tokens ?? 0)) out.shared_system_tokens = Number(ex.shared_system_tokens);
+    if (ex.turns_per_user !== undefined && Number(ex.turns_per_user) !== Number(tmplEx.turns_per_user ?? 4)) out.turns_per_user = Number(ex.turns_per_user);
+    if (ex.sessions !== undefined && Number(ex.sessions) !== Number(tmplEx.sessions)) out.sessions = Number(ex.sessions);
     if (ex.tool_pause_ms !== undefined && Number(ex.tool_pause_ms) !== baseToolPause) out.tool_pause_ms = Number(ex.tool_pause_ms);
   }
   if (aid === "coding_branching_tree") {
-    if (ex.branch_factor !== undefined) out.branch_factor = Number(ex.branch_factor);
-    if (ex.branch_depth !== undefined) out.branch_depth = Number(ex.branch_depth);
+    if (ex.branch_factor !== undefined && Number(ex.branch_factor) !== Number(tmplEx.branch_factor ?? 4)) out.branch_factor = Number(ex.branch_factor);
+    if (ex.branch_depth !== undefined && Number(ex.branch_depth) !== Number(tmplEx.branch_depth ?? 2)) out.branch_depth = Number(ex.branch_depth);
   }
   if (aid === "goodput_concurrency_sweep") {
     if (ex.slo_ttft_ms !== undefined && Number(ex.slo_ttft_ms) !== Number(tmplEx.slo_ttft_ms ?? 2000)) out.slo_ttft_ms = Number(ex.slo_ttft_ms);
@@ -407,34 +399,68 @@ function buildCompactSharedExtra(atom, draft) {
   return out;
 }
 
+function stagesMatchDefaults(atom, rows, defaultStages) {
+  if (rows.length !== defaultStages.length) return false;
+  const aid = atom.atom_id;
+  return rows.every((r, idx) => {
+    const d = defaultStages[idx];
+    if (!d) return false;
+    if (Number(r.concurrency) !== Number(d.concurrency)) return false;
+    if (Number(r.num_requests) !== Number(d.num_requests)) return false;
+    if (Number(r.prompt_tokens) !== Number(d.prompt_tokens)) return false;
+    if (Number(r.max_tokens) !== Number(d.max_tokens)) return false;
+    if (String(r.stage_label || "").trim() !== String(d.stage_label || "").trim()) return false;
+    if (String(r.template_suffix || "") && String(d.template_suffix || "") && String(r.template_suffix) !== String(d.template_suffix)) return false;
+    const rex = r.extra_params || {}, dex = d.extra_params || {};
+    if (aid === "prefix_ratio_matrix" && Math.abs(Number(rex.shared_prefix_ratio ?? 0) - Number(dex.shared_prefix_ratio ?? 0)) > 1e-6) return false;
+    if (aid === "prefix_cold_warm_pair" && (String(rex.phase || "") !== String(dex.phase || "") || Number(rex.warmup_requests ?? 0) !== Number(dex.warmup_requests ?? 0))) return false;
+    if (aid === "disaggregated_pd_transfer" && String(rex.pd_phase || "") !== String(dex.pd_phase || "")) return false;
+    return true;
+  });
+}
+
+function resolveRowTemplateSuffix(atom, row) {
+  const aid = atom.atom_id;
+  const ex = row.extra_params || {};
+  if (aid === "prefix_cold_warm_pair" && ex.phase) return ex.phase === "warm" ? "prefix_warm" : "prefix_cold";
+  if (aid === "disaggregated_pd_transfer" && ex.pd_phase) return ex.pd_phase === "decode_pool_bandwidth" ? "pd_decode_pool" : "pd_kv_transfer";
+  return String(row.template_suffix || "").trim();
+}
+
 function buildAppliedOverridePayload(atom, draft) {
   const aid = atom.atom_id;
   const baseTmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{}];
+  const isSingleStream = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
+  const scale = (typeof INTENSITY_SCALES !== "undefined" && typeof composeIntensity !== "undefined" ? INTENSITY_SCALES[composeIntensity] : 1.0) || 1.0;
+  const recipeId = ui.qpRecipe ? String(ui.qpRecipe.value || "") : "";
+  const defaultStages = resolveClientAtomStages(atom, {}, { isSingleStream, scale, recipeId });
   const sharedExtra = buildCompactSharedExtra(atom, draft);
   const rows = draft.stages || [];
   const next = {};
   if (draft.engine) next.engine = draft.engine;
   if (Object.keys(sharedExtra).length) next.extra_params = sharedExtra;
 
-  // Keep single-stage scalar override lean when a single-stage atom stays single-stage.
+  // Keep single-stage scalar override lean when a single-stage atom stays single-stage
+  // with unchanged stage_label; compare against intensity-scaled defaults so quick/heavy align.
   if (baseTmpls.length === 1 && rows.length === 1 && !UTILITY_SINGLE_STAGE_ATOMS.has(aid)) {
     const r = rows[0];
-    const t = baseTmpls[0];
-    const isSingleMode = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
-    const ssScale = (typeof INTENSITY_SCALES !== "undefined" && INTENSITY_SCALES.single_stream) || 0.5;
-    const defConc = isSingleMode ? 1 : Number(t.concurrency ?? 1);
-    const defReqs = isSingleMode
-      ? Math.max(Number(t.min_requests || 1), Math.min(4, Number(t.num_requests || 1)), Math.round(Number(t.num_requests || 1) * ssScale))
-      : Number(t.num_requests ?? 1);
-    if (Number(r.concurrency) !== defConc || (draft.forceSingleConc && Number(r.concurrency) === 1)) {
-      next.concurrency = Math.max(1, Math.round(Number(r.concurrency) || 1));
+    const defRow = defaultStages[0] || baseTmpls[0];
+    const curLabel = String(r.stage_label || "").trim();
+    const defLabel = String(defRow.stage_label || "").trim();
+    if (curLabel === defLabel) {
+      if (Number(r.concurrency) !== Number(defRow.concurrency) || (draft.forceSingleConc && Number(r.concurrency) === 1)) {
+        next.concurrency = Math.max(1, Math.round(Number(r.concurrency) || 1));
+      }
+      if (Number(r.num_requests) !== Number(defRow.num_requests)) next.num_requests = Math.max(1, Math.round(Number(r.num_requests) || 1));
+      if (Number(r.prompt_tokens) !== Number(defRow.prompt_tokens ?? 0)) next.prompt_tokens = Math.max(0, Math.round(Number(r.prompt_tokens) || 0));
+      if (Number(r.max_tokens) !== Number(defRow.max_tokens ?? 0)) next.max_tokens = Math.max(0, Math.round(Number(r.max_tokens) || 0));
+      if (!Object.keys(next).length) return null;
+      if (!next.extra_params) next.extra_params = {};
+      return next;
     }
-    if (Number(r.num_requests) !== defReqs) next.num_requests = Math.max(1, Math.round(Number(r.num_requests) || 1));
-    if (Number(r.prompt_tokens) !== Number(t.prompt_tokens ?? 0)) next.prompt_tokens = Math.max(0, Math.round(Number(r.prompt_tokens) || 0));
-    if (Number(r.max_tokens) !== Number(t.max_tokens ?? 0)) next.max_tokens = Math.max(0, Math.round(Number(r.max_tokens) || 0));
-    if (!next.extra_params) next.extra_params = {};
-    return next;
   }
+
+  if (!Object.keys(next).length && stagesMatchDefaults(atom, rows, defaultStages)) return null;
 
   next.stages = rows.slice(0, MAX_CUSTOM_STAGES).map((r) => {
     const item = {
@@ -444,15 +470,16 @@ function buildAppliedOverridePayload(atom, draft) {
       max_tokens: Math.max(0, Math.round(Number(r.max_tokens) || 0)),
     };
     if (String(r.stage_label || "").trim()) item.stage_label = String(r.stage_label).trim();
-    if (String(r.template_suffix || "").trim()) item.template_suffix = String(r.template_suffix).trim();
+    const tSuf = resolveRowTemplateSuffix(atom, r);
+    if (tSuf) item.template_suffix = tSuf;
     const rowEx = {};
-    if (aid === "prefix_ratio_matrix" && r.extra_params && r.extra_params.shared_prefix_ratio !== undefined) {
-      rowEx.shared_prefix_ratio = Number(r.extra_params.shared_prefix_ratio);
+    const ex = r.extra_params || {};
+    if (aid === "prefix_ratio_matrix" && ex.shared_prefix_ratio !== undefined) rowEx.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
+    if (aid === "prefix_cold_warm_pair" && ex.phase) {
+      rowEx.phase = String(ex.phase);
+      if (ex.warmup_requests !== undefined) rowEx.warmup_requests = Number(ex.warmup_requests);
     }
-    if (aid === "prefix_cold_warm_pair" && r.extra_params && r.extra_params.phase) {
-      rowEx.phase = String(r.extra_params.phase);
-      if (r.extra_params.warmup_requests !== undefined) rowEx.warmup_requests = Number(r.extra_params.warmup_requests);
-    }
+    if (aid === "disaggregated_pd_transfer" && ex.pd_phase) rowEx.pd_phase = String(ex.pd_phase);
     if (Object.keys(rowEx).length) item.extra_params = rowEx;
     return item;
   });
@@ -537,16 +564,34 @@ function renderAtomOverridePanel() {
   if (ssBtn) ssBtn.addEventListener("click", () => {
     readSharedFieldsIntoDraft(atom, draft);
     draft.forceSingleConc = true;
-    const baseTmpl = (Array.isArray(atom.stage_templates) && atom.stage_templates[0]) || draft.stages[0];
-    const row = cloneTuneObj(draft.stages[0] || baseTmpl);
-    row.concurrency = 1;
-    row.num_requests = scaledStepRequestsClient(baseTmpl, 1);
-    row.stage_label = "单路 (c=1)";
-    draft.stages = [row];
-    draft.focusIdx = 0;
+    const baseTmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{}];
+    const bySuffix = new Map(baseTmpls.map((t) => [String(t.stage_suffix || ""), t]));
+    if (PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id) || baseTmpls.length === 1) {
+      const baseTmpl = baseTmpls[0] || draft.stages[0];
+      const row = cloneTuneObj(draft.stages[0] || baseTmpl);
+      row.template_suffix = String(baseTmpl.stage_suffix || "");
+      row.concurrency = 1;
+      row.num_requests = scaledStepRequestsClient(baseTmpl, 1);
+      row.stage_label = PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id) ? "单路 (c=1)" : String(baseTmpl.stage_label || "");
+      draft.stages = [row];
+      draft.focusIdx = 0;
+      draft.ladderNote = "已切换为单路 (c=1) 阶段配置。";
+    } else {
+      draft.stages = (draft.stages || []).map((r, idx) => {
+        const matched = (r.template_suffix && bySuffix.get(r.template_suffix)) || baseTmpls[idx] || baseTmpls[0];
+        const nextRow = cloneTuneObj(r);
+        nextRow.concurrency = 1;
+        nextRow.num_requests = scaledStepRequestsClient(matched, 1);
+        if (baseTmpls.length === 1 && !String(nextRow.stage_label || "").trim()) nextRow.stage_label = "";
+        return nextRow;
+      });
+      draft.focusIdx = 0;
+      draft.ladderNote = draft.stages.length > 1
+        ? ("已将全部 " + draft.stages.length + " 个阶段设为单路 (c=1)，保留各自异构子模板。")
+        : "已切换为单路 (c=1) 阶段配置。";
+    }
     if (atom.atom_id === "coding_multiturn_session") draft.extra.tool_pause_ms = 0;
     draft.ladderTone = "ok";
-    draft.ladderNote = "已切换为单路 (c=1) 阶段配置。";
     renderAtomOverridePanel();
   });
   const genBtn = $("btn-ov-gen-ladder");
@@ -572,12 +617,13 @@ function renderAtomOverridePanel() {
   if (applyBtn) applyBtn.addEventListener("click", () => {
     readSharedFieldsIntoDraft(atom, draft);
     clearAtomOverridesFor(atom.atom_id);
-    state.atomOverrides[atom.atom_id] = buildAppliedOverridePayload(atom, draft);
+    const applied = buildAppliedOverridePayload(atom, draft);
+    if (applied) state.atomOverrides[atom.atom_id] = applied;
     closeAtomTuneDialog();
     resetFlowForChoiceChange();
     syncPolicyUi();
     renderExecutionBlueprint();
-    showToast("已更新阶段参数", "ok");
+    showToast(applied ? "已更新阶段参数" : "参数与默认一致，无需覆盖", "ok");
   });
 
   if (typeof ui.atomOverridePanel.querySelectorAll === "function") {
@@ -630,6 +676,24 @@ function renderAtomOverridePanel() {
   }
 }
 
+function inferTemplateSuffixForClonedStage(atom, stage, idx, total) {
+  const baseTmpls = Array.isArray(atom.stage_templates) ? atom.stage_templates : [];
+  if (!baseTmpls.length) return "";
+  const bySuffix = new Map(baseTmpls.map((t) => [String(t.stage_suffix || ""), t]));
+  const ex = (stage && stage.extra_params) || {};
+  const explicit = String(ex.template_suffix || "").trim();
+  if (explicit && bySuffix.has(explicit)) return explicit;
+  if (atom.atom_id === "prefix_cold_warm_pair" && ex.phase) return ex.phase === "warm" ? "prefix_warm" : "prefix_cold";
+  if (atom.atom_id === "disaggregated_pd_transfer" && ex.pd_phase) return ex.pd_phase === "decode_pool_bandwidth" ? "pd_decode_pool" : "pd_kv_transfer";
+  const rawSuffix = String((stage && stage.stage_name) || "").replace(/^\d+_/, "");
+  if (rawSuffix) {
+    if (bySuffix.has(rawSuffix)) return rawSuffix;
+    const prefixHit = baseTmpls.find((t) => t.stage_suffix && rawSuffix.startsWith(t.stage_suffix + "_"));
+    if (prefixHit) return String(prefixHit.stage_suffix);
+  }
+  return (total === baseTmpls.length && baseTmpls[idx]) ? String(baseTmpls[idx].stage_suffix || "") : String(baseTmpls[0].stage_suffix || "");
+}
+
 function restoreOverridesFromClonedStages(stages, atomMap) {
   const byAtom = new Map();
   for (const s of (Array.isArray(stages) ? stages : [])) {
@@ -644,18 +708,24 @@ function restoreOverridesFromClonedStages(stages, atomMap) {
     const isSingleStream = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
     const scale = (typeof INTENSITY_SCALES !== "undefined" && typeof composeIntensity !== "undefined" ? INTENSITY_SCALES[composeIntensity] : 1.0) || 1.0;
     const defaultStages = resolveClientAtomStages(atom, {}, { isSingleStream, scale });
+    const inferredSuffixes = atomStages.map((s, idx) => inferTemplateSuffixForClonedStage(atom, s, idx, atomStages.length));
     const differsCount = atomStages.length !== defaultStages.length;
     const differsParam = atomStages.some((s, idx) => {
       const t = defaultStages[idx];
       if (!t) return true;
-      return Number(s.concurrency) !== Number(t.concurrency)
-        || Number(s.num_requests) !== Number(t.num_requests)
-        || Number(s.prompt_tokens) !== Number(t.prompt_tokens)
-        || Number(s.max_tokens) !== Number(t.max_tokens);
+      const ex = s.extra_params || {}, tex = t.extra_params || {};
+      if (Number(s.concurrency) !== Number(t.concurrency) || Number(s.num_requests) !== Number(t.num_requests)) return true;
+      if (Number(s.prompt_tokens) !== Number(t.prompt_tokens) || Number(s.max_tokens) !== Number(t.max_tokens)) return true;
+      if (s.stage_label && String(s.stage_label).trim() !== String(t.stage_label || "").trim()) return true;
+      if (inferredSuffixes[idx] && t.template_suffix && inferredSuffixes[idx] !== t.template_suffix) return true;
+      if (aid === "prefix_ratio_matrix" && ex.shared_prefix_ratio !== undefined && Math.abs(Number(ex.shared_prefix_ratio) - Number(tex.shared_prefix_ratio ?? 0)) > 1e-6) return true;
+      if (aid === "prefix_cold_warm_pair" && ((ex.phase && String(ex.phase) !== String(tex.phase || "")) || (ex.warmup_requests !== undefined && Number(ex.warmup_requests) !== Number(tex.warmup_requests ?? 0)))) return true;
+      if (aid === "disaggregated_pd_transfer" && ex.pd_phase && String(ex.pd_phase) !== String(tex.pd_phase || "")) return true;
+      return false;
     });
     if (!differsCount && !differsParam) return;
     const prev = state.atomOverrides[aid] || {};
-    const restoredStages = atomStages.slice(0, MAX_CUSTOM_STAGES).map((s) => {
+    const restoredStages = atomStages.slice(0, MAX_CUSTOM_STAGES).map((s, idx) => {
       const item = {
         concurrency: Math.max(1, Number(s.concurrency) || 1),
         num_requests: Math.max(1, Number(s.num_requests) || 1),
@@ -663,10 +733,15 @@ function restoreOverridesFromClonedStages(stages, atomMap) {
         max_tokens: Math.max(0, Number(s.max_tokens) || 0),
       };
       if (s.stage_label) item.stage_label = String(s.stage_label);
+      if (inferredSuffixes[idx]) item.template_suffix = inferredSuffixes[idx];
       const ex = s.extra_params || {};
       const rowEx = {};
       if (aid === "prefix_ratio_matrix" && ex.shared_prefix_ratio !== undefined) rowEx.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
-      if (aid === "prefix_cold_warm_pair" && ex.phase) rowEx.phase = String(ex.phase);
+      if (aid === "prefix_cold_warm_pair" && ex.phase) {
+        rowEx.phase = String(ex.phase);
+        if (ex.warmup_requests !== undefined) rowEx.warmup_requests = Number(ex.warmup_requests);
+      }
+      if (aid === "disaggregated_pd_transfer" && ex.pd_phase) rowEx.pd_phase = String(ex.pd_phase);
       if (Object.keys(rowEx).length) item.extra_params = rowEx;
       return item;
     });

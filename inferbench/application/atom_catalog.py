@@ -410,6 +410,7 @@ def compose_experiment_spec(
             effective_templates = [item.template for item in custom_expanded]
             custom_stage_extras = [item.stage_extra for item in custom_expanded]
             custom_stage_models = [item.model for item in custom_expanded]
+            custom_stage_template_suffixes = [item.template_suffix for item in custom_expanded]
         else:
             raw_steps_peek = atom_ov.get("concurrency_steps")
             has_explicit_steps = (
@@ -425,6 +426,7 @@ def compose_experiment_spec(
             )
             custom_stage_extras = [{} for _ in effective_templates]
             custom_stage_models = [None for _ in effective_templates]
+            custom_stage_template_suffixes = [t.stage_suffix for t in effective_templates]
         valid_suffixes = {t.stage_suffix for t in effective_templates}
         for ov_key in ov_map:
             if ov_key.startswith(f"{atom.atom_id}."):
@@ -481,6 +483,8 @@ def compose_experiment_spec(
             extra.update(stage_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
+            if len(atom.stage_templates) > 1 and custom_stage_template_suffixes[tmpl_idx]:
+                extra.setdefault("template_suffix", custom_stage_template_suffixes[tmpl_idx])
             is_utility = tmpl.profile in ("env_probe", "cache_cleanup")
             if atom.response_validator:
                 extra.setdefault("response_validator", atom.response_validator)
