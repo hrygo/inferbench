@@ -263,7 +263,7 @@ const context = {
   cleanCatalogTitle: (t) => String(t || "").replace(/\s*[（(][A-Za-z0-9\s\-_+/→·.,%&]+[)）]\s*$/, "").trim() || String(t || ""),
 };
 vm.createContext(context);
-vm.runInContext(bp + "\n" + composeHelpers + "\n" + compose + "\n;syncPolicyUi = () => {}; globalThis.__compose = { renderExecutionBlueprint };", context);
+vm.runInContext(bp + "\n" + composeHelpers + "\n" + compose + "\n;syncPolicyUi = () => {}; globalThis.__compose = { renderExecutionBlueprint, blueprintParamText, resolveClientAtomStages };", context);
 context.__compose.renderExecutionBlueprint();
 const html = preview.innerHTML;
 for (const needle of ["环境探测与探活", "基准冒烟测试", "投机解码代码编辑阶梯", "低并发档", "中并发档", "高并发档", "结构化工具调用与 TP 质量门禁", "综合智能题库评测"]) {
@@ -276,6 +276,18 @@ if (recipeHint.hidden || recipeHint.textContent !== "场景配方：投机解码
   throw new Error("recipe hint missing: " + JSON.stringify(recipeHint));
 }
 if (state.serverBlueprint) throw new Error("local preview should not fabricate server blueprint");
+const kneeText99 = context.__compose.blueprintParamText({ profile: "slo_knee_point_finder", concurrency: 16, numRequests: 120, extra: { max_iterations: 5, slo_attainment_min: 0.99 } });
+if (!kneeText99.includes("5×100 req")) throw new Error("expected dynamic minRes=100 for slo=0.99, got: " + kneeText99);
+const durText = context.__compose.blueprintParamText({ profile: "goodput_sweep", concurrency: 8, numRequests: 16, extra: { duration_sec: 120 } });
+if (!durText.includes("时长=120 秒")) throw new Error("expected duration_sec label, got: " + durText);
+const resolvedDur = context.__compose.resolveClientAtomStages(
+  catalog.find((a) => a.atom_id === "goodput_concurrency_sweep"),
+  { duration_sec: 45 },
+  { isSingleStream: false, scale: 1.0, recipeId: "", autoCleanCooldown: 0 }
+);
+if (!resolvedDur.length || resolvedDur[0].extra_params.duration_sec !== 45) {
+  throw new Error("expected top-level duration_sec propagated to extra_params: " + JSON.stringify(resolvedDur));
+}
 process.stdout.write("OK");
 """
         with tempfile.TemporaryDirectory() as td:

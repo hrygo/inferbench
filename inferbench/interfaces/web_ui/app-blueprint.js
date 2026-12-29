@@ -200,9 +200,20 @@ function blueprintParamText(view) {
     const iters = Math.max(1, Math.min(10, Number(extra.max_iterations) || 5));
     const rawProbe = Number(extra.probe_requests_per_step);
     const nNum = Number(n);
-    const defProbe = Number.isFinite(nNum) && nNum >= 4 ? Math.max(4, Math.floor(nNum / 3)) : Math.max(1, nNum || 6);
+    const rawAtt = extra.slo_attainment_min;
+    const attMin = (rawAtt !== undefined && rawAtt !== null && String(rawAtt).trim() !== "") ? Number(rawAtt) : 0.95;
+    const effAtt = Number.isFinite(attMin) && attMin >= 0 && attMin <= 1 ? attMin : 0.95;
+    const gap = Math.max(0.01, Math.round((1 - effAtt) * 1e6) / 1e6);
+    const minRes = Math.max(1, Math.ceil(Math.round((1 / gap) * 1e9) / 1e9));
+    const defProbe = Number.isFinite(nNum) && nNum >= minRes
+      ? minRes
+      : (Number.isFinite(nNum) && nNum >= 4 ? Math.max(4, Math.floor(nNum)) : Math.max(1, nNum || minRes));
     const probeN = Number.isFinite(rawProbe) && rawProbe > 0 ? Math.floor(rawProbe) : defProbe;
     return "c=" + c + " · ≤" + iters + "×" + probeN + " req";
+  }
+  const stageDur = Number(extra.duration_sec || 0);
+  if (Number.isFinite(stageDur) && stageDur > 0) {
+    return "c=" + c + " · 时长=" + formatDuration(stageDur);
   }
   const cap = blueprintEffectiveConcurrencyCap(view);
   const cNum = Number(c);

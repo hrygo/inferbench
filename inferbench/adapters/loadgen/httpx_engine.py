@@ -32,6 +32,7 @@ from inferbench.adapters.loadgen.runtime_routing import (
     attach_routing_metadata,
     prepare_runtime_executor,
 )
+from inferbench.adapters.loadgen.soak_runtime import prepare_soak_artifacts
 from inferbench.adapters.loadgen.sse_metrics import LiveAccumulator as _LiveAccumulator
 from inferbench.adapters.loadgen.sse_metrics import (
     aborted_trace,
@@ -217,27 +218,12 @@ class HttpxAsyncLoadGen:
             planned = self._registry[resolved_profile](spec)
             capture_eval = should_capture_responses(spec)
             captured_responses: dict[str, str] | None = {} if capture_eval else None
-            duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
-            writer: StreamingTraceWriter | None = None
-            checkpoint_store: SoakCheckpointStore | None = None
-            res_before: dict[str, Any] | None = None
-            cp_extra_dirs: list[Path] = []
-            if duration_sec > 0:
-                safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or spec.stage_name))[:48]
-                writer = StreamingTraceWriter(work_dir / f"soak_traces_{safe}.jsonl.gz")
-                cp_raw = str(spec.extra_params.get("checkpoint_path") or "").strip()
-                work_root = work_dir.resolve()
-                if cp_raw:
-                    candidate = Path(cp_raw)
-                    if not candidate.is_absolute():
-                        candidate = work_dir / candidate
-                    cp_path = candidate.resolve()
-                    if cp_path == work_root or work_root not in cp_path.parents:
-                        raise ValueError("checkpoint_path must stay inside work_dir")
-                else:
-                    cp_path = (work_dir / f"soak_checkpoint_{safe}.json").resolve()
-                checkpoint_store = SoakCheckpointStore(cp_path)
-                res_before = capture_process_resource_snapshot(work_dir, extra_dirs=cp_extra_dirs)
+            writer, checkpoint_store, res_before, cp_extra_dirs = prepare_soak_artifacts(
+                spec,
+                resolved_profile=resolved_profile,
+                work_dir=work_dir,
+                job_id=job_id,
+            )
 
             t0 = time.monotonic()
             prepared_routing = prepare_runtime_executor(spec, planned)
@@ -408,6 +394,25 @@ class HttpxAsyncLoadGen:
         )
         meta = dict(meta)
         meta.setdefault("worker_processes", 1)
+        if raw_workers > 1:
+            reasons = [
+                label
+                for cond, label in (
+                    (conc_val <= 1, "concurrency<=1"),
+                    (bool(spec.extra_params.get("single_stream")), "single_stream"),
+                    (len(planned) <= 1, "single_request"),
+                    (stop_ev.is_set(), "aborted"),
+                    (captured_responses is not None, "capture_responses"),
+                    (duration_sec > 0, "duration_sec>0"),
+                    (request_rate > 0, "request_rate>0"),
+                    (int(spec.extra_params.get("warmup_requests", 0) or 0) > 0, "warmup_requests>0"),
+                    (_has_causal_groups(planned), "causal_groups"),
+                )
+                if cond
+            ]
+            if not reasons:
+                reasons.append("prefix_prime_barrier")
+            meta["multiprocess_downgraded_reason"] = reasons
         return traces, meta
 
     def _execute_multiprocess(
@@ -716,6 +721,7 @@ class HttpxAsyncLoadGen:
         http_status: int,
         err_code: str,
         usage: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> RequestTraceRecord:
         return finalize_trace(
             req=req,
@@ -729,6 +735,7 @@ class HttpxAsyncLoadGen:
             http_status=http_status,
             err_code=err_code,
             usage=usage,
+            **kwargs,
         )
 
     @staticmethod

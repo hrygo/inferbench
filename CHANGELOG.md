@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 新增
+- **开环防协调遗漏调度、稳态时间窗截取与 SLO 拐点统计分辨率升级（#214）**：新增单调开环到达调度器 `OpenLoopSchedule`、`OpenLoopPacingCollector` 有界蓄水池与低 FD 安全并发执行器消除协调遗漏（Coordinated Omission，传播子任务异常并支持 `open_loop_cap_by_concurrency` / `open_loop_unbounded` 与可中断等待；`urllib` 回退统一 `256` 并发上限与 O(1) 跨度记账），在 `RequestTraceRecord` 与 `extra.open_loop_pacing` 中追踪首派前 `client_queue_delay_ms` / `server_ttft_ms` / `scheduled_ttft_ms` 双口径延迟与抗抖动 `rate_throttled` 标记，外部压测器仅在 `request_rate > 0` 且 `open_loop_unbounded=true` 时省略 `--max-concurrency` 并统一输出 `extra.sample_confidence`；新增纯领域稳态截取引擎 `domain/steady_state.py`（`steady_state_window_mode=full_concurrency|trim_pct`、`validate_steady_state_config`、`token_overlap`、`full_concurrency_duty_ratio`、失败占位扫描、开环回退与 `skipped_stream_truncated` 显式降级），拆分 `sse_aggregation.py` 并保持 `LiveAccumulator` O(1) `goodput` 与 `MAX_IN_MEMORY_TRACES=50_000`；将非因果/非双流/非采集吞吐阶段的 `duration_sec` 与 24h soak 检查点解耦（支持 `enable_soak_checkpoint` 与 `auto` 回落 `httpx`）并同步 `StudySuiteSpec`；升级 `slo_knee_point_finder` 默认单步采样至 `20`（`scheduled_ttft_ms` 判定、分离 `knee_attainment_ci95` / `best_step_attainment_ci95`、`low_resolution_warning` / `client_throttled_warning` 与 `status="client_throttled"`）。
+
 ### 修复
 - **100 节点规模遥测存储热路径重构与 Study 空闲探测修复（#209）**：拆分 `telemetry_sqlite.py` 为单写常驻连接 + `query_only=ON` 只读连接池（`_telemetry_conn_pool.py`）、按桶对齐且带 5 小时回溯下界保护的增量水位线 `1m`/`15m` Rollup 与部分索引 TTL 淘汰（`telemetry_maintenance.py`）及存储门面（均 `<= 800` LOC），确定性命中 `WITHOUT ROWID` 复合主键范围检索并修正 `engine_output_tok_s_max` 峰值口径；将 `FleetObservabilityService.sync_once()` 改造为有界并发拉取 + 单事务批量落库、单调样本时间戳告警防倒退并跳过新鲜心跳周期内的冗余 `telemetry_status` RPC；修复 `ControlPlaneService._check_study_node_idle()` 方法名漂移与设备卡遥测缺失假空闲盲区（失败关闭），并在 `shutdown()` 优雅释放遥测连接池。
 

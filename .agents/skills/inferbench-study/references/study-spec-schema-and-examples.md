@@ -27,6 +27,9 @@ suite_spec:
   prompt_seed: 20261222
   telemetry_t1_enabled: true
   telemetry_interval_sec: 5
+  steady_state_window_mode: off         # off | trim_pct | full_concurrency（默认 off 不改变历史 suite_checksum）
+  steady_state_trim_pct: 0.0            # 0.0..0.35；mode=trim_pct 时必须 > 0.0（先四舍五入至 4 位小数校验）
+  open_loop_unbounded: false            # true 时仅在 request_rate > 0 下放开外部/开环并发上限
 guardrail_policy:                       # 只紧不松（不可放宽系统底线）
   p0_safety_floor:
     error_count_max: 0

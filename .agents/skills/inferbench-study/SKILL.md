@@ -51,7 +51,7 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/ca
 3. **Track / Wave / Arm 矩阵**：
    - 每个臂唯一 `label`、`role`（`control` / `challenger` / `quality_anchor` / `finalist`）、`service_id`、`engine`、`cli_params`、`effective_server_info`、可选 `parent_label` / `parent_ref`、`purpose`、`expected_goal`。
 4. **测试套件（`suite_spec`）**：
-   - `atoms`（来自 26 个内置原子实验，非空）、`replicates`（`>= 1`，采用 3 级置信区间口径：`1` 为单次点估计、`2` 为极差区间、`>= 3` 为 Bootstrap 95% CI）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
+   - `atoms`（来自 26 个内置原子实验，非空）、`replicates`（`>= 1`，采用 3 级置信区间口径：`1` 为单次点估计、`2` 为极差区间、`>= 3` 为 Bootstrap 95% CI）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`；可选 `steady_state_window_mode`（`off`/`trim_pct`/`full_concurrency`）、`steady_state_trim_pct`（`0.0..0.35`，`trim_pct` 须 `> 0` 且按 4 位小数校验）、`open_loop_unbounded`（默认值省略以保持历史 `suite_checksum`，且权威优先于 `common_invariants`）。
 5. **护栏策略（`guardrail_policy`，只紧不松）**：
    - `p0_safety_floor`：不得放宽系统底层数值底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
    - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。

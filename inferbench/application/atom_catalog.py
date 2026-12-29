@@ -15,15 +15,20 @@ from dataclasses import replace as _replace
 from typing import Any, Collection, Mapping, Sequence
 
 from inferbench.application.atom_catalog_extended import EXTENDED_SCENARIO_RECIPES
-from inferbench.application.atom_catalog_validation import collect_stage_semantic_warnings
+from inferbench.application.atom_catalog_validation import (
+    apply_stage_duration_override,
+    collect_external_prerequisite_errors,
+    collect_stage_semantic_warnings,
+)
 from inferbench.application.atom_definitions import ATOM_CATALOG
 from inferbench.application.atom_definitions import ATOM_CATEGORIES as ATOM_CATEGORIES
 from inferbench.application.atom_stage_overrides import MAX_CUSTOM_STAGES_PER_ATOM as MAX_CUSTOM_STAGES_PER_ATOM
-from inferbench.application.atom_stage_overrides import expand_atom_stage_templates as _expand_atom_stage_templates_impl
 from inferbench.application.atom_stage_overrides import (
+    coerce_duration_sec,
     expand_custom_stage_templates,
     validate_custom_stages_override,
 )
+from inferbench.application.atom_stage_overrides import expand_atom_stage_templates as _expand_atom_stage_templates_impl
 from inferbench.application.atom_stage_overrides import parse_positive_int_steps as _parse_positive_int_steps
 from inferbench.application.engine_capabilities import ENGINE_CAPABILITY_MATRIX as ENGINE_CAPABILITY_MATRIX
 from inferbench.application.engine_capabilities import AtomEngineCapability as AtomEngineCapability
@@ -200,6 +205,7 @@ _ALLOWED_STAGE_OVERRIDE_KEYS: frozenset[str] = frozenset(
         "num_requests",
         "prompt_tokens",
         "max_tokens",
+        "duration_sec",
         "engine",
         "model",
         "estimated_duration_sec",
@@ -400,6 +406,7 @@ def compose_experiment_spec(
                 "num_requests",
                 "prompt_tokens",
                 "max_tokens",
+                "duration_sec",
                 "estimated_duration_sec",
                 "concurrency_steps",
                 "context_lengths",
@@ -438,28 +445,25 @@ def compose_experiment_spec(
                         strict=strict_policy,
                         warnings_out=compose_warnings,
                     )
-        prerequisite_errors: dict[str, str] = {}
-        for candidate_engine in (LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value):
-            for tmpl_idx, tmpl in enumerate(effective_templates):
-                stage_ov_peek = ov_map.get(f"{atom.atom_id}.{tmpl.stage_suffix}") or {}
-                extra_for_prereq = dict(tmpl.extra_params)
-                extra_for_prereq.update(atom_extra_ov)
-                extra_for_prereq.update(custom_stage_extras[tmpl_idx])
-                if isinstance(stage_ov_peek.get("extra_params"), Mapping):
-                    extra_for_prereq.update(stage_ov_peek["extra_params"])
-                detail = tokenizer_prerequisite_error(
-                    candidate_engine,
-                    extra_for_prereq,
-                    model=str(
-                        stage_ov_peek.get(
-                            "model",
-                            custom_stage_models[tmpl_idx] or atom_ov.get("model", model),
-                        )
-                    ),
-                )
-                if detail:
-                    prerequisite_errors[candidate_engine] = detail
-                    break
+        prerequisite_errors = collect_external_prerequisite_errors(
+            atom_id=atom.atom_id,
+            capture_responses=bool(atom.capture_responses),
+            effective_templates=effective_templates,
+            ov_map=ov_map,
+            atom_ov=atom_ov,
+            atom_extra_ov=atom_extra_ov,
+            custom_stage_extras=custom_stage_extras,
+            custom_stage_models=custom_stage_models,
+            has_custom_stages=has_custom_stages,
+            model=model,
+            policy=policy,
+            tokenizer_error_fn=tokenizer_prerequisite_error,
+            external_engines=(
+                LoadGenEngine.EVALSCOPE.value,
+                LoadGenEngine.SGLANG_BENCH.value,
+                LoadGenEngine.VLLM_BENCH.value,
+            ),
+        )
         decision = resolve_atom_engine_decision(
             atom,
             requested_engine=requested_atom_engine,
@@ -512,6 +516,12 @@ def compose_experiment_spec(
                 "chat_template_kwargs",
                 "warmup_use_cache_salt",
                 "allow_fallback_httpx",
+                "steady_state_window_mode",
+                "steady_state_trim_pct",
+                "open_loop_max_in_flight",
+                "open_loop_cap_by_concurrency",
+                "open_loop_unbounded",
+                "enable_soak_checkpoint",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
@@ -550,11 +560,23 @@ def compose_experiment_spec(
                 eff_ttft = int(round(float(extra.get("slo_ttft_ms", 2000.0))))
                 eff_tpot = int(round(float(extra.get("slo_tpot_ms", 50.0))))
                 extra["goodput"] = f"ttft:{eff_ttft} tpot:{eff_tpot}"
+            apply_stage_duration_override(
+                extra=extra,
+                merged_ov=merged_ov,
+                stage_ov_key=stage_ov_key,
+                profile=tmpl.profile,
+                capture_responses=bool(atom.capture_responses),
+                strict=strict_policy,
+                warnings_out=compose_warnings,
+                record_issue_fn=_record_override_issue,
+                coerce_fn=coerce_duration_sec,
+            )
             if tmpl.profile == "soak_endurance":
                 if (
                     "duration_sec" not in atom_extra_ov
                     and "duration_sec" not in custom_extra_ov
                     and "duration_sec" not in stage_extra_ov
+                    and "duration_sec" not in merged_ov
                     and "soak_duration_sec" in policy
                 ):
                     extra["duration_sec"] = int(policy["soak_duration_sec"])
@@ -565,6 +587,18 @@ def compose_experiment_spec(
                     and "window_sec" not in stage_extra_ov
                 ):
                     extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
+            if (
+                tmpl.profile == "slo_knee_point_finder"
+                and "probe_requests_per_step" in extra
+                and "probe_requests_per_step" not in atom_extra_ov
+                and "probe_requests_per_step" not in custom_extra_ov
+                and "probe_requests_per_step" not in stage_extra_ov
+                and abs(eff_sample_scale - 1.0) > 1e-6
+            ):
+                extra["probe_requests_per_step"] = max(
+                    tmpl.min_requests,
+                    int(round(int(extra["probe_requests_per_step"]) * eff_sample_scale)),
+                )
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
             extra["routing_sensitivity"] = atom.routing_sensitivity
@@ -599,7 +633,8 @@ def compose_experiment_spec(
                 )
             )
             effective_concurrency = max(1, int(merged_ov.get("concurrency", def_conc)))
-            if not is_probe and effective_concurrency == 1:
+            has_open_loop_rate = float(extra.get("request_rate", 0.0) or 0.0) > 0
+            if not is_probe and effective_concurrency == 1 and (is_single_stream_mode or not has_open_loop_rate):
                 extra["single_stream"] = True
                 if (
                     tmpl.profile == "coding_long_horizon"
@@ -614,8 +649,8 @@ def compose_experiment_spec(
             est_dur = int(merged_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
             if tmpl.profile == "cache_cleanup":
                 est_dur += int(policy.get("cache_cleanup_cooldown_sec", 0) or 0)
-            if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
-                est_dur = max(est_dur, int(extra["duration_sec"]))
+            if not is_probe and tmpl.profile != "slo_knee_point_finder" and float(extra.get("duration_sec", 0) or 0) > 0:
+                est_dur = max(est_dur, int(round(float(extra["duration_sec"]))))
 
             st: dict[str, Any] = {
                 "seq_no": seq,

@@ -273,3 +273,10 @@ def compute_embedding_rerank_summary(
             "rps": round(len(ok_r) / eff_wall, 3),
         }
     return summary
+
+
+def compute_template_breakdown(traces: Sequence[RequestTraceRecord]) -> dict[str, Any]:
+    """Re-export ``compute_template_breakdown`` from ``sse_aggregation`` for compatibility."""
+    from inferbench.adapters.loadgen.sse_aggregation import compute_template_breakdown as _impl
+
+    return _impl(traces)

@@ -80,5 +80,6 @@
 
 ## 9. 自定义多阶段列表（`overrides.<atom_id>.stages`）
 
-- 任意非工具原子（除 `env_probe_and_liveness`、`cache_cleanup` 固定 1 阶段外）支持在 `overrides.<atom_id>` 下传入显式 `stages` 数组（长度 `1..32`），逐阶段独立指定 `stage_label`、`concurrency`、`num_requests`、`prompt_tokens`、`max_tokens`、`estimated_duration_sec`、`template_suffix` 与 `extra_params`（如 `shared_prefix_ratio`、`phase`、`request_rate`）。
-- 显式 `stages` 优先级高于默认模板、`intensity` 缩放及顶层标量并发/请求数，自动生成并去重阶段后缀，同时保留顶层原子级 `engine` 与公共 `extra_params`（如 `slo_ttft_ms`/`slo_tpot_ms`/`turns_per_user`）作为各阶段共享底色；既有标量覆盖、`atom_id.stage_suffix` 与 `concurrency_steps` / `context_lengths` / `prefix_ratios` 保持完全兼容。
+- 任意非工具原子（除 `env_probe_and_liveness`、`cache_cleanup` 固定 1 阶段外）支持在 `overrides.<atom_id>` 下传入显式 `stages` 数组（长度 `1..32`），逐阶段独立指定 `stage_label`、`concurrency`、`num_requests`、`prompt_tokens`、`max_tokens`、`duration_sec`（仅非因果/非双流/非采集吞吐原子支持 `> 0`；显式 `0` 可清除继承时长）、`estimated_duration_sec`、`template_suffix` 与 `extra_params`（如 `shared_prefix_ratio`、`phase`、`request_rate`）。
+- 显式 `stages` 优先级高于默认模板、`intensity` 缩放及顶层标量并发/请求数/时长，自动生成并去重阶段后缀，同时保留顶层原子级 `engine` 与公共 `extra_params`（如 `slo_ttft_ms`/`slo_tpot_ms`/`turns_per_user`）作为各阶段共享底色；既有标量覆盖、`atom_id.stage_suffix` 与 `concurrency_steps` / `context_lengths` / `prefix_ratios` 保持完全兼容。
+- **开环防协调遗漏与稳态时间窗策略（`execution_policy`）**：`open_loop_max_in_flight`（`1..65535`）、`open_loop_cap_by_concurrency`、`open_loop_unbounded`（`vllm_bench`/`sglang_bench` 仅在 `request_rate > 0` 时省略 `--max-concurrency`）、`steady_state_window_mode`（`off` / `trim_pct` / `full_concurrency`，`trim_pct` 须配合 `steady_state_trim_pct > 0`）、`steady_state_trim_pct`（`0.0..0.35`）、`enable_soak_checkpoint`（将非 soak 吞吐阶段强制接入 24h 检查点与流式落盘）。

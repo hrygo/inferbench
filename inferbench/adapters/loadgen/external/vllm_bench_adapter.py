@@ -8,9 +8,11 @@ from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
     as_bool,
     build_traces_from_detailed_arrays,
+    is_open_loop_unbounded,
     load_first_json,
     normalize_base_url,
     offline_model_env,
+    parse_positive_request_rate,
     pick_float,
     pick_int,
     require_bench_tokenizer,
@@ -31,6 +33,8 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         require_bench_tokenizer(spec, tokenizer_path=tokenizer_path, engine_name=self.engine_name.value)
         dataset_name = str(extra.get("dataset_name") or "random").strip()
         dataset_path = str(extra.get("dataset_path") or "").strip()
+        rate_val = parse_positive_request_rate(extra)
+        unbounded = is_open_loop_unbounded(extra)
         cmd = [
             "bench",
             "serve",
@@ -42,29 +46,30 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             dataset_name,
             "--num-prompts",
             str(spec.num_requests),
-            "--max-concurrency",
-            str(spec.concurrency),
-            "--random-input-len",
-            str(spec.prompt_tokens),
-            "--random-output-len",
-            str(spec.max_tokens),
-            "--save-result",
-            "--result-dir",
-            str(out_dir),
-            "--result-filename",
-            "vllm_bench_result.json",
         ]
+        if not unbounded:
+            cmd.extend(["--max-concurrency", str(spec.concurrency)])
+        cmd.extend(
+            [
+                "--random-input-len",
+                str(spec.prompt_tokens),
+                "--random-output-len",
+                str(spec.max_tokens),
+                "--save-result",
+                "--result-dir",
+                str(out_dir),
+                "--result-filename",
+                "vllm_bench_result.json",
+            ]
+        )
         if as_bool(extra.get("save_detailed", True)):
             cmd.append("--save-detailed")
         if tokenizer_path:
             cmd.extend(["--tokenizer", tokenizer_path])
         if dataset_path:
             cmd.extend(["--dataset-path", str(Path(dataset_path).expanduser().resolve())])
-        request_rate = extra.get("request_rate")
-        if request_rate is not None:
-            rate_val = float(request_rate)
-            if rate_val > 0:
-                cmd.extend(["--request-rate", str(rate_val)])
+        if rate_val > 0:
+            cmd.extend(["--request-rate", str(rate_val)])
         goodput = extra.get("goodput")
         if goodput:
             parts = (
@@ -133,6 +138,8 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         extra_meta: dict[str, object] = {
             "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
         }
+        if is_open_loop_unbounded(spec.extra_params):
+            extra_meta["open_loop_unbounded"] = True
         if out_tps is None and agg_tps is not None:
             extra_meta["agg_tps_includes_input"] = True
         return NormalizedBenchResult(
