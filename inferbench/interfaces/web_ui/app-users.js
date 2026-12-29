@@ -41,16 +41,21 @@ function shellSingleQuote(value) {
 
 function buildOnboardingGuide() {
   const origin = controlOrigin();
+  const ver = (state && state.health && typeof state.health.version === "string" && state.health.version.trim()) || "";
+  const zipName = ver ? "inferbench-agent-skills-" + ver + ".zip" : "inferbench-agent-skills.zip";
   return [
     "# 1. 解压 Skills",
-    "mkdir -p .agents/skills && unzip -qo inferbench-agent-skills.zip -d .agents/skills && mv -f .agents/skills/AGENTS.md ./AGENTS.md",
+    "mkdir -p .agents/skills && unzip -qo " + zipName + " -d .agents/skills && mv -f .agents/skills/AGENTS.md ./AGENTS.md",
     "",
     "# 2. 配置环境变量（替换 <YOUR_PERSONAL_TOKEN>）",
     "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
     "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'",
     "",
     "# 3. 校验连通性",
-    "curl -fsS -H \"X-Cluster-Token: $INFERBENCH_TOKEN\" \"$INFERBENCH_CONTROL_URL/v1/me\""
+    "curl -fsS -H \"X-Cluster-Token: $INFERBENCH_TOKEN\" \"$INFERBENCH_CONTROL_URL/v1/me\"",
+    "",
+    "# 4. 后续版本不匹配时一键自动同步最新 Skills",
+    "python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync"
   ].join("\n");
 }
 
@@ -60,7 +65,7 @@ function highlightShellGuide(text) {
     if (/^\s*#/.test(line)) {
       return '<span class="sh-comment">' + esc(line) + '</span>';
     }
-    const tokenRe = /('[^']*'|"[^"]*"|\$[A-Z_][A-Z0-9_]*|\b(?:export|mkdir|unzip|mv|curl)\b|\b(?:INFERBENCH_CONTROL_URL|INFERBENCH_TOKEN)\b|\s-[A-Za-z]+|&&)/g;
+    const tokenRe = /('[^']*'|"[^"]*"|\$[A-Z_][A-Z0-9_]*|\b(?:export|mkdir|unzip|mv|curl|python3)\b|\b(?:INFERBENCH_CONTROL_URL|INFERBENCH_TOKEN)\b|\s-[A-Za-z]+|&&)/g;
     let out = "";
     let last = 0;
     let m;
@@ -537,16 +542,22 @@ async function downloadAgentSkillsBundle(triggerBtn) {
   try {
     const resp = await fetch("/v1/agent/bundle", { headers: authHeaders() });
     if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const fnMatch = disposition.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)"?/i);
+    const filename = (fnMatch && fnMatch[1] ? decodeURIComponent(fnMatch[1].trim()) : "") || "inferbench-agent-skills.zip";
+    const version = (resp.headers.get("X-InferBench-Version") || "").trim();
+    const digest = (resp.headers.get("X-InferBench-Skills-Digest") || "").trim().slice(0, 8);
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "inferbench-agent-skills.zip";
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("已开始下载 Agent Skills 包（inferbench-agent-skills.zip）。", "ok");
+    const meta = [version ? "v" + version : "", digest ? "#" + digest : ""].filter(Boolean).join(" ");
+    showToast("已开始下载 Agent Skills 包（" + filename + (meta ? " · " + meta : "") + "）。", "ok");
   } catch (err) {
     showToast(friendlyError(err), "error");
   } finally {

@@ -27,6 +27,7 @@ from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
 from inferbench.interfaces.cli.cmd_mirror import register_mirror_subparsers
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
+from inferbench.interfaces.cli.cmd_skills import register_skills_subparsers
 from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
@@ -393,10 +394,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             contract_tools = 0
     skills_root = Path(file_env.get("INFERBENCH_SKILLS_DIR") or (Path(__file__).resolve().parents[3] / ".agents" / "skills"))
     skill_names = sorted(p.name for p in skills_root.glob("inferbench-*") if (p / "SKILL.md").is_file()) if skills_root.is_dir() else []
+    skills_detail: dict[str, object] = {
+        "tool_contract_count": contract_tools,
+        "skills_dir": str(skills_root),
+        "skills": skill_names,
+    }
+    local_manifest_path = skills_root / "manifest.json"
+    if local_manifest_path.is_file():
+        try:
+            local_manifest = json.loads(local_manifest_path.read_text(encoding="utf-8"))
+            if isinstance(local_manifest, dict):
+                if local_manifest.get("version"):
+                    skills_detail["manifest_version"] = local_manifest["version"]
+                if local_manifest.get("content_sha256"):
+                    skills_detail["content_sha256"] = local_manifest["content_sha256"]
+        except Exception:
+            pass
     add_check(
         "skills_and_contract",
         "PASS" if contract_tools >= 16 and len(skill_names) >= 4 else "WARN",
-        {"tool_contract_count": contract_tools, "skills_dir": str(skills_root), "skills": skill_names},
+        skills_detail,
     )
 
     manifest = external_tool_manifest()
@@ -695,6 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_study_subparsers(sub)
     register_mirror_subparsers(sub)
     register_setup_subparser(sub)
+    register_skills_subparsers(sub)
 
     return parser
 

@@ -19,8 +19,13 @@ flowchart TD
     StillMissing -- 是 --> Onboard["加载 inferbench-onboarding<br/>向管理员获取地址与个人 Token 并写入 0600 client.env"]
     Onboard --> ProbeMe
     StillMissing -- 否 --> ProbeMe
-    CheckEnv -- 是 --> ProbeMe["调用 GET /v1/me 识别 role 与 is_admin"]
-    ProbeMe --> Role{"is_admin == true?"}
+    CheckEnv -- 是 --> ProbeMe["调用 GET /v1/me 识别 role 与 is_admin<br/>同步比对 X-InferBench-* 版本头"]
+    ProbeMe --> VersionCheck{"本地 manifest.json 与服务端<br/>version / protocol / digest 一致?"}
+    VersionCheck -- 否: 漂移或缺失 --> AutoSync["自动同步 Skills<br/>sync_skills.py sync 或 inferbench skills sync<br/>更新后热重载 AGENTS.md / SKILL.md / contract"]
+    VersionCheck -- 源码仓库内 --> WarnRepo["仅告警不覆盖源码"]
+    AutoSync --> Role
+    WarnRepo --> Role
+    VersionCheck -- 是 --> Role{"is_admin == true?"}
     Role -- 否: 普通用户 user --> UserPath["完整实验闭环能力<br/>观测 / 压测 / A-B-N Study / QA分诊 / 离线镜像与分析<br/>不具备节点管理与用户管理, 越权前置拦截"]
     Role -- 是: 管理员 admin --> CheckNodes{"GET /v1/nodes 是否无远程算力节点?"}
     CheckNodes -- 是: 首次/空集群 --> AdminGuide["主动进入零摩擦引导式节点纳管<br/>inferbench-fleet -> topology/observability 摸底"]
@@ -28,7 +33,11 @@ flowchart TD
 ```
 
 - **运行环境智能感知（HTTP-first 单真源 + 按需引导安装 CLI）**：
-  - **默认通道：Remote HTTP API（零安装、零漂移）**：全部控制面操作（观测、压测、Study、导出/导入、离线镜像对比、用户/节点/OTA/升级管理）默认直接经 `curl` 调用 HTTP API（`X-Cluster-Token: ${INFERBENCH_TOKEN}` 或 `Authorization: Bearer ${INFERBENCH_TOKEN}`，写操作附 `X-Actor: dsh_agent`，长轮询 `--max-time 95`，复杂 JSON 用 `--data-binary @file`）。优先读取包内 `tool_contract.json` 与 `manifest.json`，并在首次连接时比对 `manifest.json`（`version` / `protocol_version`）与 `GET /v1/agent/manifest`（不一致时提示更新纯文本 `inferbench-agent-skills-<ver>.zip`）。
+  - **默认通道：Remote HTTP API（零安装、零漂移）**：全部控制面操作（观测、压测、Study、导出/导入、离线镜像对比、用户/节点/OTA/升级管理）默认直接经 `curl` 调用 HTTP API（`X-Cluster-Token: ${INFERBENCH_TOKEN}` 或 `Authorization: Bearer ${INFERBENCH_TOKEN}`，写操作附 `X-Actor: dsh_agent`，长轮询 `--max-time 95`，复杂 JSON 用 `--data-binary @file`）。优先读取包内 `tool_contract.json` 与 `manifest.json`。
+  - **版本感知与自动同步门禁**：
+    - 每次连接控制面（`GET /v1/me` 或任意 `/v1/*` 响应）时，对比本地 `manifest.json`（`version` / `protocol_version` / `content_sha256`）与响应头（`X-InferBench-Version` / `X-InferBench-Protocol-Version` / `X-InferBench-Skills-Digest`）或 `GET /v1/agent/manifest`（支持 `If-None-Match` → `304` 零流量校验）。控制面原地升级完成后也应再次触发核验。
+    - **发现版本或内容指纹不匹配时自动同步**（优先零 CLI 自更新脚本 `python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync --best-effort`，装有 CLI 时可用 `inferbench skills sync --best-effort`；`--best-effort` 仅在未配置控制面地址或断网时优雅跳过并返回 `offline_or_unreachable`，绝不吞掉 `401`/`403` 或验签/配额错误；无 Python 环境可用 `curl` + `unzip` 临时目录校验后替换）。更新成功后**必须强制热重载**刚更新的 `AGENTS.md`、当前任务目标 `SKILL.md` 与 `tool_contract.json`，并向用户简报版本变更（`previous_version -> version` 及变更技能列表），再继续执行业务动作。
+    - **安全例外**：纯离线任务跳过远端检查；InferBench 源码仓库内禁止覆盖源码文件，检测到漂移仅告警不自动写入。
   - **纯文本解耦边界**：`inferbench-agent-skills-<ver>.zip` **不含 `wheel` 或任何二进制**，与 Python `wheel` 完全解耦；本机不存在本地专属任务时，**不要引导下载或安装 CLI**。
   - **场景智能发现与按需引导下载/安装 CLI**：仅当任务命中以下 4 类本地专属场景时，先执行只读环境探测（`command -v inferbench || test -x ./bin/inferbench`、`uname -s -m`、`python3 -V`、按需检测 `pydantic`/`jinja2`），再按精确矩阵引导下载安装（来源优先级：本地已有包 / 内网镜像或管理员分发 → GitHub Release + `SHA256SUMS` 校验；装后必验 `--version`）：
     1. **离线证据分析（`handback_v2` / `warehouse` / `publication` / `evidence`）**：Apple Silicon macOS（`Darwin arm64`）引导下载 `inferbench-analysis-macos-arm64-<ver>-<date>.tar.gz`（自带 Python 3.14 + 依赖，解压即用 `./bin/inferbench`）；Linux/其他且 `Python >= 3.12` 引导 `inferbench-<ver>-py3-none-any.whl` 并执行 `pip install "./inferbench-<ver>-py3-none-any.whl[analysis]"`；无 Python 3.12 的 Linux 引导同架构 `inferbench-agent-<arch>-<ver>-<date>.tar.gz`。

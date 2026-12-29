@@ -250,6 +250,137 @@ class TestAgentRemoteApi(unittest.TestCase):
             client_env = next(c for c in checks if c["check"] == "client_env")
             self.assertTrue(client_env["detail"]["token_configured"])
 
+    def test_version_digests_etag_304_cache_invalidation_and_middleware_headers(self) -> None:
+        from inferbench import PROTOCOL_VERSION, __version__
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            custom = root / "skills"
+            (custom / "inferbench-demo").mkdir(parents=True)
+            skill_md = custom / "inferbench-demo" / "SKILL.md"
+            skill_md.write_text(
+                "---\nname: inferbench-demo\ndescription: Demo v1\n---\n\n# Demo v1\n",
+                encoding="utf-8",
+            )
+            (custom / "AGENTS.md").write_text("# Agents v1\n", encoding="utf-8")
+            _, client = self._app(root / "state", skills_dir=custom)
+            headers = {"X-Cluster-Token": "alice-token"}
+
+            m_resp = client.get("/v1/agent/manifest", headers=headers)
+            self.assertEqual(m_resp.status_code, 200)
+            self.assertEqual(m_resp.headers["cache-control"], "no-cache")
+            self.assertEqual(m_resp.headers["x-inferbench-version"], __version__)
+            self.assertEqual(m_resp.headers["x-inferbench-protocol-version"], PROTOCOL_VERSION)
+            manifest = m_resp.json()
+            self.assertEqual(manifest["skills_count"], 1)
+            self.assertEqual(len(manifest["content_sha256"]), 64)
+            self.assertEqual(len(manifest["bundle_digest"]), 64)
+            self.assertEqual(manifest["etag"], m_resp.headers["etag"])
+            self.assertEqual(manifest["content_sha256"], m_resp.headers["x-inferbench-skills-digest"])
+            self.assertEqual(manifest["bundle_digest"], m_resp.headers["x-inferbench-bundle-digest"])
+            self.assertEqual(len(manifest["skills"][0]["sha256"]), 64)
+            self.assertIn("sync_script_relpath", manifest["sync"])
+            self.assertIn("inferbench-demo/SKILL.md", manifest["files_sha256"])
+
+            # Bundle manifest matches /v1/agent/manifest digest fields exactly.
+            b_resp = client.get("/v1/agent/bundle", headers=headers)
+            self.assertEqual(b_resp.status_code, 200)
+            self.assertIn(f"inferbench-agent-skills-{__version__}.zip", b_resp.headers["content-disposition"])
+            self.assertEqual(b_resp.headers["etag"], manifest["etag"])
+            with zipfile.ZipFile(io.BytesIO(b_resp.content)) as zf:
+                b_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            self.assertEqual(b_manifest["content_sha256"], manifest["content_sha256"])
+            self.assertEqual(b_manifest["bundle_digest"], manifest["bundle_digest"])
+            self.assertEqual(b_manifest["skills_count"], 1)
+            self.assertEqual(b_manifest["files_sha256"], manifest["files_sha256"])
+
+            # Middleware propagates version headers on regular /v1/* routes (including /v1/health & /v1/me).
+            for route in ("/v1/health", "/v1/me"):
+                r = client.get(route, headers=headers)
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual(r.headers["x-inferbench-version"], __version__)
+                self.assertEqual(r.headers["x-inferbench-protocol-version"], PROTOCOL_VERSION)
+                self.assertEqual(r.headers["x-inferbench-skills-digest"], manifest["content_sha256"])
+
+            # Conditional GET 304 for strong ETag, weak ETag, and multi-value If-None-Match.
+            etag = manifest["etag"]
+            for inm in (etag, f"W/{etag}", f'"other", {etag}'):
+                self.assertEqual(
+                    client.get("/v1/agent/manifest", headers={**headers, "If-None-Match": inm}).status_code,
+                    304,
+                )
+                self.assertEqual(
+                    client.get("/v1/agent/bundle", headers={**headers, "If-None-Match": inm}).status_code,
+                    304,
+                )
+
+            # Mutating a skill file invalidates the stat-keyed snapshot cache immediately.
+            skill_md.write_text(
+                "---\nname: inferbench-demo\ndescription: Demo v2 updated\n---\n\n# Demo v2 updated\n",
+                encoding="utf-8",
+            )
+            m2 = client.get("/v1/agent/manifest", headers={**headers, "If-None-Match": etag})
+            self.assertEqual(m2.status_code, 200)
+            self.assertNotEqual(m2.json()["content_sha256"], manifest["content_sha256"])
+            self.assertNotEqual(m2.headers["etag"], etag)
+            b2 = client.get("/v1/agent/bundle", headers={**headers, "If-None-Match": etag})
+            self.assertEqual(b2.status_code, 200)
+            self.assertEqual(b2.headers["etag"], m2.headers["etag"])
+
+    def test_version_headers_ttl_cache_and_manifest_refresh(self) -> None:
+        from inferbench.interfaces.control_api import routes_agent
+
+        routes_agent.invalidate_skills_snapshot_cache()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            custom = root / "skills"
+            (custom / "inferbench-demo").mkdir(parents=True)
+            skill_md = custom / "inferbench-demo" / "SKILL.md"
+            skill_md.write_text(
+                "---\nname: inferbench-demo\ndescription: TTL v1\n---\n\n# TTL v1\n",
+                encoding="utf-8",
+            )
+            _, client = self._app(root / "state", skills_dir=custom)
+            headers = {"X-Cluster-Token": "alice-token"}
+
+            orig_build = routes_agent._build_stat_key
+            calls = {"count": 0}
+
+            def _counting_build(*args, **kwargs):
+                calls["count"] += 1
+                return orig_build(*args, **kwargs)
+
+            with mock.patch.object(routes_agent, "_build_stat_key", side_effect=_counting_build):
+                r1 = client.get("/v1/me", headers=headers)
+                r2 = client.get("/v1/health", headers=headers)
+                r3 = client.get("/v1/me", headers=headers)
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r3.status_code, 200)
+            self.assertEqual(calls["count"], 1)
+            digest_v1 = r1.headers["x-inferbench-skills-digest"]
+            self.assertEqual(r2.headers["x-inferbench-skills-digest"], digest_v1)
+            self.assertEqual(r3.headers["x-inferbench-skills-digest"], digest_v1)
+
+            # Mutating file and calling /v1/agent/manifest immediately refreshes header cache too.
+            skill_md.write_text(
+                "---\nname: inferbench-demo\ndescription: TTL v2 refreshed\n---\n\n# TTL v2 refreshed\n",
+                encoding="utf-8",
+            )
+            m2 = client.get("/v1/agent/manifest", headers=headers)
+            self.assertEqual(m2.status_code, 200)
+            digest_v2 = m2.json()["content_sha256"]
+            self.assertNotEqual(digest_v2, digest_v1)
+
+            r4 = client.get("/v1/me", headers=headers)
+            self.assertEqual(r4.status_code, 200)
+            self.assertEqual(r4.headers["x-inferbench-skills-digest"], digest_v2)
+
+            routes_agent.invalidate_skills_snapshot_cache()
+            with routes_agent._SNAPSHOT_LOCK:
+                self.assertEqual(len(routes_agent._SNAPSHOT_CACHE), 0)
+                self.assertEqual(len(routes_agent._VERSION_HEADERS_CACHE), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

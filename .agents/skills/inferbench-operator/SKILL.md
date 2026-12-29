@@ -7,7 +7,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 `inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有控制面动作统一经由 Control Plane HTTP API + `tool_contract.json` 发起（零安装、零漂移）；仅本机 `doctor` / `setup` 自动加载 `/etc/inferbench/dsh-client.env`（优先级：进程环境变量 → env 文件；管理员 `INFERBENCH_CLUSTER_TOKEN` 仅从进程环境读取）。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：只需 Control Plane 地址 `INFERBENCH_CONTROL_URL` 和**使用者自己的个人 Token** `INFERBENCH_TOKEN`。HTTP 请求带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；控制面按 Token 解析显示名，归属实验创建人、规划占用与租约。先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现 skills 与契约，完整工具见 `/v1/agent/tool-contract` 或 `/openapi.json`。`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证，普通使用者不要使用。
+> **远程执行（任意 Agent，无需本机 CLI）**：只需 Control Plane 地址 `INFERBENCH_CONTROL_URL` 和**使用者自己的个人 Token** `INFERBENCH_TOKEN`。HTTP 请求带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；控制面按 Token 解析显示名，归属实验创建人、规划占用与租约。先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现 skills 与契约（完整工具见 `/v1/agent/tool-contract` 或 `/openapi.json`）。会话启动或控制面原地升级后，应对比响应头 `X-InferBench-Version` / `X-InferBench-Protocol-Version` / `X-InferBench-Skills-Digest` 与本地 `manifest.json`，不匹配时自动执行 `python3 .agents/skills/inferbench-onboarding/scripts/sync_skills.py sync`（或 `inferbench skills sync`）并热重载受影响文档。`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证，普通使用者不要使用。
 
 ## 1. 1+10 技能闭环路由表
 
