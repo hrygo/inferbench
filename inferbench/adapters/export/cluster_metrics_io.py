@@ -293,6 +293,8 @@ def compute_metrics_coverage(
     tpot_any = 0
     ttft_eng_p95 = 0
     ttft_eng_avg = 0
+    tpot_eng_p95 = 0
+    tpot_eng_avg = 0
     node_fallback = 0
     for r in summary_rows:
         if r.get("output_tok_s_avg") is not None or r.get("input_tok_s_avg") is not None:
@@ -325,6 +327,11 @@ def compute_metrics_coverage(
             or r.get("engine_tpot_win_avg_ms") is not None
         ):
             tpot_any += 1
+        if r.get("tpot_p95_ms") is None:
+            if r.get("engine_tpot_win_p95_ms") is not None:
+                tpot_eng_p95 += 1
+            elif r.get("engine_tpot_win_avg_ms") is not None:
+                tpot_eng_avg += 1
         if str(r.get("card_ownership") or "") == "node_fallback":
             node_fallback += 1
     return {
@@ -337,6 +344,8 @@ def compute_metrics_coverage(
         "tpot_any_count": tpot_any,
         "ttft_engine_p95_count": ttft_eng_p95,
         "ttft_engine_avg_count": ttft_eng_avg,
+        "tpot_engine_p95_count": tpot_eng_p95,
+        "tpot_engine_avg_count": tpot_eng_avg,
         "node_fallback_instances": node_fallback,
         "has_wide_series": bool(has_wide_series),
         "profile": str(profile or "standard"),

@@ -1,11 +1,13 @@
 "use strict";
 // Offline mirror instance metrics table, latency fallback badges, shared batch cache, and lazy series rendering.
 let _offSparkSeq = 0;
+let _offBatchesGen = 0;
 let _offBatchesInflight = null;
 let _offBatchesCache = null;
 let _offBatchesCacheTs = 0;
 
 function invalidateMirrorBatchesCache() {
+  _offBatchesGen += 1;
   _offBatchesInflight = null;
   _offBatchesCache = null;
   _offBatchesCacheTs = 0;
@@ -16,16 +18,20 @@ function fetchMirrorBatchesShared(force) {
     return Promise.resolve(_offBatchesCache);
   }
   if (!force && _offBatchesInflight) return _offBatchesInflight;
-  _offBatchesInflight = fetchJson("/v1/mirrors/batches?limit=200").then((resp) => {
-    _offBatchesCache = resp;
-    _offBatchesCacheTs = Date.now();
-    _offBatchesInflight = null;
+  const reqGen = _offBatchesGen;
+  const p = fetchJson("/v1/mirrors/batches?limit=200").then((resp) => {
+    if (reqGen === _offBatchesGen) {
+      _offBatchesCache = resp;
+      _offBatchesCacheTs = Date.now();
+    }
+    if (_offBatchesInflight === p) _offBatchesInflight = null;
     return resp;
   }).catch((err) => {
-    _offBatchesInflight = null;
+    if (_offBatchesInflight === p) _offBatchesInflight = null;
     throw err;
   });
-  return _offBatchesInflight;
+  _offBatchesInflight = p;
+  return p;
 }
 function _metricsNum(v) {
   if (typeof _offNum === "function") return _offNum(v);
@@ -33,6 +39,16 @@ function _metricsNum(v) {
   if (typeof v === "string" && v.trim() === "") return NaN;
   const n = Number(v);
   return Number.isFinite(n) ? n : NaN;
+}
+function _calcSeriesStats(vals) {
+  let min = vals[0], max = vals[0], sum = 0, maxIdx = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v < min) min = v;
+    if (v > max) { max = v; maxIdx = i; }
+    sum += v;
+  }
+  return { min, max, avg: sum / vals.length, maxIdx };
 }
 function _pickRowLatency(item, p95Key, engP95Key, engAvgKey) {
   if (!item) return { val: NaN, basis: "none", tag: "", tip: "" };
@@ -71,9 +87,7 @@ function _pickSeriesMetric(points, specs) {
 function buildSparklineSvg(points, field, color) {
   const vals = (points || []).map((p) => _metricsNum(p && p[field])).filter((v) => Number.isFinite(v));
   if (vals.length < 2) return "";
-  const min = Math.min.apply(null, vals);
-  const max = Math.max.apply(null, vals);
-  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const { min, max, avg, maxIdx } = _calcSeriesStats(vals);
   const isFlat = max === min;
   const span = isFlat ? 1 : (max - min);
   const w = 260;
@@ -81,9 +95,7 @@ function buildSparklineSvg(points, field, color) {
   const padX = 5;
   const padY = 7;
   const toY = (v) => (isFlat ? h / 2 : h - padY - ((v - min) / span) * (h - padY * 2));
-  let maxIdx = 0;
   const pts = vals.map((v, idx) => {
-    if (v > vals[maxIdx]) maxIdx = idx;
     const x = (idx / (vals.length - 1)) * (w - padX * 2) + padX;
     const y = toY(v);
     return { x, y, str: x.toFixed(1) + "," + y.toFixed(1) };
@@ -115,9 +127,7 @@ function _buildSparklineCard(points, field, label, unit, color) {
       '<div class="offline-series-empty">采样点不足</div>' +
     '</div>';
   }
-  const min = Math.min.apply(null, vals);
-  const max = Math.max.apply(null, vals);
-  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  const { min, max, avg } = _calcSeriesStats(vals);
   const last = vals[vals.length - 1];
   const digits = unit === "%" ? 1 : (max >= 100 ? 0 : 1);
   return '<div class="offline-series-card">' +
@@ -146,10 +156,14 @@ function _buildPickedLatencyCell(picked, warnMs, dangerMs) {
   const n = picked && Number.isFinite(picked.val) ? picked.val : NaN;
   if (!Number.isFinite(n)) return '<span title="该窗口无请求级采样且引擎未上报延迟直方图/计数器">—</span>';
   const tone = n >= dangerMs ? "danger" : (n >= warnMs ? "warn" : "ok");
-  const tagHtml = picked.tag ? '<em class="off-basis-tag is-' + esc(picked.basis) + '">' + esc(picked.tag) + '</em>' : "";
-  return '<span class="off-latency-val off-latency--' + tone + '" title="' + esc(picked.tip || "") + '">' +
+  const tipAttr = picked.tip ? ' title="' + esc(picked.tip) + '"' : "";
+  const tagHtml = picked.tag ? '<em class="off-basis-tag is-' + esc(picked.basis) + '"' + tipAttr + '>' + esc(picked.tag) + '</em>' : "";
+  return '<span class="off-latency-val off-latency--' + tone + '">' +
     '<i class="off-status-dot"></i>' + n.toFixed(1) + tagHtml +
   '</span>';
+}
+function _buildLatencyCell(val, warnMs, dangerMs) {
+  return _buildPickedLatencyCell({ val: _metricsNum(val), basis: "", tag: "", tip: "" }, warnMs, dangerMs);
 }
 function _formatUnavailableSeriesReason(reason) {
   if (reason === "lightweight_profile") return "当前镜像为精简规格（lightweight），导出时未打包分实例时序明细宽表，仅展示窗口汇总指标。";
@@ -167,14 +181,18 @@ function renderMetricsCoverageBanner() {
   }
   const batch = (offlineState.batches || []).find((b) => b && b.batch_id === m.batchId) || null;
   let cov = batch && batch.metrics_coverage;
+  let isPageScoped = false;
   if (!cov || typeof cov !== "object") {
-    let ttftP95 = 0, ttftEngP95 = 0, ttftEngAvg = 0, ttftAny = 0, tpotAny = 0;
+    isPageScoped = Number(m.total || 0) > m.items.length;
+    let ttftP95 = 0, ttftEngP95 = 0, ttftEngAvg = 0, tpotEngP95 = 0, tpotEngAvg = 0, ttftAny = 0, tpotAny = 0;
     m.items.forEach((it) => {
       const tf = _pickRowLatency(it, "ttft_p95_ms", "engine_ttft_win_p95_ms", "engine_ttft_win_avg_ms");
       const tp = _pickRowLatency(it, "tpot_p95_ms", "engine_tpot_win_p95_ms", "engine_tpot_win_avg_ms");
       if (tf.basis === "p95") ttftP95 += 1;
       else if (tf.basis === "engine_p95") ttftEngP95 += 1;
       else if (tf.basis === "engine_avg") ttftEngAvg += 1;
+      if (tp.basis === "engine_p95") tpotEngP95 += 1;
+      else if (tp.basis === "engine_avg") tpotEngAvg += 1;
       if (tf.basis !== "none") ttftAny += 1;
       if (tp.basis !== "none") tpotAny += 1;
     });
@@ -183,6 +201,8 @@ function renderMetricsCoverageBanner() {
       ttft_p95_count: ttftP95,
       ttft_engine_p95_count: ttftEngP95,
       ttft_engine_avg_count: ttftEngAvg,
+      tpot_engine_p95_count: tpotEngP95,
+      tpot_engine_avg_count: tpotEngAvg,
       ttft_any_count: ttftAny,
       tpot_any_count: tpotAny,
       has_wide_series: !batch || String(batch.profile || "standard").toLowerCase() !== "lightweight",
@@ -193,14 +213,18 @@ function renderMetricsCoverageBanner() {
   const ttftAny = Number(cov.ttft_any_count || 0);
   const tpotAny = Number(cov.tpot_any_count || 0);
   const hasWide = cov.has_wide_series !== false;
-  const hasFallback = Number(cov.ttft_engine_p95_count || 0) > 0 || Number(cov.ttft_engine_avg_count || 0) > 0;
+  const hasFallback =
+    Number(cov.ttft_engine_p95_count || 0) > 0 ||
+    Number(cov.ttft_engine_avg_count || 0) > 0 ||
+    Number(cov.tpot_engine_p95_count || 0) > 0 ||
+    Number(cov.tpot_engine_avg_count || 0) > 0;
   if (tot <= 0 || (ttftAny === tot && tpotAny === tot && !hasFallback && hasWide)) {
     bar.hidden = true;
     bar.innerHTML = "";
     return;
   }
   const notes = [];
-  notes.push("延迟覆盖：TTFT " + ttftAny + "/" + tot + " · TPOT " + tpotAny + "/" + tot);
+  notes.push((isPageScoped ? "当前页延迟覆盖" : "延迟覆盖") + "：TTFT " + ttftAny + "/" + tot + " · TPOT " + tpotAny + "/" + tot);
   if (hasFallback) notes.push("无压测请求级 P95 的实例已自动回退展示「引擎P95」或「均值」口径标签");
   if (ttftAny < tot || tpotAny < tot) notes.push("显示「—」代表采样窗口内无活跃请求增量或引擎未暴露对应延迟指标");
   if (!hasWide) notes.push("当前批次未包含分实例时序宽表（历史曲线不可展开）");
@@ -214,7 +238,9 @@ function renderInstanceMetricsTable() {
   const prevBtn = $("btn-offline-metrics-prev");
   const nextBtn = $("btn-offline-metrics-next");
   if (!tbody) return;
-  tbody.classList.toggle("is-loading", Boolean(m.loading));
+  if (tbody.classList && typeof tbody.classList.toggle === "function") {
+    tbody.classList.toggle("is-loading", Boolean(m.loading));
+  }
   renderMetricsCoverageBanner();
   if (m.loading && !m.items.length) {
     tbody.innerHTML = '<tr><td colspan="8"><div class="offline-empty-state"><span>正在加载分实例指标…</span></div></td></tr>';

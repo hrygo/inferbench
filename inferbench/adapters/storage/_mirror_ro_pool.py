@@ -53,6 +53,7 @@ class MirrorReadOnlyConnPool:
     def acquire(self, snapshot_id: str, db_path: Path) -> Iterator[sqlite3.Connection]:
         conn: sqlite3.Connection | None = None
         to_close: list[sqlite3.Connection] = []
+        created_slot = False
         with self._lock:
             gen = self._generations.get(snapshot_id, 0)
             stack = self._pools.get(snapshot_id)
@@ -65,12 +66,21 @@ class MirrorReadOnlyConnPool:
                     _old_sid, old_stack = self._pools.popitem(last=False)
                     to_close.extend(old_stack)
                 self._pools[snapshot_id] = []
+                created_slot = True
 
         for stale in to_close:
             self._safe_close(stale)
 
         if conn is None:
-            conn = self._open_ro_connection(db_path)
+            try:
+                conn = self._open_ro_connection(db_path)
+            except Exception:
+                if created_slot:
+                    with self._lock:
+                        cur_stack = self._pools.get(snapshot_id)
+                        if cur_stack is not None and not cur_stack:
+                            self._pools.pop(snapshot_id, None)
+                raise
 
         healthy = True
         try:
@@ -80,6 +90,11 @@ class MirrorReadOnlyConnPool:
             raise
         finally:
             discard = not healthy
+            if not discard and conn.in_transaction:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    discard = True
             if not discard:
                 with self._lock:
                     cur_gen = self._generations.get(snapshot_id, 0)

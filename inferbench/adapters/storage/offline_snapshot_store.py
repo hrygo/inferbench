@@ -599,13 +599,29 @@ class SqliteOfflineSnapshotStore:
     def delete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         meta = self.get_snapshot(snapshot_id)
         target_dir = (self._mirrors_root / snapshot_id).resolve()
+        promoted_id: str | None = None
         with self._lock, self._catalog_conn(write=True) as conn:
             conn.execute("DELETE FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,))
+            active_left = conn.execute("SELECT snapshot_id FROM offline_snapshots WHERE is_active = 1 LIMIT 1").fetchone()
+            if active_left is None:
+                nxt = conn.execute(
+                    "SELECT snapshot_id FROM offline_snapshots ORDER BY imported_at DESC, snapshot_id DESC LIMIT 1"
+                ).fetchone()
+                if nxt is not None:
+                    promoted_id = str(nxt["snapshot_id"])
+                    conn.execute("UPDATE offline_snapshots SET is_active = 1 WHERE snapshot_id = ?", (promoted_id,))
             self._meta_cache.pop(snapshot_id, None)
+            if promoted_id is not None:
+                self._meta_cache.pop(promoted_id, None)
         self._ro_pool.evict(snapshot_id)
         if target_dir.is_relative_to(self._mirrors_root) and target_dir != self._mirrors_root and target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=False)
-        return {"deleted": True, "snapshot_id": snapshot_id, "display_name": meta["display_name"]}
+        return {
+            "deleted": True,
+            "snapshot_id": snapshot_id,
+            "display_name": meta["display_name"],
+            "active_snapshot_id": promoted_id,
+        }
 
     # --- Atomic Mirror Creation ---
 
@@ -901,12 +917,22 @@ class SqliteOfflineSnapshotStore:
             if not conn_closed:
                 conn.close()
 
-        fd = os.open(str(tmp_db), os.O_RDONLY)
+        fd = os.open(str(tmp_db), os.O_RDWR)
         try:
             os.fsync(fd)
         finally:
             os.close(fd)
         os.replace(tmp_db, final_db)
+        self._ro_pool.evict(snapshot_id)
+        try:
+            dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            dir_fd = os.open(str(snap_dir), dir_flags)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
         size_bytes = final_db.stat().st_size
         db_relpath = final_db.relative_to(self._state_dir).as_posix()
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")

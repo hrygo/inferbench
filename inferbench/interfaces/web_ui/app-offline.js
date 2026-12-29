@@ -11,26 +11,19 @@ const offlineState = {
   staged: null,
   ttlTimer: 0,
   batches: [],
+  batchesLoaded: false,
   mirrors: [],
   activeBatchId: "",
-  metrics: {
-    batchId: "",
-    q: "",
-    role: "",
-    sortBy: "output_tok_s_avg",
-    sortDir: "desc",
-    page: 1,
-    pageSize: 20,
-    total: 0,
-    items: [],
-    expanded: {},
-    seriesCache: {}
-  }
+  metrics: { batchId: "", q: "", role: "", sortBy: "output_tok_s_avg", sortDir: "desc", page: 1, pageSize: 20, total: 0, items: [], expanded: {}, seriesCache: {} }
 };
 function isOfflineRuntime() {
   return String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
 }
+function syncHealthActiveMirrorBatch(batchOrNull) {
+  if (state && state.health && typeof state.health === "object") state.health.active_mirror_batch = batchOrNull || null;
+}
 function getActiveMirrorBatch() {
+  if (offlineState.batchesLoaded) return offlineState.batches.find((b) => b && b.is_active) || null;
   return (state.health && state.health.active_mirror_batch) || null;
 }
 function parseOfflineHashParams() {
@@ -151,8 +144,10 @@ function renderMirrorBanner() {
 async function activateMirrorBatchById(batchId) {
   if (!batchId) return;
   try {
-    await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId) + "/activate", { method: "POST" });
+    const act = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId) + "/activate", { method: "POST" });
     if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+    offlineState.batches.forEach((b) => { if (b) b.is_active = b.batch_id === batchId; });
+    if (act && act.batch_id) syncHealthActiveMirrorBatch(act);
     showToast("已切换活跃镜像批次：" + batchId, "ok");
     if (offlineState.staged) { offlineState.staged = null; renderStagedImportCard(); }
     if (state.offline) { state.offline.activeSnapshotId = String(batchId); state.offline.cache = {}; }
@@ -553,6 +548,7 @@ async function commitStagedMirror() {
       })
     });
     if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+    if (res && res.is_active && res.batch_id) syncHealthActiveMirrorBatch(res);
     syncImportStepper(3); offlineState.staged = null; renderStagedImportCard();
     if (statusEl) statusEl.textContent = "导入完成，批次：" + (res.batch_id || "—");
     showToast("镜像导入成功：" + (res.batch_id || ""), "ok");
@@ -578,10 +574,11 @@ async function loadOfflineHistory(preferredBatchId) {
     const [mirrorsResp, batchesResp] = await Promise.all([fetchJson("/v1/mirrors?kind=all&limit=50"), fetchBatches, hintId ? loadInstanceMetrics() : null]);
     offlineState.mirrors = (mirrorsResp && Array.isArray(mirrorsResp.items)) ? mirrorsResp.items : [];
     offlineState.batches = (batchesResp && Array.isArray(batchesResp.items)) ? batchesResp.items : [];
+    offlineState.batchesLoaded = true;
+    const liveAct = offlineState.batches.find((b) => b && b.is_active) || null;
+    syncHealthActiveMirrorBatch(liveAct);
     renderMirrorBanner(); renderOfflineBatchesList();
-    const active = getActiveMirrorBatch();
-    const liveAct = offlineState.batches.find((b) => b && b.is_active);
-    const targetBatch = preferredBatchId || (liveAct && liveAct.batch_id) || (active && active.batch_id) || (offlineState.batches[0] && offlineState.batches[0].batch_id) || "";
+    const targetBatch = preferredBatchId || (liveAct && liveAct.batch_id) || (offlineState.batches[0] && offlineState.batches[0].batch_id) || "";
     if (!targetBatch) {
       Object.assign(offlineState.metrics, { batchId: "", items: [], total: 0, loading: false, expanded: {}, seriesCache: {} });
       renderInstanceMetricsTable();
@@ -611,7 +608,10 @@ async function loadInstanceMetrics() {
     if (reqSeq !== offlineState.metricsReqSeq) return;
     m.loading = false;
     const tbody = $("offline-instance-tbody");
-    if (tbody) { tbody.classList.remove("is-loading"); tbody.innerHTML = '<tr><td colspan="8" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>'; }
+    if (tbody) {
+      if (tbody.classList && typeof tbody.classList.remove === "function") tbody.classList.remove("is-loading");
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>';
+    }
   }
 }
 function wireOfflineMirrorEvents() {

@@ -807,13 +807,14 @@ class ControlPlaneService:
         return self.sse_tickets.redeem(ticket)
 
     def shutdown(self) -> None:
-        """Stop background observability loops cleanly on control-plane exit."""
+        """Stop background observability loops and release pooled mirror DB handles cleanly on exit."""
         self.upgrade_service.shutdown()
         self.study_gate_watcher.stop()
         close_runner = getattr(self.study_runner, "close", None)
         if close_runner is not None:
             close_runner()
         self.fleet_observer.stop()
+        self.mirror_store.close()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
         def sanitize(value: Any) -> Any:

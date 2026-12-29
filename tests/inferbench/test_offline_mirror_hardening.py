@@ -624,3 +624,193 @@ vm.runInContext(code, sandbox);
         text=True,
     )
     assert proc.returncode == 0, f"Node VM test failed: {proc.stderr}\n{proc.stdout}"
+
+
+def test_egm_pr200_review_hardening(tmp_path: Path) -> None:
+    """EGM PR #200 review fixes: generation-fenced JS cache, banner sync, TPOT coverage, active promotion, RO pool hygiene, CLI stage_file."""
+    from inferbench.adapters.export.cluster_metrics_io import compute_metrics_coverage
+    from inferbench.interfaces.cli.main import main as cli_main
+
+    # 1. [F-03] Decode-only TPOT fallback coverage counts
+    cov = compute_metrics_coverage(
+        [
+            {
+                "output_tok_s_avg": 180.0,
+                "ttft_p95_ms": 95.0,
+                "tpot_p95_ms": None,
+                "engine_tpot_win_p95_ms": 24.5,
+                "engine_tpot_win_avg_ms": 19.2,
+                "card_ownership": "proc_env",
+            },
+            {
+                "output_tok_s_avg": 140.0,
+                "ttft_p95_ms": None,
+                "tpot_p95_ms": None,
+                "engine_tpot_win_avg_ms": 21.0,
+                "card_ownership": "node_fallback",
+            },
+        ],
+        has_wide_series=True,
+    )
+    assert cov["tpot_engine_p95_count"] == 1
+    assert cov["tpot_engine_avg_count"] == 1
+
+    # 2. [F-04] Deleting active snapshot promotes remaining newest snapshot; [F-06] pool hygiene & service.shutdown()
+    db_path = tmp_path / "egm_catalog.db"
+    SqliteMirrorStageRepo(db_path)
+    store = SqliteOfflineSnapshotStore(catalog_db_path=db_path, state_dir=tmp_path)
+    for idx, sid in enumerate(("MB-EGM01", "MB-EGM02")):
+        store.create_snapshot_from_parsed(
+            snapshot_id=sid,
+            manifest={"schema_version": "inferbench.mirror.v2", "profile": "lightweight", "generated_at": f"2026-12-28T0{idx}:00:00Z"},
+            archive_sha256=f"{idx + 1}" * 64,
+            source_filename=f"{sid}.tar.gz",
+            imported_by="human",
+            nodes=[{"node_id": "node-01"}],
+            runtime_snapshots=[],
+            services=[],
+            service_snapshots=[],
+            node_topologies=[],
+            topology_revisions=[],
+            topology_changes=[],
+            global_topology={},
+            rollup_rows=[],
+            raw_rows=[],
+            service_rollup_rows=[],
+            highlight_windows=[],
+            events=[],
+            linked_experiments=[],
+            analysis_summary={},
+            make_active=(sid == "MB-EGM02"),
+        )
+    assert store.get_active_snapshot()["snapshot_id"] == "MB-EGM02"
+    del_res = store.delete_snapshot("MB-EGM02")
+    assert del_res["active_snapshot_id"] == "MB-EGM01"
+    promoted = store.get_active_snapshot()
+    assert promoted is not None and promoted["snapshot_id"] == "MB-EGM01" and promoted["is_active"] is True
+
+    # [F-06] Pool failed open cleans up empty slot + in_transaction rollback on non-DatabaseError
+    pool = MirrorReadOnlyConnPool(max_snapshots=1, max_conns_per_snapshot=2)
+    with pytest.raises(sqlite3.OperationalError):
+        with pool.acquire("MB-MISSING", tmp_path / "does_not_exist.db"):
+            pass
+    assert "MB-MISSING" not in pool._pools
+    valid_db = store.snapshot_dir("MB-EGM01") / "mirror.db"
+    with pytest.raises(RuntimeError, match="caller-abort"):
+        with pool.acquire("MB-EGM01", valid_db) as conn:
+            conn.execute("BEGIN")
+            assert conn.in_transaction
+            raise RuntimeError("caller-abort")
+    with pool.acquire("MB-EGM01", valid_db) as reused:
+        assert not reused.in_transaction
+    pool.close_all()
+    store.close()
+
+    # [F-06 & F-07] CLI mirror import uses stage_file (preserving user archive) and service.shutdown() closes mirror_store pool
+    src_svc = ControlPlaneService(state_dir=tmp_path / "cli_src", auto_start_upgrade_workers=False)
+    try:
+        exp_rec = src_svc.create_mirror_export({"mode": "cluster_metrics_only", "profile": "lightweight"})
+        archive_path = Path(exp_rec["archive_path"])
+    finally:
+        src_svc.shutdown()
+    dst_dir = tmp_path / "cli_dst"
+    rc = cli_main(["mirror", "import", str(archive_path), "--state-dir", str(dst_dir)])
+    assert rc == 0
+    assert archive_path.is_file()
+
+    check_svc = ControlPlaneService(state_dir=dst_dir, runtime_mode="offline", auto_start_upgrade_workers=False)
+    batches = check_svc.list_mirror_batches()["items"]
+    assert len(batches) == 1
+    _ = check_svc.mirror_overview(batches[0]["batch_id"])
+    assert len(check_svc.mirror_store._ro_pool._pools) == 1
+    check_svc.shutdown()
+    assert len(check_svc.mirror_store._ro_pool._pools) == 0
+
+    # 3. [F-01, F-02, F-03] Node VM verification of stale in-flight generation fence, banner sync, and TPOT-only fallback banner
+    node = shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").is_file() else None)
+    if not node:
+        return
+    js_test = r"""
+const fs = require("fs");
+const vm = require("vm");
+const offlineCode = fs.readFileSync(process.argv[1], "utf8");
+const metricsCode = fs.readFileSync(process.argv[2], "utf8");
+
+const dom = {
+  "mirror-context-banner": { hidden: true, classList: { toggle() {} } },
+  "mirror-banner-badge": { textContent: "", classList: { add() {}, remove() {} } },
+  "mirror-banner-title": { textContent: "" },
+  "mirror-banner-meta": { textContent: "" },
+  "mirror-banner-batch-select": { disabled: false, innerHTML: "" },
+  "offline-metrics-coverage-bar": { hidden: true, innerHTML: "" },
+  "offline-instance-tbody": { innerHTML: "", classList: { toggle() {}, remove() {} } },
+};
+let pendingResolvers = [];
+const sandbox = {
+  console, URLSearchParams, Date, Math, Number, String, Array, Object, Set, Promise,
+  window: { location: { hash: "#offline", pathname: "/", search: "" }, history: { replaceState() {} }, setTimeout, clearTimeout, setInterval, clearInterval },
+  document: { querySelectorAll: () => [] },
+  state: { connected: true, health: { runtime_mode: "offline", active_mirror_batch: { batch_id: "MB-OLD", bundle_label: "OldSlice" } }, offline: { cache: {} } },
+  ui: {},
+  $: (id) => dom[id] || null,
+  esc: (s) => String(s ?? ""),
+  formatDateTime: (s) => String(s ?? ""),
+  friendlyError: (e) => String(e && e.message ? e.message : e),
+  showToast() {},
+  renderOfflineBatchesList() {},
+  fetchJson: (url) => new Promise((resolve) => { pendingResolvers.push({ url, resolve }); }),
+};
+vm.createContext(sandbox);
+vm.runInContext(offlineCode, sandbox);
+vm.runInContext(metricsCode, sandbox);
+const offState = vm.runInContext("offlineState", sandbox);
+
+(async () => {
+  // [F-01] Start Request A, invalidate before A resolves, start Request B, resolve B then stale A
+  const pA = sandbox.fetchMirrorBatchesShared();
+  sandbox.invalidateMirrorBatchesCache();
+  const pB = sandbox.fetchMirrorBatchesShared();
+  if (pendingResolvers.length !== 2) throw new Error("Expected 2 in-flight requests");
+  pendingResolvers[1].resolve({ items: [{ batch_id: "MB-NEW", is_active: true }] });
+  await pB;
+  pendingResolvers[0].resolve({ items: [{ batch_id: "MB-STALE", is_active: true }] });
+  await pA;
+  const cached = await sandbox.fetchMirrorBatchesShared();
+  if (cached.items[0].batch_id !== "MB-NEW") {
+    throw new Error("Stale in-flight response clobbered cache: " + JSON.stringify(cached));
+  }
+
+  // [F-02] Live batchesLoaded overrides unrefreshed state.health.active_mirror_batch immediately
+  offState.batches = [{ batch_id: "MB-LIVE", bundle_label: "LiveSlice", is_active: true }];
+  offState.batchesLoaded = true;
+  sandbox.renderMirrorBanner();
+  if (dom["mirror-banner-title"].textContent !== "LiveSlice") {
+    throw new Error("Banner still showing stale health batch: " + dom["mirror-banner-title"].textContent);
+  }
+  offState.batches = [];
+  sandbox.renderMirrorBanner();
+  if (dom["mirror-banner-badge"].textContent !== "待导入") {
+    throw new Error("Banner did not clear after deleting last batch: " + dom["mirror-banner-badge"].textContent);
+  }
+
+  // [F-03] TPOT-only fallback triggers coverage explanation + page-scoped legacy label
+  offState.batches = [{ batch_id: "MB-LEGACY", profile: "standard" }];
+  Object.assign(offState.metrics, {
+    batchId: "MB-LEGACY",
+    total: 45,
+    items: [{ service_id: "s", instance_id: "i", node_id: "n", role: "decode", ttft_p95_ms: 80.0, tpot_p95_ms: null, engine_tpot_win_p95_ms: 23.4 }]
+  });
+  sandbox.renderMetricsCoverageBanner();
+  const barHtml = dom["offline-metrics-coverage-bar"].innerHTML;
+  if (dom["offline-metrics-coverage-bar"].hidden || !barHtml.includes("当前页延迟覆盖") || !barHtml.includes("引擎P95")) {
+    throw new Error("Expected page-scoped TPOT fallback banner, got: " + barHtml);
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    proc = subprocess.run(
+        [node, "-e", js_test, str(WEB_UI_DIR / "app-offline.js"), str(WEB_UI_DIR / "app-offline-metrics.js")],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"EGM Node VM test failed: {proc.stderr}\n{proc.stdout}"
+
