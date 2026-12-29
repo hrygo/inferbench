@@ -37,6 +37,7 @@ const EVENT_TYPE_META = {
   platform_upgrade_finalized: { label: "平台升级完成", cat: "system" },
   platform_upgrade_reconciled: { label: "平台升级对账", cat: "system" },
   upgrade_rollout_started: { label: "Agent OTA 启动", cat: "node" },
+  upgrade_rollout_paused: { label: "Agent OTA 暂停", cat: "node" },
   upgrade_rollout_updated: { label: "Agent OTA 进度", cat: "node" },
   upgrade_rollout_completed: { label: "Agent OTA 完成", cat: "node" },
   upgrade_node_updated: { label: "节点升级状态", cat: "node" }
@@ -208,11 +209,13 @@ function _renderActivityJumps(it, liveExpIds, liveNodeIds) {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点</button>');
     }
   }
-  if (it.rolloutId) {
-    jumps.push('<button class="ev-jump-btn" type="button" data-ev-rollout="' + esc(it.rolloutId) + '">查看 OTA 进度</button>');
-  }
-  if (it.upgradeId || it.type === "installer_package_uploaded") {
-    jumps.push('<button class="ev-jump-btn" type="button" data-ev-platform-upgrade="1">查看平台升级</button>');
+  if (typeof isAdmin === "function" && isAdmin()) {
+    if (it.rolloutId) {
+      jumps.push('<button class="ev-jump-btn" type="button" data-ev-rollout="' + esc(it.rolloutId) + '">查看 OTA 进度</button>');
+    }
+    if (it.upgradeId || it.type === "installer_package_uploaded") {
+      jumps.push('<button class="ev-jump-btn" type="button" data-ev-platform-upgrade="1">查看平台升级</button>');
+    }
   }
   return jumps.join("");
 }
@@ -341,8 +344,8 @@ function wireActivityEvents() {
     const nodeBtn = el.closest("[data-ev-node]");
     if (nodeBtn) { highlightNode(nodeBtn.getAttribute("data-ev-node")); return; }
     const rolloutBtn = el.closest("[data-ev-rollout]");
-    if (rolloutBtn && typeof openUpgradeProgressById === "function") { void openUpgradeProgressById(rolloutBtn.getAttribute("data-ev-rollout")); return; }
-    if (el.closest("[data-ev-platform-upgrade]") && typeof openPlatformUpgradeModal === "function") { void openPlatformUpgradeModal(); }
+    if (rolloutBtn && typeof isAdmin === "function" && isAdmin() && typeof openUpgradeProgressById === "function") { void openUpgradeProgressById(rolloutBtn.getAttribute("data-ev-rollout")); return; }
+    if (el.closest("[data-ev-platform-upgrade]") && typeof isAdmin === "function" && isAdmin() && typeof openPlatformUpgradeModal === "function") { void openPlatformUpgradeModal(); }
   });
   if (typeof InferBenchStageDisplay !== "undefined") {
     InferBenchStageDisplay.onCatalogReady(() => {

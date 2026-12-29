@@ -20,7 +20,6 @@ const platformUpgradeState = {
   needsPageReload: false,
   pollTimer: null,
   elapsedTimer: null,
-  bgPollTimer: null,
   pollInFlight: false,
   disconnectedCount: 0,
   monitorInitialized: false,
@@ -34,27 +33,10 @@ function _puSafeActorHeader() {
 }
 
 function _puFormatBytes(n) {
-  const num = Number(n || 0);
-  if (!Number.isFinite(num) || num <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let idx = 0;
-  let val = num;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx += 1;
-  }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  return typeof _puFmtBytes === "function" ? _puFmtBytes(n) : `${Math.max(0, Number(n || 0))} B`;
 }
 
 const _PU_ACTIVE_STATUSES = new Set(["launching", "running", "restarting"]);
-
-function _puStatusLabel(st) {
-  return typeof puStatusTextAndBadge === "function" ? puStatusTextAndBadge(st).label : "空闲";
-}
-
-function _puStatusBadgeClass(st) {
-  return typeof puStatusTextAndBadge === "function" ? puStatusTextAndBadge(st).badgeClass : "badge";
-}
 
 function _puFormatAgentOtaNote(note) {
   const raw = String(note || "").trim();
@@ -146,7 +128,6 @@ function _puSyncDropzoneCompact() {
       preflight: platformUpgradeState.preflight,
       selectedPkg: _puSelectedPkg(),
       status: platformUpgradeState.status,
-      nodes: typeof state !== "undefined" && Array.isArray(state.nodes) ? state.nodes : [],
       rdPanel: $("pu-readiness-panel"),
       rdBadge: $("pu-readiness-badge"),
       stepper: $("pu-stepper"),
@@ -169,10 +150,6 @@ function _puSyncAdvancedSummary() {
   if (summaryEl) summaryEl.textContent = res.advText;
   const impactEl = $("pu-agent-impact-hint");
   if (impactEl) impactEl.textContent = res.impactText;
-}
-
-function _puRenderStepperAndReadiness() {
-  _puSyncDropzoneCompact();
 }
 
 function renderPlatformInstallerList() {
@@ -204,12 +181,10 @@ function renderPlatformInstallerList() {
         }
       }
       renderPlatformInstallerList();
-      _puRenderStepperAndReadiness();
     });
   });
   _puSyncDropzoneCompact();
   _puSyncStartButton();
-  _puRenderStepperAndReadiness();
   syncPlatformUpgradeEntry();
 }
 
@@ -309,7 +284,7 @@ function renderPlatformUpgradeStatus() {
   }
   _puSyncElapsedTimer();
   _puSyncStartButton();
-  _puRenderStepperAndReadiness();
+  _puSyncDropzoneCompact();
   syncPlatformUpgradeEntry();
 }
 
@@ -341,7 +316,7 @@ async function refreshPlatformUpgradeReadiness() {
   } catch {
     platformUpgradeState.readiness = null;
   }
-  _puRenderStepperAndReadiness();
+  _puSyncDropzoneCompact();
   _puSyncStartButton();
 }
 
@@ -389,25 +364,34 @@ async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
       platformUpgradeState.needsPageReload = true;
     }
     renderPlatformUpgradeStatus();
-    if (_puIsActiveStatus(data) || _puIsOtaInFlight(data)) {
-      _puEnsurePolling();
-    } else {
-      _puStopPolling();
-      if (data.status === "succeeded" && (wasActive || wasOtaActive)) {
-        await refreshPlatformUpgradePackages({ silent: true });
-        if (wasActive && typeof refreshAll === "function") void refreshAll();
-        if (typeof loadUpgradePlan === "function") void loadUpgradePlan(true);
+    const controlJustFinished = wasActive && !_puIsActiveStatus(data);
+    const otaInFlight = _puIsOtaInFlight(data);
+    if (controlJustFinished) void refreshPlatformUpgradeReadiness();
+    if (controlJustFinished && data.status === "succeeded") {
+      await refreshPlatformUpgradePackages({ silent: true });
+      if (wasActive && typeof refreshAll === "function") void refreshAll();
+      if (typeof loadUpgradePlan === "function") void loadUpgradePlan(true);
+      if (!otaInFlight) {
         showToast(
-          platformUpgradeState.needsPageReload ? "平台升级已完成，建议刷新页面加载新版界面。" : "平台及节点更新已收敛。",
+          platformUpgradeState.needsPageReload ? "平台升级已完成，建议刷新页面加载新版界面。" : "平台更新已完成。",
           "ok"
         );
       }
+    } else if (wasOtaActive && !otaInFlight && data.status === "succeeded") {
+      await refreshPlatformUpgradePackages({ silent: true });
+      if (typeof loadUpgradePlan === "function") void loadUpgradePlan(true);
+      const otaSt = String((data.agent_rollout && data.agent_rollout.status) || "").toLowerCase();
+      showToast(otaSt === "completed" ? "全集群更新已收敛。" : "关联 Agent OTA 已结束，请查看批次结果。", otaSt === "completed" ? "ok" : "info");
     }
+    if (_puIsActiveStatus(data) || otaInFlight) _puEnsurePolling();
+    else _puStopPolling();
   } catch (err) {
     const isAuthErr = err && (err.status === 401 || err.status === 403);
     if (isAuthErr) {
       _puStopPolling();
-      showToast(`获取平台升级状态失败：${friendlyError(err)}`, "error");
+      if (typeof isAdmin !== "function" || isAdmin()) {
+        showToast(`获取平台升级状态失败：${friendlyError(err)}`, "error");
+      }
     } else if (_puIsActiveStatus(platformUpgradeState.status)) {
       platformUpgradeState.disconnectedCount += 1;
       const msgEl = $("pu-status-message");
@@ -520,32 +504,17 @@ function handlePlatformInstallerUpload(file) {
     }
   };
 
-  xhr.onerror = () => {
+  const _puFailUpload = (msg) => {
     platformUpgradeState.uploading = false;
     platformUpgradeState.activeXhr = null;
     _puSetProgress(null);
     _puSyncDropzoneCompact();
     _puSyncStartButton();
-    showToast("安装包上传中断：网络连接异常", "error");
+    showToast(msg, "error");
   };
-
-  xhr.onabort = () => {
-    platformUpgradeState.uploading = false;
-    platformUpgradeState.activeXhr = null;
-    _puSetProgress(null);
-    _puSyncDropzoneCompact();
-    _puSyncStartButton();
-    showToast("安装包上传已取消", "error");
-  };
-
-  xhr.ontimeout = () => {
-    platformUpgradeState.uploading = false;
-    platformUpgradeState.activeXhr = null;
-    _puSetProgress(null);
-    _puSyncDropzoneCompact();
-    _puSyncStartButton();
-    showToast("安装包上传超时，请检查网络连接后重试", "error");
-  };
+  xhr.onerror = () => _puFailUpload("安装包上传中断：网络连接异常");
+  xhr.onabort = () => _puFailUpload("安装包上传已取消");
+  xhr.ontimeout = () => _puFailUpload("安装包上传超时，请检查网络连接后重试");
 
   xhr.send(file);
 }
@@ -601,6 +570,7 @@ async function handleStartPlatformUpgrade() {
     platformUpgradeState.status = res;
     platformUpgradeState.needsPageReload = false;
     renderPlatformUpgradeStatus();
+    void refreshPlatformUpgradeReadiness();
     _puEnsurePolling();
     showToast("平台原地升级已启动，请勿手动重启控制面服务。", "ok");
   } catch (err) {
@@ -612,10 +582,40 @@ async function handleStartPlatformUpgrade() {
   }
 }
 
+function _puRequestCloseDialog(dlg) {
+  if (!dlg || !dlg.open) return;
+  if (platformUpgradeState.uploading || platformUpgradeState.starting) {
+    showToast("更新包上传或升级启动中，请等待完成或点击“取消上传”。", "info");
+    return;
+  }
+  if (typeof closeDialogSmooth === "function") void closeDialogSmooth(dlg);
+  else dlg.close();
+}
+
+function resetPlatformUpgradeState() {
+  _puStopPolling();
+  if (platformUpgradeState.elapsedTimer) { window.clearInterval(platformUpgradeState.elapsedTimer); platformUpgradeState.elapsedTimer = null; }
+  _puClearArm($("btn-pu-start"));
+  const xhr = platformUpgradeState.activeXhr;
+  platformUpgradeState.activeXhr = null;
+  if (xhr) { xhr.onabort = null; try { xhr.abort(); } catch (_e) {} }
+  Object.assign(platformUpgradeState, {
+    packages: [], hostArch: "", currentVersion: "", bootVersion: "", selectedFilename: "",
+    status: null, preflight: null, readiness: null, uploading: false, starting: false,
+    uploadStartedAt: 0, needsPageReload: false, disconnectedCount: 0, monitorInitialized: false,
+  });
+  const dlg = $("platform-upgrade-dialog");
+  if (dlg && dlg.open) dlg.close();
+  syncPlatformUpgradeEntry();
+}
+
 async function initPlatformUpgradeMonitor() {
-  if (typeof isAdmin !== "function" || !isAdmin()) return;
   const runtimeMode = String((typeof state !== "undefined" && state.health && state.health.runtime_mode) || "online").toLowerCase();
-  if (runtimeMode === "offline") return;
+  if (typeof isAdmin !== "function" || !isAdmin() || runtimeMode === "offline") {
+    resetPlatformUpgradeState();
+    if (typeof resetUpgradeUiState === "function") resetUpgradeUiState();
+    return;
+  }
   if (typeof state !== "undefined" && state.health && state.health.version && !platformUpgradeState.bootVersion) {
     platformUpgradeState.bootVersion = String(state.health.version);
   }
@@ -693,8 +693,11 @@ function wirePlatformUpgradeEvents() {
     bindDialogLightDismiss(dlg, () => !platformUpgradeState.uploading && !platformUpgradeState.starting);
   }
   $("btn-open-platform-upgrade")?.addEventListener("click", () => { void openPlatformUpgradeModal(); });
-  $("btn-pu-close")?.addEventListener("click", () => { if (dlg?.open) dlg.close(); });
-  $("btn-pu-cancel-footer")?.addEventListener("click", () => { if (dlg?.open) dlg.close(); });
+  $("btn-pu-close")?.addEventListener("click", () => _puRequestCloseDialog(dlg));
+  $("btn-pu-cancel-footer")?.addEventListener("click", () => _puRequestCloseDialog(dlg));
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("inferbench:auth-expired", () => resetPlatformUpgradeState());
+  }
   dlg?.addEventListener("close", () => {
     _puClearArm($("btn-pu-start"));
     if (!_puIsActiveStatus(platformUpgradeState.status) && !_puIsOtaInFlight(platformUpgradeState.status)) {
@@ -774,10 +777,7 @@ function wirePlatformUpgradeEvents() {
 
 if (typeof globalThis !== "undefined") {
   globalThis.__platformUpgradeTest = {
-    platformUpgradeState,
-    handlePlatformInstallerUpload,
-    syncPlatformUpgradeEntry,
-    _puFormatAgentOtaNote,
-    _puSafeActorHeader,
+    platformUpgradeState, handlePlatformInstallerUpload, syncPlatformUpgradeEntry,
+    resetPlatformUpgradeState, refreshPlatformUpgradeStatus, _puFormatAgentOtaNote, _puSafeActorHeader,
   };
 }

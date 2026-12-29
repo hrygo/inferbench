@@ -8594,6 +8594,14 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   color: var(--success);
   font-size: var(--text-xs);
 }
+.pu-complete-banner.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.pu-complete-banner.is-warn strong {
+  color: var(--warn);
+}
 .pu-complete-copy span {
   color: var(--ink-secondary);
   font-size: var(--text-2xs);

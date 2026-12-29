@@ -184,8 +184,19 @@ function renderUpgradeBanner() {
   if (typeof syncPlatformUpgradeEntry === "function") syncPlatformUpgradeEntry();
 }
 
-async function _restoreActiveUpgradeRollout() {
-  if (upgradeUi.rollout && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(upgradeUi.rollout.status || "").toLowerCase())) {
+async function _restoreActiveUpgradeRollout(forceRefresh) {
+  const cur = upgradeUi.rollout;
+  const dialog = $("upgrade-progress-dialog");
+  const curActive = Boolean(cur && cur.rollout_id && _UPGRADE_ACTIVE_ROLLOUT_STATES.has(String(cur.status || "").toLowerCase()));
+  if (curActive) {
+    if (!forceRefresh && dialog && dialog.open) return;
+    try {
+      const fresh = await fetchJson("/v1/nodes/upgrade-rollouts/" + encodeURIComponent(String(cur.rollout_id)));
+      upgradeUi.rollout = fresh;
+      if (dialog && dialog.open) renderUpgradeProgress(fresh);
+    } catch (_err) {
+      /* best effort */
+    }
     return;
   }
   try {
@@ -207,7 +218,7 @@ async function loadUpgradePlan(force) {
   try {
     upgradeUi.plan = await fetchJson("/v1/nodes/upgrade-plan");
     upgradeUi.planLoadedAt = Date.now();
-    await _restoreActiveUpgradeRollout();
+    await _restoreActiveUpgradeRollout(Boolean(force));
     renderUpgradeBanner();
     if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
   } catch (_err) {
@@ -429,6 +440,23 @@ function stopUpgradePoll() {
   }
 }
 
+function resetUpgradeUiState() {
+  stopUpgradePoll();
+  window.clearTimeout(upgradeUi.rolloutEventTimer);
+  window.clearTimeout(upgradeUi.planEventTimer);
+  upgradeUi.rolloutEventTimer = 0;
+  upgradeUi.planEventTimer = 0;
+  upgradeUi.plan = null;
+  upgradeUi.planLoadedAt = 0;
+  upgradeUi.rollout = null;
+  upgradeUi.selectedNodeId = "";
+  ["upgrade-confirm-dialog", "upgrade-progress-dialog"].forEach((id) => {
+    const dlg = $(id);
+    if (dlg && dlg.open) dlg.close();
+  });
+  renderUpgradeBanner();
+}
+
 async function refreshUpgradeRollout() {
   const rollout = upgradeUi.rollout;
   if (!rollout || !rollout.rollout_id) return;
@@ -586,6 +614,9 @@ function wireUpgradeEvents() {
       openUpgradeConfirmDialog(nodeButton.getAttribute("data-upgrade-node") || "");
     }
   }, true);
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("inferbench:auth-expired", () => resetUpgradeUiState());
+  }
 }
 
 function renderUpgradeUi() {

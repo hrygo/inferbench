@@ -125,7 +125,7 @@ function _puBuildManualUpgradeCmd(pkg) {
   const path = String((pkg && pkg.path) || "").trim();
   const filename = String((pkg && pkg.filename) || "").trim();
   const target = path || (filename ? `<state-dir>/installers/${filename}` : "<安装包路径>");
-  return `sudo bash deploy/install-inferbench.sh --kit-tar "${target}" --yes`;
+  return `(tmpdir=$(mktemp -d) && trap 'rm -rf "$tmpdir"' EXIT && tar -xzf "${target}" -C "$tmpdir" deploy/install-inferbench.sh && sudo bash "$tmpdir/deploy/install-inferbench.sh" --kit-tar "${target}" --yes)`;
 }
 
 function _puIsOtaActive(st) {
@@ -143,8 +143,11 @@ function puRenderStepper(st, ctx) {
   const readyOk = c.readinessOk !== false && c.diskOk !== false && c.privilegeOk !== false;
   const ota = st && st.agent_rollout;
   const otaStatus = ota ? String(ota.status || "").toLowerCase() : "";
-  const otaFailed = otaStatus === "partial_failed" || otaStatus === "failed";
-  const allDone = status === "succeeded" && !otaActive && !otaFailed;
+  const otaNote = String((st && st.agent_ota_note) || "");
+  const otaTriggerError = otaNote.startsWith("agent_ota_error:");
+  const otaFailed = otaStatus === "partial_failed" || otaStatus === "failed" || otaTriggerError;
+  const otaCancelled = otaStatus === "cancelled";
+  const allDone = status === "succeeded" && !otaActive && !otaFailed && !otaCancelled;
 
   const steps = [
     { num: 1, label: "选更新包", cls: hasPkg ? "is-done" : "is-active" },
@@ -170,7 +173,9 @@ function puRenderStepper(st, ctx) {
       steps[3].cls = "is-active";
     } else if (otaFailed) {
       steps[3].cls = "is-error";
-    } else if (ota || st.agent_ota_note === "no_outdated_agents" || st.auto_upgrade_agents) {
+    } else if (otaCancelled) {
+      steps[3].cls = "is-warn";
+    } else if (ota || otaNote === "no_outdated_agents" || st.auto_upgrade_agents) {
       steps[3].cls = "is-done";
       steps[4].cls = allDone ? "is-done" : "is-active";
     } else {
@@ -186,10 +191,12 @@ function puRenderStepper(st, ctx) {
     .join("");
 }
 
-function puRenderReadiness(readiness, preflight, selectedPkg, nodes) {
+function puRenderReadiness(readiness, preflight, selectedPkg) {
   const rd = readiness && typeof readiness === "object" ? readiness : null;
   const pf = preflight && typeof preflight === "object" ? preflight : null;
   const blockers = [];
+  const platActive = Boolean(rd && rd.platform_upgrade_active);
+  const platUpgradeId = String((rd && rd.active_platform_upgrade_id) || "").trim();
 
   if (rd) {
     const running = Array.isArray(rd.running_experiments) ? rd.running_experiments : [];
@@ -205,12 +212,16 @@ function puRenderReadiness(readiness, preflight, selectedPkg, nodes) {
     if (rd.incomplete_study_rollbacks) blockers.push({ label: "存在未完成的 Study 回滚日志" });
   }
 
-  const clusterOk = rd ? Boolean(rd.ready !== false && blockers.length === 0) : true;
+  const clusterOk = rd ? Boolean(rd.ready !== false && blockers.length === 0 && !platActive) : true;
   const clusterCls = !rd ? "" : (clusterOk ? "is-ok" : "is-warn");
-  const clusterVal = !rd ? "检测中…" : (clusterOk ? "全部空闲" : `阻塞 ${blockers.length || 1} 项`);
-  const clusterNote = !rd
+  let clusterVal = !rd ? "检测中…" : (clusterOk ? "全部空闲" : `阻塞 ${blockers.length || 1} 项`);
+  let clusterNote = !rd
     ? "核验在途实验、OTA、部署与导出"
     : (clusterOk ? "无在途任务，可安全重启控制面" : "需等待或中止阻塞任务后升级");
+  if (platActive && blockers.length === 0) {
+    clusterVal = "升级进行中";
+    clusterNote = platUpgradeId ? `当前正在执行平台升级 ${platUpgradeId}` : "当前已有平台升级任务执行中";
+  }
 
   const diskFree = pf && pf.disk_free_bytes !== null && pf.disk_free_bytes !== undefined ? Number(pf.disk_free_bytes) : null;
   const diskReq = pf ? Number(pf.disk_required_bytes || 0) : 0;
@@ -276,6 +287,7 @@ function puRenderReadiness(readiness, preflight, selectedPkg, nodes) {
     diskOk,
     privOk,
     blockers,
+    platformUpgradeActive: platActive,
   };
 }
 
@@ -363,18 +375,38 @@ function puRenderOtaEmbed(st) {
 
 function puRenderCompleteBanner(st, needsPageReload) {
   if (!st || st.status !== "succeeded" || _puIsOtaActive(st)) {
-    return { html: "", visible: false };
+    return { html: "", visible: false, tone: "" };
   }
   const toVer = st.new_version || st.target_version || "";
-  const title = toVer ? `全集群更新已完成（v${toVer}）` : "平台更新已完成";
-  const desc = needsPageReload
+  const ota = st.agent_rollout;
+  const otaStatus = ota ? String(ota.status || "").toLowerCase() : "";
+  const otaNote = String(st.agent_ota_note || "");
+  const otaFailed = otaStatus === "partial_failed" || otaStatus === "failed" || otaNote.startsWith("agent_ota_error:");
+  const otaCancelled = otaStatus === "cancelled";
+  let tone = "";
+  let title = "";
+  let desc = needsPageReload
     ? "检测到控制面版本已变更，建议立即刷新页面加载新版 Web UI 静态资源。"
     : "控制面已通过健康检查并就绪。";
+  if (otaFailed) {
+    tone = "warn";
+    title = toVer ? `控制面已升级至 v${toVer}，但 Agent OTA 未全部成功` : "控制面已升级，但 Agent OTA 未全部成功";
+    desc = "请检查失败节点诊断日志或在「算力节点」重试；" + (needsPageReload ? "同时建议刷新页面加载新版界面。" : "控制面已就绪。");
+  } else if (otaCancelled) {
+    tone = "warn";
+    title = toVer ? `控制面已升级至 v${toVer}（Agent OTA 已取消）` : "控制面已升级（Agent OTA 已取消）";
+    desc = "可随时在「算力节点」重新发起 Agent 升级；" + (needsPageReload ? "建议先刷新页面加载新版界面。" : "控制面已就绪。");
+  } else if (st.auto_upgrade_agents || ota) {
+    title = toVer ? `全集群更新已完成（v${toVer}）` : "全集群更新已完成";
+  } else {
+    title = toVer ? `控制面更新已完成（v${toVer}）` : "控制面更新已完成";
+  }
   const reloadBtn = needsPageReload
     ? `<button class="btn btn--primary btn--small" id="btn-pu-reload" type="button">刷新页面加载新版界面</button>`
     : "";
   return {
     visible: true,
+    tone,
     html: `<div class="pu-complete-copy"><strong>${_puEsc(title)}</strong><span>${_puEsc(desc)}</span></div>${reloadBtn}`,
   };
 }
@@ -551,7 +583,7 @@ function puSyncDomPanel(opts) {
   if (o.archHint && o.hostArch) {
     o.archHint.textContent = `当前控制面架构 ${o.hostArch}，请上传 inferbench-installer-${o.hostArch}-<version>.tar.gz`;
   }
-  const rdRes = puRenderReadiness(o.readiness, o.preflight, o.selectedPkg, o.nodes);
+  const rdRes = puRenderReadiness(o.readiness, o.preflight, o.selectedPkg);
   if (o.rdPanel) o.rdPanel.innerHTML = rdRes.html;
   if (o.rdBadge) {
     if (!o.readiness && !o.preflight) {
@@ -560,6 +592,9 @@ function puSyncDomPanel(opts) {
     } else if (rdRes.allOk) {
       o.rdBadge.className = "badge badge--ok";
       o.rdBadge.textContent = "就绪";
+    } else if (rdRes.platformUpgradeActive && rdRes.blockers.length === 0) {
+      o.rdBadge.className = "badge badge--warn";
+      o.rdBadge.textContent = "升级中";
     } else if (!rdRes.diskOk || !rdRes.privOk) {
       o.rdBadge.className = "badge badge--danger";
       o.rdBadge.textContent = "存在阻塞";
@@ -627,6 +662,7 @@ function puPaintStatusPanel(els, st, opts) {
   if (els.completeBanner) {
     const done = puRenderCompleteBanner(st, o.needsPageReload);
     els.completeBanner.hidden = !done.visible;
+    els.completeBanner.classList.toggle("is-warn", done.tone === "warn");
     els.completeBanner.innerHTML = done.html;
   }
   if (els.rolloutBtn) {
