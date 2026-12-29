@@ -8,12 +8,27 @@ import datetime
 import re
 from pathlib import Path
 
-UNRELEASED_HEADING_RE = re.compile(r"^##\s+\[?Unreleased\]?\s*$")
+_SEMVER_PATTERN = (
+    r"\d+\.\d+\.\d+"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+UNRELEASED_HEADING_RE = re.compile(r"^##\s+(?:Unreleased|\[Unreleased\])\s*$")
 SECTION_HEADING_RE = re.compile(
-    r"^##\s+\[?(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\]?\s+(?:—|-)\s+(?P<date>\d{4}-\d{2}-\d{2})\s*$"
+    rf"^##\s+(?:\[(?P<v_bracket>{_SEMVER_PATTERN})\]|(?P<v_plain>{_SEMVER_PATTERN}))"
+    r"\s+(?:—|-)\s+(?P<date>\d{4}-\d{2}-\d{2})\s*$"
 )
 ANY_H2_RE = re.compile(r"^##\s+")
 SUBSTANTIVE_BULLET_RE = re.compile(r"^[-*]\s+\S")
+FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+LINK_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+\S+")
+
+
+def _normalize_version(version: str) -> str:
+    clean_version = version.strip().removeprefix("v")
+    if not clean_version:
+        raise ValueError("version must not be empty")
+    return clean_version
 
 
 def _semver_key(version: str) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]:
@@ -23,7 +38,7 @@ def _semver_key(version: str) -> tuple[int, int, int, int, tuple[tuple[int, int 
         core, pre = core_and_pre.split("-", 1)
         is_final = 0
         pre_parts: tuple[tuple[int, int | str], ...] = tuple(
-            (0, int(ident)) if ident.isdigit() else (1, ident)
+            (0, int(ident)) if (ident.isascii() and ident.isdigit()) else (1, ident)
             for ident in pre.split(".")
         )
     else:
@@ -53,9 +68,23 @@ def _parse_changelog(changelog_path: Path) -> tuple[list[tuple[str, str]], dict[
     lines = _read_utf8_lf_lines(changelog_path)
 
     unreleased_indices: list[int] = []
-    h2_sections: list[tuple[int, str, str | None]] = []
+    h2_sections: list[tuple[int, str, str]] = []
+    fence_char: str | None = None
+    fence_len = 0
 
     for idx, line in enumerate(lines):
+        if fence_char is not None:
+            if re.match(rf"^\s*{re.escape(fence_char)}{{{fence_len},}}\s*$", line):
+                fence_char = None
+                fence_len = 0
+            continue
+        fence_match = FENCE_OPEN_RE.match(line)
+        if fence_match is not None:
+            marker = fence_match.group(1)
+            fence_char = marker[0]
+            fence_len = len(marker)
+            continue
+
         if not ANY_H2_RE.match(line):
             continue
         if UNRELEASED_HEADING_RE.match(line):
@@ -67,7 +96,9 @@ def _parse_changelog(changelog_path: Path) -> tuple[list[tuple[str, str]], dict[
                 f"Invalid H2 heading at line {idx + 1}: {line!r} "
                 "(expected '## Unreleased' or '## X.Y.Z — YYYY-MM-DD')"
             )
-        h2_sections.append((idx, match.group("version"), match.group("date")))
+        version = match.group("v_bracket") or match.group("v_plain")
+        assert version is not None
+        h2_sections.append((idx, version, match.group("date")))
 
     if len(unreleased_indices) != 1:
         raise ValueError(
@@ -84,7 +115,6 @@ def _parse_changelog(changelog_path: Path) -> tuple[list[tuple[str, str]], dict[
     prev_version: str | None = None
 
     for pos, (start_idx, version, date_str) in enumerate(h2_sections):
-        assert date_str is not None
         try:
             datetime.date.fromisoformat(date_str)
         except ValueError as exc:
@@ -107,7 +137,7 @@ def _parse_changelog(changelog_path: Path) -> tuple[list[tuple[str, str]], dict[
         raw_body = lines[start_idx + 1 : end_idx]
         while raw_body and not raw_body[0].strip():
             raw_body.pop(0)
-        while raw_body and not raw_body[-1].strip():
+        while raw_body and (not raw_body[-1].strip() or LINK_DEF_RE.match(raw_body[-1].strip())):
             raw_body.pop()
 
         if not any(SUBSTANTIVE_BULLET_RE.match(line.strip()) for line in raw_body):
@@ -132,9 +162,7 @@ def verify_changelog_entry(changelog_path: Path, version: str) -> str:
 
     Returns the matched release date (``YYYY-MM-DD``) on success, or raises ``ValueError``.
     """
-    clean_version = version.strip().lstrip("v")
-    if not clean_version:
-        raise ValueError("version must not be empty")
+    clean_version = _normalize_version(version)
     releases, _ = _parse_changelog(changelog_path)
     for rel_version, rel_date in releases:
         if rel_version == clean_version:
@@ -147,9 +175,7 @@ def verify_changelog_entry(changelog_path: Path, version: str) -> str:
 
 def extract_changelog_section(changelog_path: Path, version: str) -> str:
     """Validate full structure and return the body markdown for ``version``."""
-    clean_version = version.strip().lstrip("v")
-    if not clean_version:
-        raise ValueError("version must not be empty")
+    clean_version = _normalize_version(version)
     _, bodies = _parse_changelog(changelog_path)
     if clean_version not in bodies:
         raise ValueError(
@@ -176,8 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             print(extract_changelog_section(args.changelog, args.version))
             return 0
         if args.version:
-            release_date = verify_changelog_entry(args.changelog, args.version)
-            print(f"OK: CHANGELOG.md contains {args.version.strip().lstrip('v')} ({release_date})")
+            clean_version = _normalize_version(args.version)
+            release_date = verify_changelog_entry(args.changelog, clean_version)
+            print(f"OK: CHANGELOG.md contains {clean_version} ({release_date})")
             return 0
         releases = verify_changelog_structure(args.changelog)
         latest = f" (latest: {releases[0][0]} — {releases[0][1]})" if releases else ""

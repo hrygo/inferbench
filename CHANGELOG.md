@@ -4,12 +4,12 @@
 
 格式参考 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/) 原则（沿用本仓库 `## X.Y.Z — YYYY-MM-DD` 章节标题风格），版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-> **维护约定**：进行中的变更记入 `## Unreleased`。升级 `inferbench.__version__` 准备发版时，将 `Unreleased` 条目迁移到带日期的 `## <version> — YYYY-MM-DD` 章节。`Release distributions` workflow（`Validate release` job）会执行 `.github/scripts/verify_changelog.py`，若目标版本章节缺失或为空则直接阻断发布。
+> **维护约定**：进行中的变更记入 `## Unreleased`。升级 `inferbench.__version__` 准备发版时，将 `Unreleased` 条目迁移到带日期的 `## <version> — YYYY-MM-DD` 章节（可用 `python .github/scripts/verify_changelog.py --version <version> --extract` 提取正文作为 Release Notes 初稿）。PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions` workflow（`Validate release` job）均会运行 `.github/scripts/verify_changelog.py`，对缺失、空章节、重复、乱序或非 UTF-8 LF 格式直接阻断。
 
 ## Unreleased
 
 ### 新增
-- **中文 `CHANGELOG.md` 发布校验门禁**：新增 `.github/scripts/verify_changelog.py` 并在 `Release distributions`（`Validate release` job）中接入校验，防止发版遗漏版本章节或提交空章节。
+- **中文 `CHANGELOG.md` 双层校验门禁（#212）**：新增 `.github/scripts/verify_changelog.py`（支持结构校验、版本核验与 `--extract` 正文提取），并同时接入 PR CI（`tests/inferbench/test_verify_changelog.py`）与 `Release distributions`（`Validate release` job），防止发版遗漏版本章节、重复/乱序或提交空章节。
 
 ### 修复
 - **外部发压器输出目录隔离（#205、#204）**：按阶段（stage）与重试次数（attempt）隔离外部发压器输出目录，消除重试与多阶段产物冲突。
