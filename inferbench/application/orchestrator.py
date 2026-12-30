@@ -1217,8 +1217,21 @@ class AutonomousRunUseCase:
                                         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                     },
                                 )
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.warning(
+                                    "Failed to persist cold_verification_blocked checkpoint for run=%s node=%s: %s",
+                                    run_id,
+                                    primary_nid,
+                                    exc,
+                                )
+                                self._report_storage_failure(
+                                    component="run_monitor",
+                                    run_id=run_id,
+                                    experiment_id=experiment_id,
+                                    stage_id="",
+                                    node_id=primary_nid,
+                                    exc=exc,
+                                )
                             overall_ok = False
                             cleanup_error_code = "CACHE_COLD_STATE_UNVERIFIED"
                             cleanup_error_msg = (

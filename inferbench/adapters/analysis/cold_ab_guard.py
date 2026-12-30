@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -146,20 +147,50 @@ def filter_eligible_stages_for_summary(
     if not meas_stages:
         return None, excluded
 
+    def _num(val: Any, *, allow_zero: bool = True) -> float | None:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return None
+        f = float(val)
+        if not math.isfinite(f):
+            return None
+        return f if (f >= 0.0 if allow_zero else f > 0.0) else None
+
     cleaned = dict(src)
     cleaned["stages"] = eligible_stages
     cleaned["stage_count"] = len(eligible_stages)
-    for k in (*COLD_DERIVED_METRIC_KEYS, "goodput_tok_s_per_gpu", "goodput", "slo_compliant_tokens", "slo_compliant_count", "completion_tokens_total"):
+    for k in (
+        *COLD_DERIVED_METRIC_KEYS,
+        "goodput_tok_s_per_gpu",
+        "goodput",
+        "slo_compliant_tokens",
+        "slo_compliant_count",
+        "completion_tokens_total",
+        "empty_content_count",
+        "tag_leak_count",
+        "ufffd_count",
+    ):
         cleaned.pop(k, None)
     if isinstance(cleaned.get("extra"), Mapping):
         ex_copy = dict(cleaned["extra"])
-        for k in (*COLD_DERIVED_METRIC_KEYS, "goodput"):
+        for k in (*COLD_DERIVED_METRIC_KEYS, "goodput", "ufffd_count", "slo_compliant_tokens", "slo_compliant_count"):
             ex_copy.pop(k, None)
         cleaned["extra"] = ex_copy
     if isinstance(cleaned.get("atomic_insights"), Mapping):
         ai_copy = dict(cleaned["atomic_insights"])
         ai_copy.pop("cold_vs_warm_speedup", None)
         ai_copy.setdefault("cold_vs_warm_excluded_reason", excluded[0]["reason"])
+        if isinstance(ai_copy.get("goodput_stages"), list):
+            rem_gp = [
+                g
+                for g in ai_copy["goodput_stages"]
+                if isinstance(g, Mapping) and str(g.get("stage_name") or "") not in excluded_names
+            ]
+            if rem_gp:
+                ai_copy["goodput_stages"] = rem_gp
+                ai_copy["best_goodput_rps"] = max(float(g.get("goodput_rps", 0.0)) for g in rem_gp)
+            else:
+                ai_copy.pop("goodput_stages", None)
+                ai_copy.pop("best_goodput_rps", None)
         cleaned["atomic_insights"] = ai_copy
 
     all_metrics = [
@@ -176,29 +207,153 @@ def filter_eligible_stages_for_summary(
         for m in meas_metrics
         if m.get("agg_output_tps", m.get("output_tps")) is not None
     ]
+    any_stage_hbm = any(
+        isinstance(s, Mapping) and isinstance(s.get("metrics"), Mapping) and s["metrics"].get("hbm_peak_pct") is not None
+        for s in raw_stages
+    )
+    any_stage_ram = any(
+        isinstance(s, Mapping) and isinstance(s.get("metrics"), Mapping) and s["metrics"].get("ram_peak_pct") is not None
+        for s in raw_stages
+    )
     hbm_vals = [float(m["hbm_peak_pct"]) for m in all_metrics if m.get("hbm_peak_pct") is not None]
     ram_vals = [float(m["ram_peak_pct"]) for m in all_metrics if m.get("ram_peak_pct") is not None]
     all_retracted = all(m.get("retracted_delta") is not None for m in meas_metrics)
-    all_ttft120 = all(m.get("ttft_gt_120s_count") for m in meas_metrics) if False else all(
-        m.get("ttft_gt_120s_count") is not None for m in meas_metrics
-    )
+    all_ttft120 = all(m.get("ttft_gt_120s_count") is not None for m in meas_metrics)
+    total_reqs = sum(int(m.get("total_requests", m.get("ok_count", 0))) for m in meas_metrics)
+    total_errs = sum(int(m.get("error_count", 0)) for m in meas_metrics)
+    total_wall = round(sum(float(m.get("wall_sec", 0.0)) for m in meas_metrics), 3)
     cleaned.update(
         {
             "concurrency": max(int(m.get("concurrency", 1)) for m in meas_metrics),
-            "total_requests": sum(int(m.get("total_requests", m.get("ok_count", 0))) for m in meas_metrics),
+            "total_requests": total_reqs,
             "ok_count": sum(int(m.get("ok_count", 0)) for m in meas_metrics),
-            "error_count": sum(int(m.get("error_count", 0)) for m in meas_metrics),
-            "wall_sec": round(sum(float(m.get("wall_sec", 0.0)) for m in meas_metrics), 3),
+            "error_count": total_errs,
+            "wall_sec": total_wall,
             "ttft_p50_ms": max(ttft_p50s) if ttft_p50s else None,
             "ttft_p95_ms": max(ttft_p95s) if ttft_p95s else None,
             "tpot_p95_ms": max(tpot_p95s) if tpot_p95s else None,
             "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
-            "hbm_peak_pct": max(hbm_vals) if hbm_vals else cleaned.get("hbm_peak_pct"),
-            "ram_peak_pct": max(ram_vals) if ram_vals else cleaned.get("ram_peak_pct"),
+            "hbm_peak_pct": max(hbm_vals) if hbm_vals else (None if any_stage_hbm else cleaned.get("hbm_peak_pct")),
+            "ram_peak_pct": max(ram_vals) if ram_vals else (None if any_stage_ram else cleaned.get("ram_peak_pct")),
             "retracted_delta": sum(int(m["retracted_delta"]) for m in meas_metrics) if all_retracted else None,
             "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in meas_metrics) if all_ttft120 else None,
         }
     )
+
+    for q_key in ("empty_content_count", "tag_leak_count"):
+        q_vals = [int(m[q_key]) for m in meas_metrics if m.get(q_key) is not None and not isinstance(m.get(q_key), bool)]
+        if q_vals and (len(q_vals) == len(meas_metrics) or any(v > 0 for v in q_vals)):
+            cleaned[q_key] = sum(q_vals)
+    ufffd_vals: list[int] = []
+    for m in meas_metrics:
+        raw_u = m.get("ufffd_count")
+        if raw_u is None and isinstance(m.get("extra"), Mapping):
+            raw_u = m["extra"].get("ufffd_count")
+        if raw_u is not None and not isinstance(raw_u, bool):
+            ufffd_vals.append(int(raw_u))
+    if ufffd_vals and (len(ufffd_vals) == len(meas_metrics) or any(v > 0 for v in ufffd_vals)):
+        ufffd_sum = sum(ufffd_vals)
+        cleaned["ufffd_count"] = ufffd_sum
+        ex_u = dict(cleaned["extra"]) if isinstance(cleaned.get("extra"), Mapping) else {}
+        ex_u["ufffd_count"] = ufffd_sum
+        cleaned["extra"] = ex_u
+
+    gpus = _num(cleaned.get("total_allocated_gpus", cleaned.get("allocated_gpus", cleaned.get("gpu_count"))), allow_zero=False)
+    stage_tokens: list[float | None] = []
+    stage_ctoks: list[float | None] = []
+    stage_scs: list[int | None] = []
+    has_explicit_ct = False
+    has_explicit_slo = False
+    for m in meas_metrics:
+        ex_m = m.get("extra") if isinstance(m.get("extra"), Mapping) else {}
+        s_wall = _num(m.get("wall_sec"), allow_zero=False)
+        s_reqs = int(m.get("total_requests", m.get("ok_count", 0)) or 0)
+        s_errs = int(m.get("error_count", 0) or 0)
+        exp_ct = _num(m.get("completion_tokens_total"))
+        if exp_ct is None:
+            exp_ct = _num(ex_m.get("completion_tokens_total"))
+        if exp_ct is not None:
+            has_explicit_ct = True
+            s_tok: float | None = exp_ct
+        else:
+            s_tps = _num(m.get("agg_output_tps", m.get("output_tps")))
+            s_tok = (s_tps * s_wall) if (s_tps is not None and s_wall is not None) else None
+        stage_tokens.append(s_tok)
+
+        gp_m = (
+            m.get("goodput")
+            if isinstance(m.get("goodput"), Mapping)
+            else (ex_m.get("goodput") if isinstance(ex_m.get("goodput"), Mapping) else {})
+        )
+        s_ctok = _num(m.get("slo_compliant_tokens"))
+        if s_ctok is None:
+            s_ctok = _num(gp_m.get("slo_compliant_tokens"))
+        raw_sc = gp_m.get("slo_compliant_count", m.get("slo_compliant_count"))
+        s_sc = int(raw_sc) if (isinstance(raw_sc, int) and not isinstance(raw_sc, bool) and raw_sc >= 0) else None
+        s_gp_gpu = _num(m.get("goodput_tok_s_per_gpu"))
+        if s_gp_gpu is None:
+            s_gp_gpu = _num(gp_m.get("goodput_tok_s_per_gpu"))
+        if s_ctok is not None or s_sc is not None or s_gp_gpu is not None or bool(gp_m):
+            has_explicit_slo = True
+        eff_sc = s_sc
+        if s_ctok is None:
+            if s_sc is not None:
+                if s_sc == 0:
+                    s_ctok = 0.0
+                elif s_tok is not None and s_reqs > 0 and s_sc == s_reqs:
+                    s_ctok = s_tok
+            elif s_gp_gpu is not None and s_wall is not None and gpus is not None:
+                s_ctok = s_gp_gpu * s_wall * gpus
+            elif not gp_m:
+                s_ttft = _num(m.get("ttft_p95_ms"))
+                s_tpot = _num(m.get("tpot_p95_ms"))
+                if s_errs == 0 and s_ttft is not None and s_ttft <= 2000.0 and s_tpot is not None and s_tpot <= 50.0:
+                    s_ctok = s_tok
+                    eff_sc = s_reqs
+        stage_ctoks.append(s_ctok)
+        stage_scs.append(eff_sc)
+
+    comp_total: float | None = None
+    if all(t is not None for t in stage_tokens):
+        comp_total = round(sum(t for t in stage_tokens if t is not None), 3)
+        if has_explicit_ct or "completion_tokens_total" in src or len(meas_metrics) > 1:
+            cleaned["completion_tokens_total"] = (
+                int(comp_total) if (has_explicit_ct and float(comp_total).is_integer()) else comp_total
+            )
+    if has_explicit_slo:
+        gp_summary: dict[str, Any] = {}
+        if all(sc is not None for sc in stage_scs):
+            agg_sc = sum(sc for sc in stage_scs if sc is not None)
+            cleaned["slo_compliant_count"] = agg_sc
+            gp_summary = {
+                "total_requests": total_reqs,
+                "slo_compliant_count": agg_sc,
+                "slo_attainment_rate": round(agg_sc / total_reqs, 4) if total_reqs > 0 else 0.0,
+                "goodput_rps": round(agg_sc / max(0.001, total_wall), 3),
+            }
+        if all(ct is not None for ct in stage_ctoks):
+            agg_ctok = round(sum(ct for ct in stage_ctoks if ct is not None), 3)
+            agg_ctok_out: int | float = int(agg_ctok) if float(agg_ctok).is_integer() else agg_ctok
+            cleaned["slo_compliant_tokens"] = agg_ctok_out
+            if gp_summary:
+                gp_summary["slo_compliant_tokens"] = agg_ctok_out
+            if total_errs == 0 and total_wall > 0 and gpus is not None:
+                gp_val = round(float(agg_ctok) / (total_wall * gpus), 4)
+                cleaned["goodput_tok_s_per_gpu"] = gp_val
+                if gp_summary:
+                    gp_summary["goodput_tok_s_per_gpu"] = gp_val
+        if gp_summary:
+            cleaned["goodput"] = gp_summary
+            if isinstance(cleaned.get("extra"), Mapping):
+                ex_gp = dict(cleaned["extra"])
+                ex_gp["goodput"] = dict(gp_summary)
+                cleaned["extra"] = ex_gp
+    elif "goodput_tok_s_per_gpu" in src and total_errs == 0 and total_wall > 0 and gpus is not None and comp_total is not None:
+        agg_ttft = _num(cleaned.get("ttft_p95_ms"))
+        agg_tpot = _num(cleaned.get("tpot_p95_ms"))
+        if agg_ttft is not None and agg_ttft <= 2000.0 and agg_tpot is not None and agg_tpot <= 50.0:
+            cleaned["goodput_tok_s_per_gpu"] = round(float(comp_total) / (total_wall * gpus), 4)
+
     return cleaned, excluded
 
 

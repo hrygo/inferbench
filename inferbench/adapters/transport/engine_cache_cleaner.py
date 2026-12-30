@@ -6,7 +6,7 @@ import json
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -75,14 +75,19 @@ class HttpEngineCacheCleaner:
         payload: dict[str, Any] | None = None,
         timeout_sec: float = 30.0,
         max_bytes: int = _MAX_FLUSH_RESPONSE_BYTES,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> tuple[int | None, str, str]:
         """Return ``(http_status, body_text, error_text)`` without raising on HTTP/network errors."""
-        headers = {"User-Agent": self._user_agent}
+        req_headers: dict[str, str] = {"User-Agent": self._user_agent}
+        if extra_headers:
+            for k, v in extra_headers.items():
+                if str(k).strip() and v is not None:
+                    req_headers[str(k).strip()] = str(v)
         data: bytes | None = None
         if payload is not None:
-            headers["Content-Type"] = "application/json"
+            req_headers.setdefault("Content-Type", "application/json")
             data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
         try:
             with self._opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
                 body = resp.read(max_bytes).decode("utf-8", errors="replace")
@@ -101,12 +106,14 @@ class HttpEngineCacheCleaner:
         origin: str,
         *,
         timeout_sec: float,
+        headers: Mapping[str, str] | None = None,
     ) -> tuple[int | None, float | None, float | None, list[dict[str, Any]], float | None]:
         status, text, err = self._http_call(
             "GET",
             f"{origin}/metrics",
             timeout_sec=min(timeout_sec, 15.0),
             max_bytes=_MAX_METRICS_BYTES,
+            extra_headers=headers,
         )
         if err or status != 200:
             return status, None, None, [], None
@@ -122,6 +129,7 @@ class HttpEngineCacheCleaner:
         engine_hint: str = "",
         verify_metrics: bool = True,
         timeout_sec: float = 30.0,
+        headers: Mapping[str, str] | None = None,
     ) -> CacheCleanupEndpointResult:
         t0 = time.monotonic()
         origin = normalize_engine_origin(target_url)
@@ -163,6 +171,7 @@ class HttpEngineCacheCleaner:
             _ms, evict_before, hicache_before, series_before, kv_before = self._read_metrics_snapshot(
                 origin,
                 timeout_sec=timeout_sec,
+                headers=headers,
             )
 
         if hint == "sglang":
@@ -186,6 +195,7 @@ class HttpEngineCacheCleaner:
                 f"{origin}{path}",
                 payload={},
                 timeout_sec=timeout_sec,
+                extra_headers=headers,
             )
             if flush_err:
                 break
@@ -328,8 +338,11 @@ class HttpEngineCacheCleaner:
             after_status, evict_after, hicache_after, series_after, kv_after = self._read_metrics_snapshot(
                 origin,
                 timeout_sec=timeout_sec,
+                headers=headers,
             )
             if chosen_engine == "sglang":
+                evict_rem = evict_after is not None and evict_after > 0.0
+                hicache_rem = hicache_after is not None and hicache_after > 0.0
                 if after_status != 200:
                     cold_status = ColdVerificationStatus.UNVERIFIABLE
                     v_reason = "METRICS_UNAVAILABLE"
@@ -337,20 +350,34 @@ class HttpEngineCacheCleaner:
                         f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
                         f"but /metrics returned {after_status or 'unreachable'}; cold state cannot be verified."
                     )
-                elif hicache_after is not None and hicache_after > 0.0 and (evict_after is None or evict_after == 0.0):
+                elif evict_rem or hicache_rem:
                     result_status = CacheCleanupStatus.FAILED
                     cold_status = ColdVerificationStatus.FAILED
                     v_basis = "prometheus_evictable_zero"
-                    v_reason = "SGLANG_HICACHE_REMAINING"
+                    if evict_rem and hicache_rem:
+                        v_reason = "SGLANG_EVICTABLE_REMAINING"
+                        rem_desc = (
+                            f"kv_evictable_tokens remains {evict_after:g} "
+                            f"and Host HiCache tokens remain {hicache_after:g} (expected 0)"
+                        )
+                        rem_hint = (
+                            "Wait for in-flight requests to drain and ensure SGLang hierarchical cache "
+                            "is flushed or idle before cold-cache benchmarking."
+                        )
+                    elif evict_rem:
+                        v_reason = "SGLANG_EVICTABLE_REMAINING"
+                        rem_desc = f"kv_evictable_tokens remains {evict_after:g} (expected 0)"
+                        rem_hint = "Wait for in-flight requests to drain or increase cache_cleanup_cooldown_sec before retrying."
+                    else:
+                        v_reason = "SGLANG_HICACHE_REMAINING"
+                        rem_desc = f"Host HiCache tokens remain {hicache_after:g} (expected 0)"
+                        rem_hint = "Ensure SGLang hierarchical cache is flushed or idle before cold-cache benchmarking."
                     err_env = ErrorEnvelope(
                         layer=ErrorLayer.TARGET_LLM,
                         code="CACHE_CLEANUP_METRICS_NOT_ZERO",
-                        message=(
-                            f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
-                            f"but Host HiCache tokens remain {hicache_after:g} (expected 0)."
-                        ),
+                        message=f"SGLang {origin}{chosen_path} returned HTTP {http_code}, but {rem_desc}.",
                         retryable=True,
-                        hint="Ensure SGLang hierarchical cache is flushed or idle before cold-cache benchmarking.",
+                        hint=rem_hint,
                     )
                     v_detail = err_env.message
                 elif evict_after is None:
@@ -360,22 +387,6 @@ class HttpEngineCacheCleaner:
                         f"SGLang {origin}{chosen_path} returned HTTP {http_code}, "
                         "but /metrics did not expose evictable KV token gauges; cold state cannot be verified."
                     )
-                elif evict_after > 0.0:
-                    result_status = CacheCleanupStatus.FAILED
-                    cold_status = ColdVerificationStatus.FAILED
-                    v_basis = "prometheus_evictable_zero"
-                    v_reason = "SGLANG_EVICTABLE_REMAINING"
-                    err_env = ErrorEnvelope(
-                        layer=ErrorLayer.TARGET_LLM,
-                        code="CACHE_CLEANUP_METRICS_NOT_ZERO",
-                        message=(
-                            f"SGLang {origin}/flush_cache returned HTTP {http_code}, "
-                            f"but kv_evictable_tokens remains {evict_after:g} (expected 0)."
-                        ),
-                        retryable=True,
-                        hint="Wait for in-flight requests to drain or increase cache_cleanup_cooldown_sec before retrying.",
-                    )
-                    v_detail = err_env.message
                 else:
                     cold_status = ColdVerificationStatus.VERIFIED
                     v_basis = "prometheus_evictable_zero"
@@ -443,6 +454,7 @@ class HttpEngineCacheCleaner:
         engine_hint: str = "",
         verify_metrics: bool = True,
         timeout_sec: float = 30.0,
+        headers: Mapping[str, str] | None = None,
     ) -> list[CacheCleanupEndpointResult]:
         seen: set[str] = set()
         results: list[CacheCleanupEndpointResult] = []
@@ -457,6 +469,7 @@ class HttpEngineCacheCleaner:
                     engine_hint=engine_hint,
                     verify_metrics=verify_metrics,
                     timeout_sec=timeout_sec,
+                    headers=headers,
                 )
             )
         return results

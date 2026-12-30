@@ -220,10 +220,10 @@ def _derive_default_verification_reason(
     if cold_status == ColdVerificationStatus.NOT_REQUESTED:
         return "VERIFICATION_NOT_REQUESTED"
     if cold_status == ColdVerificationStatus.FAILED:
-        if hicache_after is not None and hicache_after > 0:
-            return "SGLANG_HICACHE_REMAINING"
         if evictable_after is not None and evictable_after > 0:
             return "SGLANG_EVICTABLE_REMAINING"
+        if hicache_after is not None and hicache_after > 0:
+            return "SGLANG_HICACHE_REMAINING"
         return "COLD_VERIFICATION_FAILED"
     if flush_status == CacheCleanupStatus.UNSUPPORTED:
         return "ENGINE_FLUSH_UNSUPPORTED"

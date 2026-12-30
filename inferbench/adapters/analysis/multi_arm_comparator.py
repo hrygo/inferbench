@@ -158,18 +158,20 @@ class MultiArmComparator:
         """S1 A/B is a K=2 specialization of the same guardrail/verdict core."""
         base_clean, base_ex = filter_eligible_stages_for_summary(baseline_summary)
         cand_clean, cand_ex = filter_eligible_stages_for_summary(candidate_summary)
-        eff_base = base_clean if base_clean is not None else baseline_summary
-        eff_cand = cand_clean if cand_clean is not None else candidate_summary
-        base_n = self.perf._dict_to_normalized(eff_base)
-        cand_n = self.perf._dict_to_normalized(eff_cand)
+        if base_clean is None or cand_clean is None:
+            return {
+                "verdict": "INCOMPARABLE",
+                "recommendation": "COLD_STATE_UNVERIFIED_EXCLUDED",
+                "cold_ab_eligible": False,
+                "warning_code": "COLD_STATE_UNVERIFIED_EXCLUDED",
+                "checks": [],
+                "cold_ab_excluded": {"baseline": base_ex, "candidate": cand_ex},
+            }
+        base_n = self.perf._dict_to_normalized(base_clean)
+        cand_n = self.perf._dict_to_normalized(cand_clean)
         out = evaluate_s1_topology_ab(base_n, cand_n).to_dict()
         if base_ex or cand_ex:
             out["cold_ab_excluded"] = {"baseline": base_ex, "candidate": cand_ex}
-            if base_clean is None or cand_clean is None:
-                out["verdict"] = "INCOMPARABLE"
-                out["recommendation"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
-                out["cold_ab_eligible"] = False
-                out["warning_code"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
         return out
 
     def evaluate_study(

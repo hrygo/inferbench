@@ -18,6 +18,7 @@ class EngineCacheCleanerPort(Protocol):
         engine_hint: str = "",
         verify_metrics: bool = True,
         timeout_sec: float = 30.0,
+        headers: Mapping[str, str] | None = None,
     ) -> list[CacheCleanupEndpointResult]: ...
 
 

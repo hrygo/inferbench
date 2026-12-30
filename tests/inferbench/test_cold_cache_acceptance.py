@@ -15,7 +15,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.analysis.cold_ab_guard import COLD_UNVERIFIED_WARNING_CODE
+from inferbench.adapters.analysis.cold_ab_guard import (
+    COLD_UNVERIFIED_WARNING_CODE,
+    filter_eligible_stages_for_summary,
+)
 from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 from inferbench.adapters.analysis.perf_comparator import PerfComparator
 from inferbench.adapters.collectors.arm_preflight import ArmPreflight
@@ -50,6 +53,7 @@ from inferbench.domain.models import (
     TelemetrySample,
     Vendor,
 )
+from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.study import (
     ArmRole,
     ArmStatus,
@@ -94,6 +98,7 @@ class _InMemoryReplicaState:
         include_cached_tokens_in_usage: bool = True,
         worker_sequence: list[str] | None = None,
         dp_rank_header: str = "",
+        required_auth_header: str = "",
     ) -> None:
         self.engine = engine
         self.engine_version = engine_version
@@ -113,19 +118,25 @@ class _InMemoryReplicaState:
         self.include_cached_tokens_in_usage = include_cached_tokens_in_usage
         self.worker_sequence = list(worker_sequence or [])
         self.dp_rank_header = dp_rank_header
+        self.required_auth_header = required_auth_header
 
         self.flushed_count = 0
         self.chat_call_count = 0
         self.cached_prefixes: set[str] = set()
         self.seen_prompts: list[str] = []
+        self.seen_request_headers: list[tuple[str, str, dict[str, str]]] = []
 
     def handle(self, req: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
         method = req.get_method().upper()
         full_url = req.full_url
         path = "/" + full_url.split("://", 1)[1].split("/", 1)[1] if "/" in full_url.split("://", 1)[1] else "/"
+        req_hdrs = {str(k).strip().lower(): str(v) for k, v in req.header_items()}
+        self.seen_request_headers.append((method, path, req_hdrs))
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self.dp_rank_header:
             headers["X-DP-Rank"] = self.dp_rank_header
+        if self.required_auth_header and req_hdrs.get("authorization") != self.required_auth_header:
+            return 401, headers, b'{"error":"unauthorized"}'
 
         if method == "GET" and path in ("/get_server_info", "/server_info"):
             if self.engine != "sglang":
@@ -446,6 +457,24 @@ class TestDualAxisEngineCacheCleaner(unittest.TestCase):
         self.assertEqual(r.verification_reason, "SGLANG_HICACHE_REMAINING")
         self.assertEqual(r.hicache_host_tokens_after, 2048.0)
 
+    def test_sglang_dual_device_and_hicache_residue_reports_both_tiers(self) -> None:
+        state = _InMemoryReplicaState(
+            engine="sglang",
+            expose_evictable=True,
+            evictable_before=4096.0,
+            evictable_after=1024.0,
+            hicache_before=16384.0,
+            hicache_after=2048.0,
+        )
+        cleaner, _ = _bind_cleaner_and_probe(state)
+        r = cleaner.flush_targets([_EP_ORIGIN], engine_hint="sglang", verify_metrics=True)[0]
+        self.assertEqual(r.flush_status, CacheCleanupStatus.OK)
+        self.assertEqual(r.status, CacheCleanupStatus.FAILED)
+        self.assertEqual(r.cold_verification_status, ColdVerificationStatus.FAILED)
+        self.assertEqual(r.verification_reason, "SGLANG_EVICTABLE_REMAINING")
+        self.assertIn("kv_evictable_tokens remains 1024", r.verification_detail)
+        self.assertIn("Host HiCache tokens remain 2048", r.verification_detail)
+
     def test_sglang_evictable_and_hicache_both_zero_is_verified(self) -> None:
         state = _InMemoryReplicaState(
             engine="sglang",
@@ -744,7 +773,14 @@ class TestUpstreamAndDownstreamGaps(unittest.TestCase):
                 "cold_ab_excluded_stages": run.summary["cold_ab_excluded_stages"],
             }
             pure_cold_ab = perf.compare_s1_ab(pure_cold_summary, pure_cold_summary)
+            self.assertEqual(pure_cold_ab["verdict"], "INCOMPARABLE")
             self.assertEqual(pure_cold_ab["recommendation"], "COLD_STATE_UNVERIFIED_EXCLUDED")
+            self.assertEqual(pure_cold_ab["checks"], [])
+            pure_cold_eval = perf.evaluate_run_summary("run-pure-cold", pure_cold_summary)
+            self.assertEqual(pure_cold_eval["verdict"], "INCOMPARABLE")
+            self.assertFalse(pure_cold_eval["cold_ab_eligible"])
+            self.assertIsNone(pure_cold_eval["ttft_p95_ms"])
+            self.assertEqual(pure_cold_eval["checks"], [])
             ablation = perf.check_prefix_cache_ablation(
                 nocache_ttft_p95_ms=120.0,
                 cached_ttft_p95_ms=60.0,
@@ -806,6 +842,157 @@ class TestUpstreamAndDownstreamGaps(unittest.TestCase):
             )
             for row in cold_slice.rows:
                 self.assertEqual(row["verdict"], ArmVerdict.INCOMPARABLE.value)
+
+    def test_filter_eligible_stages_recomputes_p0_quality_counts_and_slo_goodput(self) -> None:
+        polluted_summary: dict[str, Any] = {
+            "overall_verdict": "PASS",
+            "suite_checksum": "chk-1",
+            "total_allocated_gpus": 4,
+            "hardware_class_fingerprint": "hygon-bw1100-4x",
+            "node_identity": "node-a",
+            "empty_content_count": 2,
+            "tag_leak_count": 1,
+            "ufffd_count": 3,
+            "completion_tokens_total": 4500,
+            "slo_compliant_tokens": 100,
+            "slo_compliant_count": 1,
+            "goodput_tok_s_per_gpu": 2.0,
+            "extra": {
+                "ufffd_count": 3,
+                "goodput": {"total_requests": 18, "slo_compliant_count": 1, "slo_compliant_tokens": 100},
+            },
+            "stages": [
+                {
+                    "stage_name": "02_prefix_cold",
+                    "metrics": {
+                        "engine": "httpx",
+                        "profile": "prefix_cold_warm",
+                        "load_mode": "remote",
+                        "model": "Qwen3-Coder-Test",
+                        "concurrency": 4,
+                        "total_requests": 4,
+                        "ok_count": 4,
+                        "error_count": 0,
+                        "wall_sec": 2.5,
+                        "ttft_p50_ms": 1800.0,
+                        "ttft_p95_ms": 2600.0,
+                        "tpot_p95_ms": 25.0,
+                        "agg_output_tps": 40.0,
+                        "hbm_peak_pct": 52.0,
+                        "ram_peak_pct": 38.0,
+                        "retracted_delta": 0,
+                        "ttft_gt_120s_count": 0,
+                        "empty_content_count": 2,
+                        "tag_leak_count": 1,
+                        "extra": {
+                            "ufffd_count": 3,
+                            "cold_verification": {
+                                "policy": "lenient",
+                                "status": "unverifiable",
+                                "flush_status": "ok",
+                                "cold_ab_eligible": False,
+                                "reason": "VLLM_METRICS_NON_AUTHORITATIVE",
+                            },
+                        },
+                    },
+                },
+                {
+                    "stage_name": "03_prefix_warm",
+                    "metrics": {
+                        "engine": "httpx",
+                        "profile": "prefix_cold_warm",
+                        "load_mode": "remote",
+                        "model": "Qwen3-Coder-Test",
+                        "concurrency": 4,
+                        "total_requests": 4,
+                        "ok_count": 4,
+                        "error_count": 0,
+                        "wall_sec": 2.0,
+                        "ttft_p50_ms": 35.0,
+                        "ttft_p95_ms": 50.0,
+                        "tpot_p95_ms": 20.0,
+                        "agg_output_tps": 200.0,
+                        "hbm_peak_pct": 52.0,
+                        "ram_peak_pct": 38.0,
+                        "retracted_delta": 0,
+                        "ttft_gt_120s_count": 0,
+                        "empty_content_count": 0,
+                        "tag_leak_count": 0,
+                        "extra": {"ufffd_count": 0},
+                    },
+                },
+                {
+                    "stage_name": "04_goodput_sweep",
+                    "metrics": {
+                        "engine": "httpx",
+                        "profile": "goodput",
+                        "load_mode": "remote",
+                        "model": "Qwen3-Coder-Test",
+                        "concurrency": 16,
+                        "total_requests": 10,
+                        "ok_count": 10,
+                        "error_count": 0,
+                        "wall_sec": 8.0,
+                        "ttft_p50_ms": 180.0,
+                        "ttft_p95_ms": 320.0,
+                        "tpot_p95_ms": 55.0,
+                        "agg_output_tps": 500.0,
+                        "hbm_peak_pct": 52.0,
+                        "ram_peak_pct": 38.0,
+                        "retracted_delta": 0,
+                        "ttft_gt_120s_count": 0,
+                        "empty_content_count": 0,
+                        "tag_leak_count": 0,
+                        "extra": {
+                            "ufffd_count": 0,
+                            "goodput": {
+                                "total_requests": 10,
+                                "slo_compliant_count": 8,
+                                "slo_compliant_tokens": 3600,
+                            },
+                        },
+                    },
+                },
+            ],
+        }
+        sanitized, excluded = filter_eligible_stages_for_summary(polluted_summary)
+        self.assertIsNotNone(sanitized)
+        assert sanitized is not None
+        self.assertEqual([e["stage_name"] for e in excluded], ["02_prefix_cold"])
+        self.assertEqual(sanitized["empty_content_count"], 0)
+        self.assertEqual(sanitized["tag_leak_count"], 0)
+        self.assertEqual(sanitized["ufffd_count"], 0)
+        self.assertEqual(sanitized["extra"]["ufffd_count"], 0)
+        self.assertEqual(sanitized["completion_tokens_total"], 4400.0)
+        self.assertEqual(sanitized["slo_compliant_count"], 12)
+        self.assertEqual(sanitized["slo_compliant_tokens"], 4000)
+        self.assertEqual(sanitized["goodput_tok_s_per_gpu"], 100.0)
+
+        suite = StudySuiteSpec(atoms=["prefix_cold_warm_pair", "goodput_concurrency_sweep"], replicates=1)
+        polluted_summary["suite_checksum"] = suite.suite_checksum
+        study = Study(
+            study_id="st-p0-gp",
+            name="P0 & Goodput Clean",
+            topology_mode=StudyTopologyMode.TWO_ARM_AB,
+            suite_spec=suite,
+            guardrail_policy=GuardrailPolicy(
+                p0_quality_gates={"empty_content_count_max": 0, "tag_leak_count_max": 0, "ufffd_count_max": 0}
+            ),
+        )
+        track = StudyTrack(track_id="tr-1", study_id="st-p0-gp", seq_no=1, name="t")
+        wave = StudyWave(wave_id="wv-1", track_id="tr-1", wave_no=1, name="w")
+        arm_a = StudyArm(arm_id="arm-a", study_id="st-p0-gp", wave_id="wv-1", label="A0", role=ArmRole.CONTROL, status=ArmStatus.COMPLETED)
+        bundle = StudyBundle(
+            study=study,
+            tracks=[track],
+            waves=[wave],
+            arms=[arm_a],
+            arm_runs=[StudyArmRun(arm_id="arm-a", run_id="run-a", attempt_no=1, replicate_idx=1, run_kind="primary", status="COMPLETED")],
+        )
+        card = MultiArmComparator().evaluate_study(bundle, run_summaries={"run-a": polluted_summary})
+        row = card.rows[0]
+        self.assertEqual(row["p0_violations"], [])
+        self.assertEqual(row["metrics"]["goodput_tok_s_per_gpu"], 100.0)
 
 
 class TestDedicatedSamePrefixColdResetAcceptance(unittest.TestCase):
@@ -869,9 +1056,51 @@ class TestDedicatedSamePrefixColdResetAcceptance(unittest.TestCase):
                 self.assertEqual(report.verdict, ColdVerificationStatus.UNVERIFIABLE)
                 self.assertEqual(report.reason, expected_reason)
 
+    def test_headers_forwarded_to_flush_and_metrics_endpoints(self) -> None:
+        auth_state = _InMemoryReplicaState(
+            engine="sglang",
+            dp_size=4,
+            required_auth_header="Bearer cold-reset-secret",
+        )
+        cleaner, probe = _bind_cleaner_and_probe(auth_state)
+        report = ColdResetAcceptanceUseCase(cleaner=cleaner, probe=probe).execute(
+            ColdResetAcceptanceConfig(
+                target_url=_EP_ORIGIN,
+                headers={"Authorization": "Bearer cold-reset-secret", "X-DP-Rank": "0"},
+            )
+        )
+        self.assertEqual(report.verdict, ColdVerificationStatus.VERIFIED)
+        self.assertEqual(report.verification_basis, "prometheus_evictable_zero+dedicated_same_prefix_usage_probe")
+        flush_and_metrics_hdrs = [
+            hdrs
+            for _method, path, hdrs in auth_state.seen_request_headers
+            if path in ("/flush_cache", "/metrics")
+        ]
+        self.assertGreaterEqual(len(flush_and_metrics_hdrs), 3)
+        for hdrs in flush_and_metrics_hdrs:
+            self.assertEqual(hdrs.get("authorization"), "Bearer cold-reset-secret")
+            self.assertEqual(hdrs.get("x-dp-rank"), "0")
+
+    def test_replay_cold_hit_ratio_still_fails_closed_when_flush_metrics_report_residue(self) -> None:
+        # Replay 1 sees 0 cached tokens on device, but Host HiCache gauge still reports residual tokens
+        state = _InMemoryReplicaState(
+            engine="sglang",
+            flush_actually_evicts=True,
+            evictable_before=4096.0,
+            evictable_after=0.0,
+            hicache_before=8192.0,
+            hicache_after=2048.0,
+        )
+        cleaner, probe = _bind_cleaner_and_probe(state)
+        report = ColdResetAcceptanceUseCase(cleaner=cleaner, probe=probe).execute(
+            ColdResetAcceptanceConfig(target_url=_EP_ORIGIN)
+        )
+        self.assertEqual(report.verdict, ColdVerificationStatus.FAILED)
+        self.assertEqual(report.reason, "SGLANG_HICACHE_REMAINING")
+
     def test_multi_dp_unconfirmed_and_worker_drift_are_unverifiable(self) -> None:
-        # 1) dp_size > 1 without pin/confirmation -> ROUTING_RANK_UNCONFIRMED
-        dp_state = _InMemoryReplicaState(engine="sglang", dp_size=4)
+        # 1) dp_size > 1 without pin/confirmation -> ROUTING_RANK_UNCONFIRMED (even if response echoes X-DP-Rank)
+        dp_state = _InMemoryReplicaState(engine="sglang", dp_size=4, dp_rank_header="0")
         cleaner, probe = _bind_cleaner_and_probe(dp_state)
         rep_unconfirmed = ColdResetAcceptanceUseCase(cleaner=cleaner, probe=probe).execute(
             ColdResetAcceptanceConfig(target_url=_EP_ORIGIN)
@@ -879,7 +1108,7 @@ class TestDedicatedSamePrefixColdResetAcceptance(unittest.TestCase):
         self.assertEqual(rep_unconfirmed.verdict, ColdVerificationStatus.UNVERIFIABLE)
         self.assertEqual(rep_unconfirmed.reason, "ROUTING_RANK_UNCONFIRMED")
 
-        # Confirming single-rank routing via header pin succeeds
+        # Confirming single-rank routing via request header pin succeeds
         rep_pinned = ColdResetAcceptanceUseCase(cleaner=cleaner, probe=probe).execute(
             ColdResetAcceptanceConfig(target_url=_EP_ORIGIN, headers={"X-DP-Rank": "0"})
         )
@@ -895,6 +1124,10 @@ class TestDedicatedSamePrefixColdResetAcceptance(unittest.TestCase):
         self.assertEqual(rep_drift.reason, "ROUTING_WORKER_DRIFT_DETECTED")
 
     def test_cli_script_help_and_validation_exit_codes(self) -> None:
+        from unittest import mock
+
+        import scripts.verify_engine_cold_reset as cli_mod
+
         script_path = REPO_ROOT / "scripts" / "verify_engine_cold_reset.py"
         res_help = subprocess.run(
             [sys.executable, str(script_path), "--help"],
@@ -914,6 +1147,36 @@ class TestDedicatedSamePrefixColdResetAcceptance(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res_bad.returncode, 2)
+
+        # VERIFIED -> exit code 0
+        ok_cleaner, ok_probe = _bind_cleaner_and_probe(_InMemoryReplicaState(engine="sglang"))
+        with (
+            mock.patch.object(cli_mod, "HttpEngineCacheCleaner", return_value=ok_cleaner),
+            mock.patch.object(cli_mod, "HttpColdResetProbe", return_value=ok_probe),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as out_ok,
+        ):
+            rc_ok = cli_mod.main(["--url", _EP_ORIGIN, "--json"])
+        self.assertEqual(rc_ok, 0)
+        self.assertEqual(json.loads(out_ok.getvalue())["verdict"], "verified")
+
+        # UNVERIFIABLE -> exit code 0 without --strict, exit code 3 with --strict
+        unv_cleaner, unv_probe = _bind_cleaner_and_probe(_InMemoryReplicaState(engine="sglang", dp_size=4, dp_rank_header="0"))
+        with (
+            mock.patch.object(cli_mod, "HttpEngineCacheCleaner", return_value=unv_cleaner),
+            mock.patch.object(cli_mod, "HttpColdResetProbe", return_value=unv_probe),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(cli_mod.main(["--url", _EP_ORIGIN]), 0)
+            self.assertEqual(cli_mod.main(["--url", _EP_ORIGIN, "--strict"]), 3)
+
+        # FAILED -> exit code 2
+        fail_cleaner, fail_probe = _bind_cleaner_and_probe(_InMemoryReplicaState(engine="vllm", flush_actually_evicts=False))
+        with (
+            mock.patch.object(cli_mod, "HttpEngineCacheCleaner", return_value=fail_cleaner),
+            mock.patch.object(cli_mod, "HttpColdResetProbe", return_value=fail_probe),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            self.assertEqual(cli_mod.main(["--url", _EP_ORIGIN]), 2)
 
 
 class TestWebUiColdCacheRendering(unittest.TestCase):
@@ -946,8 +1209,9 @@ class TestWebUiColdCacheRendering(unittest.TestCase):
             "const steady = { stage_name: '02_decode', profile: 'ab', extra_params: { atom_id: 'goodput_concurrency_sweep' } };"
             "if (!ctx.shouldShowBlueprintCleanup({ cache_cleanup_mode: 'between_atoms' }, probe, cold)) throw new Error('Gap 3 probe->cold failed');"
             "if (ctx.shouldShowBlueprintCleanup({ cache_cleanup_mode: 'between_atoms' }, probe, steady)) throw new Error('probe->steady should stay false');"
-            "const cardHtml = ctx.InferBenchStudyRender.renderStudyScorecardHtml({ baseline_arm_id: 'a1', final_verdict: 'SINGLE_WINNER', ci_status: 'single_run_point', warnings: [{ code: 'COLD_STATE_UNVERIFIED_EXCLUDED', arm_id: 'a1', message: '02_prefix_cold excluded' }], rows: [{ arm_id: 'a1', label: 'A0', role: 'control', verdict: 'PASS_GREEN', metrics: { goodput_tok_s_per_gpu: 120.5, ttft_p95_ms: 45, tpot_p95_ms: 20 } }] });"
-            "if (!cardHtml.includes('冷态样本保护')) throw new Error('scorecard warning missing');"
+            "const manyWarns = Array.from({ length: 6 }, (_, i) => ({ code: 'COLD_STATE_UNVERIFIED_EXCLUDED', arm_id: 'a1', message: '0' + i + '_cold excluded' }));"
+            "const cardHtml = ctx.InferBenchStudyRender.renderStudyScorecardHtml({ baseline_arm_id: 'a1', final_verdict: 'SINGLE_WINNER', ci_status: 'single_run_point', warnings: manyWarns, rows: [{ arm_id: 'a1', label: 'A0', role: 'control', verdict: 'PASS_GREEN', metrics: { goodput_tok_s_per_gpu: 120.5, ttft_p95_ms: 45, tpot_p95_ms: 20 } }] });"
+            "if (!cardHtml.includes('冷态样本保护') || !cardHtml.includes('另有 2 项未展开')) throw new Error('scorecard warning missing: ' + cardHtml);"
             "console.log('WEB_UI_COLD_CACHE_OK');"
         )
         proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)

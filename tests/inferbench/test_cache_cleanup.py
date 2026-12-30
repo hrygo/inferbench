@@ -256,6 +256,7 @@ class _FakeCleaner:
         engine_hint: str = "",
         verify_metrics: bool = True,
         timeout_sec: float = 30.0,
+        headers: Any = None,
     ) -> list[CacheCleanupEndpointResult]:
         urls = list(target_urls)
         self.calls.append({"target_urls": urls, "engine_hint": engine_hint, "verify_metrics": verify_metrics})
@@ -708,6 +709,7 @@ class TestAgentAndControlApiFlush(unittest.TestCase):
                     engine_hint: str = "",
                     verify_metrics: bool = True,
                     timeout_sec: float = 30.0,
+                    headers: Any = None,
                 ) -> list[CacheCleanupEndpointResult]:
                     nonlocal observed_conflict
                     try:

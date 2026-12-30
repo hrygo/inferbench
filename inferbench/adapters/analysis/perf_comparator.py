@@ -27,8 +27,25 @@ class PerfComparator:
         eval_input = summary
         if excluded_cold:
             sanitized, _ = filter_eligible_stages_for_summary(summary)
-            if sanitized is not None:
-                eval_input = sanitized
+            if sanitized is None:
+                src_raw = summary.get("summary") if isinstance(summary.get("summary"), dict) else summary
+                raw_eng = str(src_raw.get("engine") or "httpx").strip().lower()
+                return {
+                    "run_id": run_id,
+                    "verdict": "INCOMPARABLE",
+                    "recommendation": "COLD_STATE_UNVERIFIED_EXCLUDED",
+                    "semantic_scope": src_raw.get("semantic_scope") or ("full" if raw_eng == "httpx" else "generic"),
+                    "telemetry_level": src_raw.get("telemetry_level") or ("per_request" if raw_eng == "httpx" else "aggregate"),
+                    "ttft_p95_ms": None,
+                    "tpot_p95_ms": None,
+                    "agg_output_tps": None,
+                    "hbm_peak_pct": None,
+                    "retracted_delta": None,
+                    "checks": [],
+                    "cold_ab_eligible": False,
+                    "cold_ab_excluded_stages": excluded_cold,
+                }
+            eval_input = sanitized
         norm = self._dict_to_normalized(eval_input)
         src = eval_input.get("summary") if isinstance(eval_input.get("summary"), dict) else eval_input
         eff_criteria = criteria if criteria is not None else src.get("acceptance_criteria")
@@ -75,26 +92,31 @@ class PerfComparator:
     ) -> dict[str, Any]:
         base_clean, base_ex = filter_eligible_stages_for_summary(baseline_summary)
         cand_clean, cand_ex = filter_eligible_stages_for_summary(candidate_summary)
-        eff_base = base_clean if base_clean is not None else baseline_summary
-        eff_cand = cand_clean if cand_clean is not None else candidate_summary
+        if base_clean is None or cand_clean is None:
+            return {
+                "verdict": "INCOMPARABLE",
+                "recommendation": "COLD_STATE_UNVERIFIED_EXCLUDED",
+                "cold_ab_eligible": False,
+                "warning_code": "COLD_STATE_UNVERIFIED_EXCLUDED",
+                "checks": [],
+                "cold_ab_excluded": {
+                    "baseline": base_ex,
+                    "candidate": cand_ex,
+                },
+            }
         if criteria is not None:
-            base_n = self._dict_to_normalized(eff_base)
-            cand_n = self._dict_to_normalized(eff_cand)
+            base_n = self._dict_to_normalized(base_clean)
+            cand_n = self._dict_to_normalized(cand_clean)
             out = evaluate_s1_topology_ab(base_n, cand_n, criteria=criteria).to_dict()
         else:
             from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 
-            out = MultiArmComparator().compare_s1_ab(eff_base, eff_cand)
+            out = MultiArmComparator().compare_s1_ab(base_clean, cand_clean)
         if base_ex or cand_ex:
             out["cold_ab_excluded"] = {
                 "baseline": base_ex,
                 "candidate": cand_ex,
             }
-            if base_clean is None or cand_clean is None:
-                out["verdict"] = "INCOMPARABLE"
-                out["recommendation"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
-                out["cold_ab_eligible"] = False
-                out["warning_code"] = "COLD_STATE_UNVERIFIED_EXCLUDED"
         return out
 
     def check_prefix_cache_ablation(

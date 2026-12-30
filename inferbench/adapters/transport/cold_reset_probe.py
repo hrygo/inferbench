@@ -26,7 +26,6 @@ from inferbench.domain.topology import parse_openai_models_payload
 __all__ = ["HttpColdResetProbe"]
 
 _MAX_PROBE_BYTES = 2 * 1024 * 1024
-_RANK_LABEL_RE = re.compile(r'(?:dp_rank|tp_rank|rank|worker_id)\s*=\s*"([^"]+)"')
 _DP_RANK_LABEL_RE = re.compile(r'dp_rank\s*=\s*"([^"]+)"')
 _WORKER_HEADER_KEYS = (
     "x-worker-id",
@@ -214,7 +213,7 @@ class HttpColdResetProbe:
             str(k).strip().lower() in {"x-dp-rank", "x-routed-dp-rank", "x-sglang-dp-rank", "x-session-id"}
             for k in (headers or {})
         )
-        dp_routing_deterministic = dp_size <= 1 or has_explicit_pin or bool(observed_rank)
+        dp_routing_deterministic = dp_size <= 1 or has_explicit_pin
 
         eng_final = inferred_engine or "unknown"
         radix_enabled: bool | None = None

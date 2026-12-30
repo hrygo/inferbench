@@ -512,6 +512,7 @@ class ColdResetAcceptanceUseCase:
             engine_hint=eff_engine,
             verify_metrics=True,
             timeout_sec=config.timeout_sec,
+            headers=config.headers,
         )
         if not flush_results:
             return _abort(
