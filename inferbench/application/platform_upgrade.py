@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 from collections.abc import AsyncIterable, Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -248,6 +249,9 @@ class PlatformUpgradeService:
         self._launcher_fn = launcher_fn or self._default_launch_upgrade
         self._stale_timeout_sec = max(1.0, float(stale_timeout_sec))
         self._lock = threading.RLock()
+        self._priv_cache_result: bool | None = None
+        self._priv_cache_expires_at: float = 0.0
+        self._priv_cache_ttl_sec: float = 30.0
 
     def _emit(self, event_type: str, **payload: Any) -> None:
         if self._event_callback is None:
@@ -346,11 +350,27 @@ class PlatformUpgradeService:
                 if rec is not None:
                     packages.append(rec)
         packages.sort(key=lambda item: float(item.get("mtime") or 0.0), reverse=True)
+        disk_free_bytes: int | None = None
+        disk_ok = True
+        try:
+            usage = self._disk_usage_fn(self.state_dir)
+            disk_free_bytes = int(getattr(usage, "free", 0))
+            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
+        except OSError:
+            disk_free_bytes = None
+            disk_ok = True
+        privilege_ok = self._check_privilege_cached()
         return {
             "packages": packages,
             "host_arch": self._host_arch,
             "current_version": __version__,
             "installer_dir": str(self.installer_dir),
+            "preflight": {
+                "disk_free_bytes": disk_free_bytes,
+                "disk_required_bytes": self._min_free_disk_bytes,
+                "disk_ok": disk_ok,
+                "privilege_ok": privilege_ok,
+            },
         }
 
     async def save_installer_package_stream(
@@ -475,6 +495,19 @@ class PlatformUpgradeService:
             except (OSError, subprocess.SubprocessError):
                 return False
         return False
+
+    def _check_privilege_cached(self) -> bool:
+        if self._privilege_check_fn != self._default_privilege_check:
+            return bool(self._privilege_check_fn())
+        now = time.monotonic()
+        with self._lock:
+            if self._priv_cache_result is not None and now < self._priv_cache_expires_at:
+                return self._priv_cache_result
+        result = bool(self._default_privilege_check())
+        with self._lock:
+            self._priv_cache_result = result
+            self._priv_cache_expires_at = time.monotonic() + self._priv_cache_ttl_sec
+        return result
 
     @staticmethod
     def _count_active_items(value: Any) -> int:

@@ -364,3 +364,30 @@ class TelemetryStorePort(
     """Composite control-plane time-series store for fleet & experiment observability."""
 
     def close(self) -> None: ...
+
+
+class StorageLifecycleRepoPort(Protocol):
+    """Read/update metadata boundary for control-plane local file artifact lifecycle GC."""
+
+    def list_known_node_identities(self) -> list[tuple[str, str]]: ...
+
+    def collect_protected_runs(
+        self,
+        *,
+        now_iso: str,
+        extra_export_scopes: Sequence[Mapping[str, Any]] = (),
+    ) -> tuple[Any, bool]: ...
+
+    def list_local_run_records(self) -> list[dict[str, Any]]: ...
+
+    def list_export_records(self) -> list[dict[str, Any]]: ...
+
+    def mark_export_expired(
+        self,
+        export_id: str,
+        *,
+        now_iso: str,
+        reason: str = "retention_expired",
+    ) -> dict[str, Any] | None: ...
+
+    def list_active_stage_references(self, *, now_iso: str) -> dict[str, set[str]]: ...
