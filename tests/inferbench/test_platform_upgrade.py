@@ -427,6 +427,7 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
 
     # B3: offline_kit_builder includes new JS modules and all web_ui required paths exist
     assert "inferbench/interfaces/web_ui/app-topology-helpers.js" in CONTROL_PLANE_REQUIRED_PATHS
+    assert "inferbench/interfaces/web_ui/app-platform-upgrade-render.js" in CONTROL_PLANE_REQUIRED_PATHS
     assert "inferbench/interfaces/web_ui/app-platform-upgrade.js" in CONTROL_PLANE_REQUIRED_PATHS
     for rel in CONTROL_PLANE_REQUIRED_PATHS:
         if rel.startswith("inferbench/"):
@@ -448,6 +449,10 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     assert 'accept=".run' not in index_html
     assert "优先 .run" not in index_html
     assert 'id="platform-upgrade-dialog"' in index_html
+    assert 'id="ic-upgrade"' in index_html
+    assert 'id="ic-upload-pkg"' in index_html
+    assert "↥" not in index_html
+    assert "app-platform-upgrade-render.js" in index_html
     assert "app-platform-upgrade.js" in index_html
 
     # M2: _versioned_index_html preserves existing v= revision tag as v={__version__}-{existing_v}
@@ -455,8 +460,9 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     with TestClient(create_control_fastapi_app(svc)) as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert f"app-platform-upgrade.js?v={__version__}-20261224r2" in resp.text
-        assert f"app-upgrade.js?v={__version__}-20261224r37" in resp.text
+        assert f"app-platform-upgrade-render.js?v={__version__}-20261230r1" in resp.text
+        assert f"app-platform-upgrade.js?v={__version__}-20261230r1" in resp.text
+        assert f"app-upgrade.js?v={__version__}-20261230r1" in resp.text
         assert f"app-core.js?v={__version__}-20261224r35" in resp.text
 
 
@@ -1425,3 +1431,372 @@ def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
     except Exception as exc:
         assert getattr(exc, "code", "") == "INSUFFICIENT_DISK_SPACE"
         assert getattr(exc, "status_code", 0) == 507
+
+
+def test_preflight_metadata_and_webui_upgrade_closed_loop_behavior(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    # 1. Backend list_installer_packages exposes preflight disk/privilege checks
+    svc = _make_service(tmp_path / "pf_ok")
+    svc.platform_upgrade._min_free_disk_bytes = 1024
+    svc.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=4096)  # type: ignore[method-assign]
+    svc.platform_upgrade._privilege_check_fn = lambda: True  # type: ignore[method-assign]
+    pf_ok = svc.list_installer_packages()["preflight"]
+    assert pf_ok == {
+        "disk_free_bytes": 4096,
+        "disk_required_bytes": 1024,
+        "disk_ok": True,
+        "privilege_ok": True,
+    }
+
+    svc.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=512)  # type: ignore[method-assign]
+    svc.platform_upgrade._privilege_check_fn = lambda: False  # type: ignore[method-assign]
+    pf_bad = svc.list_installer_packages()["preflight"]
+    assert pf_bad["disk_ok"] is False
+    assert pf_bad["privilege_ok"] is False
+    assert pf_bad["disk_free_bytes"] == 512
+
+    # 1b. Default privilege check is TTL-cached while custom override bypasses cache
+    svc_cache = _make_service(tmp_path / "pf_cache")
+    calls = {"n": 0}
+
+    def _counting_default() -> bool:
+        calls["n"] += 1
+        return True
+
+    svc_cache.platform_upgrade._default_privilege_check = _counting_default  # type: ignore[method-assign]
+    svc_cache.platform_upgrade._privilege_check_fn = svc_cache.platform_upgrade._default_privilege_check
+    assert svc_cache.platform_upgrade._check_privilege_cached() is True
+    assert svc_cache.platform_upgrade._check_privilege_cached() is True
+    assert calls["n"] == 1
+    svc_cache.platform_upgrade._privilege_check_fn = lambda: False  # type: ignore[method-assign]
+    assert svc_cache.platform_upgrade._check_privilege_cached() is False
+
+    # 2. Frontend Node.js behavior verification across upgrade, render & activity modules
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const elements = new Map();
+function makeEl(id) {
+  if (!elements.has(id)) {
+    elements.set(id, {
+      id,
+      innerHTML: "",
+      textContent: "",
+      className: "",
+      value: "",
+      title: "",
+      hidden: false,
+      disabled: false,
+      open: false,
+      checked: false,
+      dataset: {},
+      style: {},
+      listeners: {},
+      classList: {
+        _set: new Set(),
+        add(...xs) { xs.forEach((x) => this._set.add(x)); },
+        remove(...xs) { xs.forEach((x) => this._set.delete(x)); },
+        toggle(x, f) { if (f === undefined) { this._set.has(x) ? this._set.delete(x) : this._set.add(x); } else if (f) { this._set.add(x); } else { this._set.delete(x); } },
+        contains(x) { return this._set.has(x); },
+      },
+      setAttribute(k, v) { this[k] = String(v); },
+      getAttribute(k) { return this[k]; },
+      removeAttribute(k) { delete this[k]; },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      dispatch(ev) { (this.listeners[ev] || []).forEach((fn) => fn({ target: this, currentTarget: this })); },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      showModal() { this.open = true; },
+      close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn()); },
+    });
+  }
+  return elements.get(id);
+}
+
+const toasts = [];
+const windowListeners = {};
+let refreshAllCount = 0;
+let intervalId = 1;
+const clearedIntervals = [];
+const fetchRoutes = new Map();
+const sandbox = {
+  console,
+  Math,
+  Date,
+  Set,
+  Map,
+  Array,
+  Object,
+  String,
+  Number,
+  Boolean,
+  RegExp,
+  JSON,
+  encodeURIComponent,
+  clearTimeout,
+  setTimeout,
+  window: {
+    setInterval: () => ++intervalId,
+    clearInterval: (id) => clearedIntervals.push(id),
+    setTimeout,
+    clearTimeout,
+    addEventListener: (ev, fn) => { (windowListeners[ev] ||= []).push(fn); },
+    location: { reload() {} },
+  },
+  document: {
+    getElementById: (id) => makeEl(id),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  },
+  Element: class Element {},
+  state: { connected: true, currentUser: "ops", isAdmin: true, health: { version: "2.4.0" }, nodes: [], experiments: [] },
+  isAdmin: () => sandbox.state.isAdmin,
+  esc: (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  formatBytes: (n) => `${n} B`,
+  iconSvg: (id) => `<svg>${id}</svg>`,
+  setBtnLabel: (b, t) => { b.textContent = t; },
+  showToast: (msg, tone) => toasts.push({ msg, tone }),
+  friendlyError: (e) => String(e && e.message || e),
+  getToken: () => "tok",
+  refreshAll: async () => { refreshAllCount += 1; },
+  fetchJson: async (url) => {
+    const fn = fetchRoutes.get(url);
+    if (fn) return await fn();
+    return {};
+  },
+  closeDialogSmooth: async (d) => d.close(),
+  XMLHttpRequest: function XMLHttpRequest() { throw new Error("XHR must not fire for agent pkg"); },
+};
+sandbox.$ = sandbox.document.getElementById;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+for (const file of process.argv.slice(1)) {
+  vm.runInContext(fs.readFileSync(file, "utf8"), sandbox, { filename: file });
+}
+
+(async () => {
+// A. _puClassifyPackageRelation
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.5.0" }, "2.4.0", "x86_64").kind,
+  "upgrade"
+);
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.4.0" }, "2.4.0", "x86_64").kind,
+  "reinstall"
+);
+const downRel = sandbox._puClassifyPackageRelation({ arch: "x86_64", inferbench_version: "2.3.0" }, "2.4.0", "x86_64");
+assert.strictEqual(downRel.kind, "downgrade");
+assert.strictEqual(downRel.needsDowngradeFlag, true);
+assert.strictEqual(
+  sandbox._puClassifyPackageRelation({ arch: "aarch64", inferbench_version: "2.5.0" }, "2.4.0", "x86_64").kind,
+  "arch_mismatch"
+);
+
+// B. _puPickRecommendedPackage picks highest matching upgrade
+const picked = sandbox._puPickRecommendedPackage(
+  [
+    { filename: "a.tar.gz", arch: "aarch64", inferbench_version: "9.0.0" },
+    { filename: "b.tar.gz", arch: "x86_64", inferbench_version: "2.5.0" },
+    { filename: "c.tar.gz", arch: "x86_64", inferbench_version: "2.6.0" },
+  ],
+  "2.4.0",
+  "x86_64"
+);
+assert.strictEqual(picked.filename, "c.tar.gz");
+
+// C. puComputeActionSummary gates & manual upgrade command portability
+const pkgUp = { filename: "inferbench-installer-x86_64-2.5.0.tar.gz", path: "/var/lib/inferbench/installers/inferbench-installer-x86_64-2.5.0.tar.gz", arch: "x86_64", inferbench_version: "2.5.0" };
+const pkgDown = { filename: "inferbench-installer-x86_64-2.3.0.tar.gz", arch: "x86_64", inferbench_version: "2.3.0" };
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: false }, preflight: { disk_ok: true, privilege_ok: true } }).blockReason,
+  "cluster_busy"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: true }, preflight: { disk_ok: false, disk_required_bytes: 2048, privilege_ok: true } }).blockReason,
+  "disk_low"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: false } }).blockReason,
+  "no_privilege"
+);
+assert.strictEqual(
+  sandbox.puComputeActionSummary({ selectedPkg: pkgDown, currentVersion: "2.4.0", hostArch: "x86_64", allowDowngrade: false, readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: true } }).blockReason,
+  "downgrade_blocked"
+);
+const okDecision = sandbox.puComputeActionSummary({ selectedPkg: pkgUp, currentVersion: "2.4.0", hostArch: "x86_64", autoAgents: true, readiness: { ready: true }, preflight: { disk_ok: true, privilege_ok: true } });
+assert.strictEqual(okDecision.disabled, false);
+assert.ok(okDecision.buttonLabel.includes("2.5.0"));
+const manualCmd = sandbox._puBuildManualUpgradeCmd(pkgUp);
+assert.ok(manualCmd.includes("tar -xzf") && manualCmd.includes("deploy/install-inferbench.sh") && manualCmd.includes("mktemp -d"));
+
+// D. Stepper, readiness platform_upgrade_active, embedded OTA & completion banner tones
+const stOtaRunning = {
+  status: "succeeded",
+  new_version: "2.5.0",
+  auto_upgrade_agents: true,
+  agent_rollout: { rollout_id: "upg_1", status: "running", summary: { total: 4, succeeded: 2, in_flight: 1, failed: 0, rolled_back: 0, skipped: 0 } },
+};
+const stepperHtml = sandbox.puRenderStepper(stOtaRunning, { selectedPkg: pkgUp, readinessOk: true, diskOk: true, privilegeOk: true });
+assert.ok(stepperHtml.includes("Agent OTA"));
+assert.ok(stepperHtml.includes("is-active"));
+const embed = sandbox.puRenderOtaEmbed(stOtaRunning);
+assert.strictEqual(embed.visible, true);
+assert.ok(embed.html.includes("进行中"));
+assert.ok(embed.html.includes("2/4"));
+assert.strictEqual(sandbox.puRenderCompleteBanner(stOtaRunning, true).visible, false);
+
+const rdBadge = makeEl("pu-readiness-badge");
+const rdPanel = makeEl("pu-readiness-panel");
+sandbox.puSyncDomPanel({
+  readiness: { ready: false, platform_upgrade_active: true, active_platform_upgrade_id: "plat_7" },
+  preflight: { disk_ok: true, privilege_ok: true },
+  selectedPkg: pkgUp,
+  rdPanel,
+  rdBadge,
+});
+assert.ok(rdPanel.innerHTML.includes("升级进行中"));
+assert.ok(!rdPanel.innerHTML.includes("阻塞 1 项"));
+assert.ok(rdPanel.innerHTML.includes("plat_7"));
+assert.strictEqual(rdBadge.textContent, "升级中");
+
+const ctrlOnly = sandbox.puRenderCompleteBanner({ status: "succeeded", new_version: "2.5.0", auto_upgrade_agents: false }, true);
+assert.strictEqual(ctrlOnly.visible, true);
+assert.strictEqual(ctrlOnly.tone, "");
+assert.ok(ctrlOnly.html.includes("控制面更新已完成"));
+assert.ok(ctrlOnly.html.includes("刷新页面加载新版界面"));
+
+const partialFail = { status: "succeeded", new_version: "2.5.0", auto_upgrade_agents: true, agent_rollout: { rollout_id: "upg_2", status: "partial_failed" } };
+const partialBanner = sandbox.puRenderCompleteBanner(partialFail, true);
+assert.strictEqual(partialBanner.tone, "warn");
+assert.ok(partialBanner.html.includes("Agent OTA 未全部成功"));
+assert.ok(partialBanner.html.includes("刷新页面加载新版界面"));
+assert.ok(sandbox.puRenderStepper(partialFail, { selectedPkg: pkgUp }).includes("is-error"));
+
+const triggerErr = { status: "succeeded", new_version: "2.5.0", auto_upgrade_agents: true, agent_ota_note: "agent_ota_error:TIMEOUT" };
+assert.strictEqual(sandbox.puRenderCompleteBanner(triggerErr, false).tone, "warn");
+assert.ok(sandbox.puRenderStepper(triggerErr, { selectedPkg: pkgUp }).includes("is-error"));
+
+const cancelledOta = { status: "succeeded", new_version: "2.5.0", auto_upgrade_agents: true, agent_rollout: { rollout_id: "upg_3", status: "cancelled" } };
+const cancelBanner = sandbox.puRenderCompleteBanner(cancelledOta, false);
+assert.strictEqual(cancelBanner.tone, "warn");
+assert.ok(cancelBanner.html.includes("Agent OTA 已取消"));
+assert.ok(sandbox.puRenderStepper(cancelledOta, { selectedPkg: pkgUp }).includes("is-warn"));
+
+// E. Control finish with running OTA triggers refreshAll immediately and keeps polling until OTA completes
+const puState = sandbox.__platformUpgradeTest.platformUpgradeState;
+puState.status = { status: "running", upgrade_id: "plat_9" };
+puState.bootVersion = "2.4.0";
+fetchRoutes.set("/v1/system/installer-packages", async () => ({ packages: [], host_arch: "x86_64", current_version: "2.5.0" }));
+fetchRoutes.set("/v1/system/upgrade-readiness", async () => ({ ready: false, active_rollouts: ["upg_9"] }));
+fetchRoutes.set("/v1/nodes/upgrade-plan", async () => ({ target_version: "2.5.0", nodes: [] }));
+fetchRoutes.set("/v1/nodes/upgrade-rollouts?limit=5", async () => ({ rollouts: [] }));
+fetchRoutes.set("/v1/system/platform-upgrade/status", async () => ({
+  status: "succeeded",
+  upgrade_id: "plat_9",
+  current_version: "2.5.0",
+  new_version: "2.5.0",
+  agent_rollout: { rollout_id: "upg_9", status: "running", summary: { total: 2, succeeded: 0, in_flight: 1 } },
+}));
+await sandbox.__platformUpgradeTest.refreshPlatformUpgradeStatus({ silent: true });
+assert.strictEqual(refreshAllCount, 1);
+assert.ok(puState.pollTimer !== null);
+fetchRoutes.set("/v1/system/platform-upgrade/status", async () => ({
+  status: "succeeded",
+  upgrade_id: "plat_9",
+  current_version: "2.5.0",
+  new_version: "2.5.0",
+  agent_rollout: { rollout_id: "upg_9", status: "completed", summary: { total: 2, succeeded: 2, in_flight: 0 } },
+}));
+await sandbox.__platformUpgradeTest.refreshPlatformUpgradeStatus({ silent: true });
+assert.strictEqual(puState.pollTimer, null);
+
+// F. Mis-uploaded agent tarball triggers smart redirect notice without firing XHR
+sandbox.handlePlatformInstallerUpload({ name: "inferbench-agent-x86_64-2.5.0.tar.gz", size: 1024 });
+assert.strictEqual(makeEl("pu-upload-notice").hidden, false);
+assert.ok(makeEl("pu-upload-notice").innerHTML.includes("前往算力节点部署"));
+
+// G. Close buttons are guarded while uploading
+sandbox.wirePlatformUpgradeEvents();
+const puDlg = makeEl("platform-upgrade-dialog");
+puDlg.open = true;
+puState.uploading = true;
+makeEl("btn-pu-close").dispatch("click");
+assert.strictEqual(puDlg.open, true);
+makeEl("btn-pu-cancel-footer").dispatch("click");
+assert.strictEqual(puDlg.open, true);
+puState.uploading = false;
+
+// H. renderUpgradeProgress uses localized Chinese rollout status, active close preserves rollout,
+//    and _restoreActiveUpgradeRollout refreshes stale active rollout when dialog is closed
+sandbox.wireUpgradeEvents();
+const activeRollout = { rollout_id: "upg_9", status: "running", target_version: "2.5.0", tasks: [], summary: { total: 2, succeeded: 1, in_flight: 1 } };
+sandbox.openUpgradeProgress(activeRollout);
+assert.ok(makeEl("upgrade-progress-body").innerHTML.includes("进行中"));
+assert.ok(!makeEl("upgrade-progress-body").innerHTML.includes(">running<"));
+makeEl("upgrade-progress-dialog").close();
+const currentUpgradeUi = vm.runInContext("upgradeUi", sandbox);
+assert.ok(currentUpgradeUi.rollout && currentUpgradeUi.rollout.rollout_id === "upg_9");
+
+fetchRoutes.set("/v1/nodes/upgrade-rollouts/upg_9", async () => ({
+  rollout_id: "upg_9", status: "completed", target_version: "2.5.0", tasks: [], summary: { total: 2, succeeded: 2, in_flight: 0 },
+}));
+await sandbox._restoreActiveUpgradeRollout(false);
+assert.strictEqual(currentUpgradeUi.rollout.status, "completed");
+
+// Partial failed status localized
+sandbox.renderUpgradeProgress({ rollout_id: "upg_10", status: "partial_failed", target_version: "2.5.0", tasks: [], summary: { total: 2, succeeded: 1, failed: 1 } });
+assert.ok(makeEl("upgrade-progress-body").innerHTML.includes("部分失败"));
+
+// I. Activity localization & admin-only jump buttons
+assert.strictEqual(sandbox.classifyEvent({ type: "upgrade_rollout_paused" }).label, "Agent OTA 暂停");
+sandbox.state.isAdmin = false;
+assert.strictEqual(sandbox._renderActivityJumps({ rolloutId: "upg_9", upgradeId: "plat_9", type: "installer_package_uploaded" }, new Set(), new Set()), "");
+sandbox.state.isAdmin = true;
+const adminJumps = sandbox._renderActivityJumps({ rolloutId: "upg_9", upgradeId: "plat_9", type: "installer_package_uploaded" }, new Set(), new Set());
+assert.ok(adminJumps.includes("data-ev-rollout") && adminJumps.includes("data-ev-platform-upgrade"));
+
+// J. resetPlatformUpgradeState & resetUpgradeUiState clean timers, state and topbar badge
+puState.status = { status: "running" };
+puState.pollTimer = 99;
+puState.packages = [pkgUp];
+puDlg.open = true;
+currentUpgradeUi.rollout = activeRollout;
+currentUpgradeUi.plan = { target_version: "2.5.0", nodes: [] };
+sandbox.resetPlatformUpgradeState();
+sandbox.resetUpgradeUiState();
+assert.strictEqual(puState.pollTimer, null);
+assert.strictEqual(puState.packages.length, 0);
+assert.strictEqual(puDlg.open, false);
+assert.strictEqual(makeEl("btn-open-platform-upgrade").dataset.upgradeState, "idle");
+assert.strictEqual(currentUpgradeUi.rollout, null);
+assert.strictEqual(currentUpgradeUi.plan, null);
+
+console.log("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    res = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            harness,
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-upgrade.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-render.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-activity.js"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert res.stdout.strip() == "OK"
