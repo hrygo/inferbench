@@ -454,6 +454,12 @@ class ComparabilityGuard:
                     )
                 )
         warnings.extend(_compare_token_calibration(baseline, candidate, arm_id=arm_id))
+        from inferbench.adapters.analysis.scorecard_basis import inspect_summary_execution_validity
+
+        cand_exec_warnings, _ = inspect_summary_execution_validity(
+            candidate, arm_id=arm_id, waived_codes=waived
+        )
+        warnings.extend(cand_exec_warnings)
         blocking = [
             w
             for w in warnings

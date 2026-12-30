@@ -46,6 +46,7 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "open_loop_max_in_flight",
         "open_loop_cap_by_concurrency",
         "open_loop_unbounded",
+        "open_loop_overload_policy",
         "enable_soak_checkpoint",
         "input_range_ratio",
         "output_range_ratio",
@@ -61,6 +62,7 @@ _CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
 _CACHE_CLEANUP_COLD_VERIFICATIONS = ("off", "lenient", "strict")
 _PROMPT_CALIBRATION_MODES = ("off", "auto")
 _CONTEXT_GROWTH_MODES = ("fixed_budget", "snowball")
+_OPEN_LOOP_OVERLOAD_POLICIES = ("queue", "shed_counted")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -146,6 +148,7 @@ class ExecutionPolicy:
     open_loop_max_in_flight: int | None = None
     open_loop_cap_by_concurrency: bool | None = None
     open_loop_unbounded: bool | None = None
+    open_loop_overload_policy: str | None = None
     enable_soak_checkpoint: bool | None = None
     input_range_ratio: float | None = None
     output_range_ratio: float | None = None
@@ -372,6 +375,20 @@ class ExecutionPolicy:
                     warnings_out.append(msg)
             else:
                 kwargs["context_growth_mode"] = growth_mode
+
+        if _is_present(src.get("open_loop_overload_policy")):
+            ol_overload = str(src["open_loop_overload_policy"]).strip().lower()
+            if ol_overload not in _OPEN_LOOP_OVERLOAD_POLICIES:
+                msg = (
+                    f"Invalid execution_policy.open_loop_overload_policy {src['open_loop_overload_policy']!r}; "
+                    f"supported={list(_OPEN_LOOP_OVERLOAD_POLICIES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["open_loop_overload_policy"] = ol_overload
 
         if _is_present(src.get("steady_state_window_mode")) or _is_present(src.get("steady_state_trim_pct")):
             try:

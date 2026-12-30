@@ -15,7 +15,9 @@ from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError
 from inferbench.adapters.loadgen.open_loop_scheduler import (
     OpenLoopPacingCollector,
     build_open_loop_schedule,
+    overload_shed_trace,
     resolve_open_loop_max_in_flight,
+    resolve_open_loop_overload_policy,
     summarize_open_loop_pacing,
 )
 from inferbench.adapters.loadgen.parity_metrics import LOGPROBS_PREFIX
@@ -55,6 +57,7 @@ from inferbench.adapters.loadgen.transport_common import (
 )
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 from inferbench.domain.routing_policy import ShardRoutingContext
+from inferbench.domain.steady_state import resolve_steady_state_mode
 
 
 def execute_urllib(
@@ -87,8 +90,12 @@ def execute_urllib(
     ol_cap, ol_policy = (
         resolve_open_loop_max_in_flight(spec) if schedule is not None else (conc, "closed_loop")
     )
+    overload_policy = resolve_open_loop_overload_policy(spec) if schedule is not None else "queue"
     effective_ol_cap = max(1, min(ol_cap, 256)) if schedule is not None else conc
+    ol_sem = threading.Semaphore(effective_ol_cap) if schedule is not None else None
+    max_in_mem = max(1, int(extra.get("_max_in_memory_traces", MAX_IN_MEMORY_TRACES) or MAX_IN_MEMORY_TRACES))
     anchor_box = [time.monotonic(), time.time_ns()]
+    ns_span_box: list[int | None] = [None, None, None, None]
     local_stop = threading.Event()
     totals_lock = threading.Lock()
     ol_collector = OpenLoopPacingCollector() if schedule is not None else None
@@ -98,6 +105,18 @@ def execute_urllib(
         "so_disabled": False,
         "so_fallback_count": 0,
     }
+
+    def _track_ns_bounds(sched_ns: int, disp_ns: int | None = None) -> None:
+        with totals_lock:
+            if ns_span_box[0] is None or sched_ns < ns_span_box[0]:
+                ns_span_box[0] = sched_ns
+            if ns_span_box[1] is None or sched_ns > ns_span_box[1]:
+                ns_span_box[1] = sched_ns
+            if disp_ns is not None:
+                if ns_span_box[2] is None or disp_ns < ns_span_box[2]:
+                    ns_span_box[2] = disp_ns
+                if ns_span_box[3] is None or disp_ns > ns_span_box[3]:
+                    ns_span_box[3] = disp_ns
 
     def _send_one(
         req: PlannedRequest,
@@ -112,6 +131,7 @@ def execute_urllib(
             return aborted_trace(req)
         sched_mono: float | None = None
         sched_ns: int | None = None
+        acquired_ol = False
         if schedule is not None and record_trace:
             sched_mono, sched_ns = schedule.reserve_slot(float(anchor_box[0]), int(anchor_box[1]))
             if deadline > 0 and sched_mono >= deadline:
@@ -125,15 +145,51 @@ def execute_urllib(
                 stop_ev.wait(timeout=min(rem, 0.25))
             if stop_ev.is_set() or local_stop.is_set():
                 return None
-            disp_now = time.monotonic()
-            if deadline > 0 and disp_now >= deadline:
+            if deadline > 0 and time.monotonic() >= deadline:
                 return None
-            assert ol_collector is not None
-            was_throttled = (
-                ol_collector.cur_in_flight >= max(0, effective_ol_cap - 1)
-                and (disp_now - sched_mono) >= 0.001
-            )
+            assert ol_collector is not None and ol_sem is not None
+            if overload_policy == "shed_counted":
+                if not ol_sem.acquire(blocking=False):
+                    disp_ns_s = time.time_ns()
+                    q_ms = max(0.0, (time.monotonic() - sched_mono) * 1000.0)
+                    ol_collector.record_shed(sched_mono)
+                    _track_ns_bounds(sched_ns, None)
+                    tr_s = overload_shed_trace(
+                        req,
+                        scheduled_start_ns=sched_ns,
+                        dispatch_start_ns=disp_ns_s,
+                        queue_delay_ms=q_ms,
+                    )
+                    ol_collector.record(tr_s)
+                    if trace_writer is not None:
+                        trace_writer.append(tr_s)
+                    return tr_s
+                acquired_ol = True
+            else:
+                if not ol_sem.acquire(blocking=False):
+                    rem_dl = (deadline - time.monotonic()) if deadline > 0 else None
+                    if rem_dl is not None and rem_dl <= 0:
+                        return None
+                    if not ol_sem.acquire(blocking=True, timeout=rem_dl):
+                        return None
+                    was_throttled = True
+                else:
+                    was_throttled = False
+                acquired_ol = True
+            disp_now = time.monotonic()
+            disp_ns_now = time.time_ns()
+            if deadline > 0 and disp_now >= deadline:
+                ol_sem.release()
+                return None
+            if overload_policy != "shed_counted":
+                was_throttled = was_throttled or (
+                    ol_collector.cur_in_flight >= max(0, effective_ol_cap - 1)
+                    and (disp_now - sched_mono) >= 0.001
+                )
+            else:
+                was_throttled = False
             ol_collector.record_dispatch(sched_mono, disp_now, throttled=was_throttled)
+            _track_ns_bounds(sched_ns, disp_ns_now)
         if track_in_flight and acc is not None:
             with acc.lock:
                 acc.in_flight += 1
@@ -153,8 +209,10 @@ def execute_urllib(
             if track_in_flight and acc is not None:
                 with acc.lock:
                     acc.in_flight = max(0, acc.in_flight - 1)
-            if ol_collector is not None and record_trace:
+            if acquired_ol and ol_collector is not None and record_trace:
                 ol_collector.on_finish()
+            if acquired_ol and ol_sem is not None:
+                ol_sem.release()
 
     def _send_one_inner(
         req: PlannedRequest,
@@ -356,6 +414,9 @@ def execute_urllib(
     raw_slo_tpot = extra.get("slo_tpot_ms")
     slo_ttft_opt = float(raw_slo_ttft) if raw_slo_ttft is not None and str(raw_slo_ttft).strip() != "" else None
     slo_tpot_opt = float(raw_slo_tpot) if raw_slo_tpot is not None and str(raw_slo_tpot).strip() != "" else None
+    ss_mode, _ = resolve_steady_state_mode(
+        extra.get("steady_state_window_mode"), extra.get("steady_state_trim_pct", 0.0)
+    )
     acc = (
         LiveAccumulator(
             total_est=len(planned),
@@ -364,10 +425,11 @@ def execute_urllib(
             progress_cb=progress_cb,
             prior_elapsed_sec=0.0,
             enable_soak=ctx.soak_enabled,
+            enable_steady_state=(ss_mode != "off"),
             slo_ttft_ms=slo_ttft_opt,
             slo_tpot_ms=slo_tpot_opt,
         )
-        if (ctx.duration_sec > 0 or progress_cb is not None or len(planned) > MAX_IN_MEMORY_TRACES)
+        if (ctx.duration_sec > 0 or progress_cb is not None or len(planned) > max_in_mem)
         else None
     )
     idx_box = [ctx.soak_state.start_seq]
@@ -378,7 +440,7 @@ def execute_urllib(
         if not tr.error_code and 200 <= tr.http_status < 300:
             ctx.cb.record_success()
             return True
-        if tr.error_code != "ABORTED" and ctx.cb.record_failure():
+        if tr.error_code not in ("ABORTED", "CLIENT_OVERLOAD_SHED") and ctx.cb.record_failure():
             local_stop.set()
             stop_ev.set()
             return False
@@ -392,6 +454,8 @@ def execute_urllib(
     prefix_prime_sec = 0.0
     prefix_prime_ok = 0
     measurement_wall_sec: float | None = None
+    mp_t0_ns = extra.get("_mp_t0_epoch_ns")
+    mp_dl_ns = extra.get("_mp_deadline_epoch_ns")
     if not ctx.soak_state.already_completed:
         if ctx.warmup_reqs:
             warmup_started = time.monotonic()
@@ -413,13 +477,31 @@ def execute_urllib(
                 if p_tr is not None and not p_tr.error_code and 200 <= p_tr.http_status < 300:
                     prefix_prime_ok += 1
             prefix_prime_sec = max(0.0, time.monotonic() - prime_started)
-        measurement_started = time.monotonic()
-        anchor_box[0] = measurement_started
-        anchor_box[1] = time.time_ns()
+        if mp_t0_ns is not None:
+            cur_m, cur_ns = time.monotonic(), time.time_ns()
+            lead_sec = (int(mp_t0_ns) - cur_ns) / 1_000_000_000.0
+            if schedule is not None:
+                anchor_box[0] = cur_m + lead_sec
+                anchor_box[1] = int(mp_t0_ns)
+            elif lead_sec > 0:
+                stop_ev.wait(timeout=lead_sec)
+                anchor_box[0] = time.monotonic()
+                anchor_box[1] = time.time_ns()
+            else:
+                anchor_box[0] = cur_m
+                anchor_box[1] = cur_ns
+            measurement_started = float(anchor_box[0]) if float(anchor_box[0]) > time.monotonic() else time.monotonic()
+        else:
+            measurement_started = time.monotonic()
+            anchor_box[0] = measurement_started
+            anchor_box[1] = time.time_ns()
         if acc is not None:
             acc.t0 = measurement_started
         if ctx.duration_sec > 0 and acc is not None:
-            deadline = time.monotonic() + ctx.soak_state.remaining_duration_sec
+            if mp_dl_ns is not None:
+                deadline = time.monotonic() + max(0.0, (int(mp_dl_ns) - time.time_ns()) / 1_000_000_000.0)
+            else:
+                deadline = measurement_started + ctx.soak_state.remaining_duration_sec
             seq_lock = threading.Lock()
 
             def _soak_worker() -> None:
@@ -437,13 +519,13 @@ def execute_urllib(
                     ctx.soak_state.mark_seq_done(seq)
                     if trace_writer is None:
                         with seq_lock:
-                            if len(traces) < MAX_IN_MEMORY_TRACES:
+                            if len(traces) < max_in_mem:
                                 traces.append(tr)
                     _maybe_save_urllib_cp(force=False, last_req_id=req.req_id)
                     if not _record_cb(tr):
                         break
 
-            dur_workers = max(1, effective_ol_cap if schedule is not None else conc)
+            dur_workers = max(1, (min(256, effective_ol_cap * 2) if overload_policy == "shed_counted" else effective_ol_cap) if schedule is not None else conc)
             with ThreadPoolExecutor(max_workers=dur_workers) as pool:
                 futs = [pool.submit(_soak_worker) for _ in range(dur_workers)]
                 for fut in futs:
@@ -513,7 +595,7 @@ def execute_urllib(
                     acc.record(tr)
                 if trace_writer is None:
                     with trace_lock:
-                        if acc is None or len(traces) < MAX_IN_MEMORY_TRACES:
+                        if acc is None or len(traces) < max_in_mem:
                             traces.append(tr)
                 return _record_cb(tr)
 
@@ -525,7 +607,7 @@ def execute_urllib(
                     acc.record(tr)
                 if trace_writer is None:
                     with trace_lock:
-                        if acc is None or len(traces) < MAX_IN_MEMORY_TRACES:
+                        if acc is None or len(traces) < max_in_mem:
                             traces.append(tr)
                 return _record_cb(tr)
 
@@ -556,12 +638,12 @@ def execute_urllib(
                     if acc is not None:
                         acc.record(tr)
                     with seq_lock:
-                        if acc is None or len(traces) < MAX_IN_MEMORY_TRACES:
+                        if acc is None or len(traces) < max_in_mem:
                             traces.append(tr)
                     if not _record_cb(tr):
                         break
 
-            batch_cap = effective_ol_cap if schedule is not None else conc
+            batch_cap = (min(256, effective_ol_cap * 2) if overload_policy == "shed_counted" else effective_ol_cap) if schedule is not None else conc
             worker_n = max(1, min(batch_cap, len(planned) or 1))
             with ThreadPoolExecutor(max_workers=worker_n) as pool:
                 futs = [pool.submit(_batch_worker) for _ in range(worker_n)]
@@ -570,7 +652,10 @@ def execute_urllib(
         measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
 
     open_loop_pacing: dict[str, Any] | None = None
-    if schedule is not None and ol_collector is not None and ol_collector.dispatched_count > 0:
+    ol_shard_payload: dict[str, Any] | None = None
+    if schedule is not None and ol_collector is not None and (
+        ol_collector.dispatched_count > 0 or ol_collector.omitted_arrival_count > 0
+    ):
         open_loop_pacing = summarize_open_loop_pacing(
             target_rps=schedule.rate_rps,
             traces=traces,
@@ -583,8 +668,17 @@ def execute_urllib(
             in_flight_policy=ol_policy,
             max_in_flight_observed=ol_collector.max_in_flight_observed,
             throttled_request_count=ol_collector.throttled_request_count,
+            omitted_arrival_count=ol_collector.omitted_arrival_count,
+            overload_policy=overload_policy,
             collector=ol_collector,
         )
+        if shard_context is not None or mp_t0_ns is not None:
+            ol_shard_payload = ol_collector.to_shard_dict(
+                first_sched_ns=ns_span_box[0],
+                last_sched_ns=ns_span_box[1],
+                first_disp_ns=ns_span_box[2],
+                last_disp_ns=ns_span_box[3],
+            )
 
     meta = finalize_execution_meta(
         transport="urllib_threadpool",
@@ -603,4 +697,6 @@ def execute_urllib(
         open_loop_pacing=open_loop_pacing,
         collected_count=len(traces) if trace_writer is None else None,
     )
+    if ol_shard_payload is not None:
+        meta["_ol_collector_shard"] = ol_shard_payload
     return traces, meta

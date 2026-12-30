@@ -205,9 +205,12 @@ class LiveAccumulator:
         progress_cb: ProgressCallback | None,
         prior_elapsed_sec: float = 0.0,
         enable_soak: bool = True,
+        enable_steady_state: bool = False,
         slo_ttft_ms: float | None = None,
         slo_tpot_ms: float | None = None,
     ) -> None:
+        from inferbench.adapters.loadgen.steady_state_stream import TimeBucketSteadyStateAggregator
+
         self.t0 = time.monotonic()
         self.prior_elapsed_sec = max(0.0, float(prior_elapsed_sec))
         self.total_est = max(0, int(total_est))
@@ -246,6 +249,7 @@ class LiveAccumulator:
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
         self.first_trace_start_ns: int | None = None
         self.last_trace_end_ns: int | None = None
+        self.steady_buckets = TimeBucketSteadyStateAggregator() if enable_steady_state else None
         self.soak = (
             RollingSoakTracker(
                 window_sec=window_sec,
@@ -260,6 +264,8 @@ class LiveAccumulator:
         self.last_emit = 0.0
 
     def record(self, tr: RequestTraceRecord) -> None:
+        if self.steady_buckets is not None:
+            self.steady_buckets.record(tr)
         snap: dict[str, Any] | None = None
         now_rec = time.monotonic()
         with self.lock:

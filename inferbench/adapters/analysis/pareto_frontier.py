@@ -19,6 +19,7 @@ class ParetoPoint:
     verdict: str = "PASS_GREEN"
     label: str = ""
     p0_violations: list[str] = field(default_factory=list)
+    winner_eligible: bool = True
 
     @property
     def point_key(self) -> str:
@@ -42,6 +43,7 @@ class ParetoPoint:
             "metrics": dict(self.metrics),
             "verdict": self.verdict,
             "p0_violations": list(self.p0_violations),
+            "winner_eligible": self.winner_eligible,
         }
 
 
@@ -50,7 +52,7 @@ def _better(a: float, b: float, direction: str) -> bool:
 
 
 def _is_eligible(point: ParetoPoint) -> bool:
-    return str(point.verdict) in ELIGIBLE_VERDICTS
+    return str(point.verdict) in ELIGIBLE_VERDICTS and bool(point.winner_eligible)
 
 
 def dominates(a: ParetoPoint, b: ParetoPoint, axes: Sequence[ParetoAxisSpec]) -> bool:
@@ -70,7 +72,7 @@ def dominates(a: ParetoPoint, b: ParetoPoint, axes: Sequence[ParetoAxisSpec]) ->
 
 
 def pareto_frontier(points: Sequence[ParetoPoint], axes: Sequence[ParetoAxisSpec]) -> list[ParetoPoint]:
-    """Only PASS_GREEN/PASS_YELLOW points with all axes measured can be non-dominated."""
+    """Only PASS_GREEN/PASS_YELLOW winner-eligible points with all axes measured can be non-dominated."""
     eligible = [p for p in points if _is_eligible(p) and all(p.metric(a.metric) is not None for a in axes)]
     return [p for p in eligible if not any(dominates(other, p, axes) for other in eligible if other is not p)]
 
@@ -92,6 +94,7 @@ def _point_from_row(row: Mapping[str, Any], arm_id: str, verdict: str) -> Pareto
         verdict=str(verdict),
         label=str(row.get("label") or arm_id),
         p0_violations=[str(x) for x in (row.get("p0_violations") or [])],
+        winner_eligible=bool(row.get("winner_eligible", True)),
     )
 
 
@@ -122,6 +125,7 @@ def build_pareto_views(
     for row in rows:
         arm_id = str(row.get("arm_id") or row.get("label") or "")
         verdict = str(row.get("verdict") or "PENDING")
+        row_win_eligible = bool(row.get("winner_eligible", True))
         nested = row.get("pareto_points") or row.get("points")
         if isinstance(nested, list) and nested:
             for p in nested:
@@ -140,6 +144,7 @@ def build_pareto_views(
                                 verdict,
                                 str(row.get("label") or arm_id),
                                 list(row.get("p0_violations") or []),
+                                row_win_eligible and bool(p.get("winner_eligible", True)),
                             ),
                         )
                     )
@@ -163,10 +168,10 @@ def build_pareto_views(
         for row, point in points_by_row:
             eligible = _is_eligible(point) and all(point.metric(a.metric) is not None for a in pair)
             is_ghost = str(point.verdict) == "DISQUALIFIED"
-            is_hollow = str(point.verdict) == "INCOMPARABLE"
+            is_hollow = str(point.verdict) == "INCOMPARABLE" or not point.winner_eligible
             if str(row.get("verdict") or point.verdict) in ("DISQUALIFIED", "INCOMPARABLE"):
                 is_ghost = str(row.get("verdict") or point.verdict) == "DISQUALIFIED"
-                is_hollow = str(row.get("verdict") or point.verdict) == "INCOMPARABLE"
+                is_hollow = str(row.get("verdict") or point.verdict) == "INCOMPARABLE" or not point.winner_eligible
             resolved = dict(point.metrics)
             for k in baseline_metrics:
                 if k in resolved and k not in (a.metric for a in pair):

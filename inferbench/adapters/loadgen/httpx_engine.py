@@ -7,21 +7,19 @@ import threading
 import time
 import urllib as urllib  # noqa: F401 - re-exported for test monkeypatching
 import urllib.request as _urllib_request  # noqa: F401 - re-exported for test monkeypatching
-from collections.abc import Mapping
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingExecutor
-from inferbench.adapters.loadgen.dp_shard_coordinator import (
-    build_multiprocess_shard_tasks,
-    collect_shard_pool_results,
-    merge_multiprocess_shard_results,
-    run_pre_pool_warmup,
-    unpack_shard_context,
-)
+from inferbench.adapters.loadgen.dp_shard_coordinator import run_pre_pool_warmup
 from inferbench.adapters.loadgen.httpx_transport import execute_httpx, send_one_httpx
+from inferbench.adapters.loadgen.mp_coordinator import (
+    evaluate_multiprocess_eligibility,
+    execute_multiprocess_stage,
+    execute_shard_worker_entry,
+)
 from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
     StreamingTraceWriter,
@@ -29,10 +27,7 @@ from inferbench.adapters.loadgen.resilience import (
     diff_process_resource_snapshots,
     retry_backoff_sec,
 )
-from inferbench.adapters.loadgen.runtime_routing import (
-    PreparedRouting,
-    prepare_runtime_executor,
-)
+from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, prepare_runtime_executor
 from inferbench.adapters.loadgen.soak_runtime import prepare_soak_artifacts
 from inferbench.adapters.loadgen.sse_metrics import LiveAccumulator as _LiveAccumulator
 from inferbench.adapters.loadgen.sse_metrics import (
@@ -50,13 +45,13 @@ from inferbench.adapters.loadgen.sse_metrics import usage_prompt_tokens as _usag
 from inferbench.adapters.loadgen.sse_metrics import usage_reasoning_tokens as _usage_reasoning_tokens
 from inferbench.adapters.loadgen.token_calibration import TokenizePostFn, calibrate_stage_spec
 from inferbench.adapters.loadgen.transport_common import (
+    MAX_IN_MEMORY_TRACES,
     PlannedRequest,
     ProfileBuilder,
     ProgressCallback,
     build_pacer,
     check_open_file_limit,
     crc32_session_route,
-    parse_optional_bool,
     round_robin_route,
 )
 from inferbench.adapters.loadgen.transport_common import build_causal_queues as _build_causal_queues
@@ -93,52 +88,9 @@ except ModuleNotFoundError:  # pragma: no cover - stdlib urllib fallback
     httpx2 = None
 
 
-def _execute_shard_worker(
-    args: tuple[list[PlannedRequest], int, float, str]
-    | tuple[list[PlannedRequest], int, float, str, bool],
-) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
+def _execute_shard_worker(args: tuple[Any, ...]) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
     """Top-level picklable worker entry for multi-process GIL-free SSE load generation."""
-    shard, concurrency, timeout_sec, api_key = args[:4]
-    measure_lag = False
-    shard_context: ShardRoutingContext | None = None
-    routing_extra: dict[str, Any] = {}
-    for item in args[4:]:
-        if isinstance(item, bool):
-            measure_lag = item
-        elif isinstance(item, ShardRoutingContext):
-            shard_context = item
-        elif isinstance(item, Mapping):
-            if isinstance(item.get("transport_extra"), Mapping):
-                routing_extra.update(dict(item["transport_extra"]))
-            if "shard_context" in item:
-                shard_context = unpack_shard_context(item.get("shard_context"))
-            elif "policy" in item and ("shard_id" in item or "sorted_urls" in item):
-                shard_context = unpack_shard_context(item)
-            for key in ("routing_sensitivity", "routing_resolution_source", "routing_warnings", "routing_legacy"):
-                if key in item:
-                    routing_extra[key] = item[key]
-    engine = HttpxAsyncLoadGen({})
-    extra_params: dict[str, Any] = {
-        "request_timeout_sec": timeout_sec,
-        "api_key": api_key,
-        "worker_processes": 1,
-        "measure_event_loop_lag": measure_lag,
-        **routing_extra,
-    }
-    if shard_context is not None:
-        extra_params["routing_policy"] = shard_context.policy.to_dict()
-    spec = StageSpec(
-        seq_no=0,
-        stage_name="shard",
-        node_id="",
-        profile="_shard",
-        model="",
-        concurrency=max(1, concurrency),
-        extra_params=extra_params,
-    )
-    return engine._execute_single_process(
-        shard, spec=spec, stop_ev=threading.Event(), shard_context=shard_context
-    )
+    return execute_shard_worker_entry(lambda: HttpxAsyncLoadGen({}), args)
 
 
 class HttpxAsyncLoadGen:
@@ -196,6 +148,14 @@ class HttpxAsyncLoadGen:
             except Exception:
                 pass
 
+    def _register_active_pool(self, job_id: str, pool: ProcessPoolExecutor) -> None:
+        with self._stop_lock:
+            self._active_pools[job_id] = pool
+
+    def _unregister_active_pool(self, job_id: str) -> None:
+        with self._stop_lock:
+            self._active_pools.pop(job_id, None)
+
     def run(
         self,
         spec: StageSpec,
@@ -221,18 +181,13 @@ class HttpxAsyncLoadGen:
                 self._stop_flags[job_id] = stop_ev
         try:
             spec, token_cal_meta = calibrate_stage_spec(
-                spec,
-                resolved_profile=resolved_profile,
-                post_json_fn=self._tokenize_post_fn,
+                spec, resolved_profile=resolved_profile, post_json_fn=self._tokenize_post_fn
             )
             planned = self._registry[resolved_profile](spec)
             capture_eval = should_capture_responses(spec)
             captured_responses: dict[str, str] | None = {} if capture_eval else None
             writer, checkpoint_store, res_before, cp_extra_dirs = prepare_soak_artifacts(
-                spec,
-                resolved_profile=resolved_profile,
-                work_dir=work_dir,
-                job_id=job_id,
+                spec, resolved_profile=resolved_profile, work_dir=work_dir, job_id=job_id
             )
 
             t0 = time.monotonic()
@@ -253,6 +208,7 @@ class HttpxAsyncLoadGen:
             measured_wall = meta.pop("_measurement_wall_sec", None)
             wall_sec = max(0.001, float(measured_wall) if measured_wall is not None else time.monotonic() - t0)
             stream_meta = meta.pop("_stream_stats", None)
+            meta.pop("_ol_collector_shard", None)
             if writer is not None:
                 traces, dropped = writer.close()
                 meta["streamed_traces_file"] = str(writer._path)
@@ -280,12 +236,12 @@ class HttpxAsyncLoadGen:
                     job_id=job_id or spec.stage_name,
                 )
                 if archive is not None:
-                    meta = dict(meta)
-                    meta["eval_archive"] = str(archive)
+                    meta = {**meta, "eval_archive": str(archive)}
             if alias_warning is not None:
                 dep_info = {"requested": orig_profile, "canonical": resolved_profile, "warning": alias_warning}
-                norm_extra = {**normalized.extra, "deprecated_profile_alias": dep_info}
-                normalized = replace(normalized, profile=orig_profile, extra=norm_extra)
+                normalized = replace(
+                    normalized, profile=orig_profile, extra={**normalized.extra, "deprecated_profile_alias": dep_info}
+                )
                 meta = {**meta, "deprecated_profile_alias": dep_info}
             return LoadGenExecutionResult(normalized=normalized, traces=tuple(traces), extra_metadata=meta)
         finally:
@@ -307,9 +263,7 @@ class HttpxAsyncLoadGen:
         shard_context: ShardRoutingContext | None = None,
         prepared_routing: PreparedRouting | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        prepared = prepared_routing or prepare_runtime_executor(
-            spec, planned, shard_context=shard_context
-        )
+        prepared = prepared_routing or prepare_runtime_executor(spec, planned, shard_context=shard_context)
         if httpx2 is not None:
             traces, meta = asyncio.run(
                 execute_httpx(
@@ -340,8 +294,7 @@ class HttpxAsyncLoadGen:
                 retry_backoff_fn=retry_backoff_sec,
             )
         if shard_context is not None:
-            meta = dict(meta)
-            meta["routing_shard_metrics"] = prepared.executor.shard_metrics()
+            meta = {**meta, "routing_shard_metrics": prepared.executor.shard_metrics()}
         return traces, meta
 
     def _execute_requests(
@@ -359,24 +312,14 @@ class HttpxAsyncLoadGen:
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         prepared = prepared_routing or prepare_runtime_executor(spec, planned)
         raw_workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
-        conc_val = int(spec.concurrency or 0)
-        workers = min(raw_workers, max(1, conc_val), max(1, len(planned)))
-        duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
-        request_rate = max(0.0, float(spec.extra_params.get("request_rate", 0.0) or 0.0))
-        can_mp = (
-            workers > 1
-            and conc_val > 1
-            and not bool(spec.extra_params.get("single_stream"))
-            and len(planned) > 1
-            and not stop_ev.is_set()
-            and captured_responses is None
-            and duration_sec <= 0
-            and request_rate <= 0
-            and not (
-                parse_optional_bool(spec.extra_params.get("prefix_prime_barrier"), default=True)
-                and any(isinstance(getattr(r, "extra", None), dict) and r.extra.get("prefix_prime_barrier") for r in planned)
-            )
-            and not _has_causal_groups(planned)
+        can_mp, workers, reasons = evaluate_multiprocess_eligibility(
+            planned,
+            spec=spec,
+            raw_workers=raw_workers,
+            stop_ev=stop_ev,
+            captured_responses=captured_responses,
+            trace_writer=trace_writer,
+            checkpoint_store=checkpoint_store,
         )
         if can_mp:
             return self._execute_multiprocess(
@@ -403,23 +346,7 @@ class HttpxAsyncLoadGen:
         )
         meta = dict(meta)
         meta.setdefault("worker_processes", 1)
-        if raw_workers > 1:
-            reasons = [
-                label
-                for cond, label in (
-                    (conc_val <= 1, "concurrency<=1"),
-                    (bool(spec.extra_params.get("single_stream")), "single_stream"),
-                    (len(planned) <= 1, "single_request"),
-                    (stop_ev.is_set(), "aborted"),
-                    (captured_responses is not None, "capture_responses"),
-                    (duration_sec > 0, "duration_sec>0"),
-                    (request_rate > 0, "request_rate>0"),
-                    (_has_causal_groups(planned), "causal_groups"),
-                )
-                if cond
-            ]
-            if not reasons:
-                reasons.append("prefix_prime_barrier")
+        if raw_workers > 1 and reasons:
             meta["multiprocess_downgraded_reason"] = reasons
         return traces, meta
 
@@ -455,101 +382,31 @@ class HttpxAsyncLoadGen:
         checkpoint_store: SoakCheckpointStore | None,
         prepared: PreparedRouting,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        warmup_n = max(0, int(spec.extra_params.get("warmup_requests", 0) or 0))
-        profile_name = str(getattr(spec, "profile", "") or "")
-        warmup_reqs = (
-            _build_warmup_requests(
-                planned,
-                min(warmup_n, len(planned)),
-                use_cache_salt=bool(spec.extra_params.get("warmup_use_cache_salt", False)),
-            )
-            if warmup_n > 0 and profile_name not in ("env_probe", "intel") and planned
-            else []
-        )
-        warmup_sec = (
-            self._run_pre_pool_warmup(
-                warmup_reqs,
-                spec=spec,
-                stop_ev=stop_ev,
-                prepared=prepared,
-            )
-            if warmup_reqs and not stop_ev.is_set()
-            else 0.0
-        )
-
-        chunks, partition_strategy = _partition_requests_lpt(planned, workers)
-        tasks = build_multiprocess_shard_tasks(
-            chunks,
+        return execute_multiprocess_stage(
+            planned,
             spec=spec,
+            workers=workers,
+            stop_ev=stop_ev,
+            captured_responses=captured_responses,
+            job_id=job_id,
+            progress_cb=progress_cb,
+            trace_writer=trace_writer,
+            checkpoint_store=checkpoint_store,
             prepared=prepared,
-            default_timeout_sec=300.0 if httpx2 is not None else 120.0,
+            httpx2_mod=httpx2,
+            pool_cls=ProcessPoolExecutor,
+            as_completed_fn=as_completed,
+            worker_fn=_execute_shard_worker,
+            run_warmup_fn=self._run_pre_pool_warmup,
+            send_one_httpx_fn=send_one_httpx,
+            execute_urllib_fn=execute_urllib,
+            execute_single_fn=self._execute_single_process,
+            terminate_pool_fn=self._terminate_pool_processes,
+            register_pool_fn=self._register_active_pool,
+            unregister_pool_fn=self._unregister_active_pool,
+            aborted_trace_fn=self._aborted_trace,
+            max_in_memory_traces=MAX_IN_MEMORY_TRACES,
         )
-        transport = "httpx_multiprocess" if httpx2 is not None else "urllib_multiprocess"
-        try:
-            mp_t0 = time.monotonic()
-            with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
-                if job_id:
-                    with self._stop_lock:
-                        self._active_pools[job_id] = pool
-                if stop_ev.is_set():
-                    self._terminate_pool_processes(pool)
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    return (
-                        [self._aborted_trace(r) for r in planned],
-                        {"transport": transport, "worker_processes": len(chunks), "aborted": True},
-                    )
-                results = collect_shard_pool_results(
-                    pool,
-                    tasks,
-                    prepared=prepared,
-                    worker_fn=_execute_shard_worker,
-                    terminate_pool_fn=self._terminate_pool_processes,
-                    as_completed_fn=as_completed,
-                )
-            return merge_multiprocess_shard_results(
-                results,
-                transport=transport,
-                worker_count=len(chunks),
-                partition_strategy=partition_strategy,
-                wall_sec=max(0.001, time.monotonic() - mp_t0),
-                warmup_count=len(warmup_reqs),
-                warmup_sec=warmup_sec,
-                prepared=prepared,
-            )
-        except (PermissionError, OSError) as exc:
-            fallback_spec = (
-                replace(spec, extra_params={**spec.extra_params, "warmup_requests": 0})
-                if warmup_reqs
-                else spec
-            )
-            traces, meta = self._execute_single_process(
-                planned,
-                spec=fallback_spec,
-                stop_ev=stop_ev,
-                captured_responses=captured_responses,
-                progress_cb=progress_cb,
-                trace_writer=trace_writer,
-                checkpoint_store=checkpoint_store,
-                prepared_routing=prepared,
-            )
-            meta = dict(meta)
-            meta["worker_processes"] = 1
-            meta["multiprocess_fallback"] = type(exc).__name__
-            if warmup_reqs:
-                meta["warmup_requests"] = len(warmup_reqs)
-                meta["warmup_sec"] = round(warmup_sec, 4)
-            return traces, meta
-        except Exception:
-            if stop_ev.is_set():
-                return (
-                    [self._aborted_trace(r) for r in planned],
-                    {"transport": transport, "worker_processes": len(chunks), "aborted": True},
-                )
-            raise
-        finally:
-            if job_id:
-                with self._stop_lock:
-                    self._active_pools.pop(job_id, None)
 
     def _build_pacer(self, spec: StageSpec) -> Any:
         return build_pacer(spec)
@@ -605,7 +462,7 @@ class HttpxAsyncLoadGen:
             extra_params=extra_params,
             stream_options_state=stream_options_state,
             executor=executor,
-            record_routing=record_routing,
+            record_routing=False if not record_routing else True,
             retry_backoff_fn=retry_backoff_sec,
         )
 
@@ -646,12 +503,7 @@ class HttpxAsyncLoadGen:
         job_id: str,
     ) -> Path | None:
         return write_eval_archive(
-            spec=spec,
-            planned=planned,
-            traces=traces,
-            captured=captured,
-            work_dir=work_dir,
-            job_id=job_id,
+            spec=spec, planned=planned, traces=traces, captured=captured, work_dir=work_dir, job_id=job_id
         )
 
     @staticmethod
