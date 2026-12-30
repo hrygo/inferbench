@@ -757,6 +757,49 @@ def test_egm_review_hardening_service_preflight_fail_closed_orphan_and_dry_run(t
     svc.run_storage_gc(now_epoch=now, policy_override=StorageRetentionPolicy(export_max_count=1))
     assert fresh_orphan.is_file() and arc_path.is_file()
 
+    with pytest.raises(ValueError, match="export_preflight_keep_per_node"):
+        StorageRetentionPolicy.from_env({"INFERBENCH_EXPORT_PREFLIGHT_KEEP_PER_NODE": "0"})
+
+    # 1) Fresh unrecorded .staging/<token>.tar.gz is protected against TOCTOU unlink during live GC,
+    #    while stale orphans or startup recovery (part_max_age_sec=0) are reaped cleanly.
+    fresh_stg_orphan = stg_dir / "tok-inflight-toctou.tar.gz"
+    fresh_stg_orphan.write_bytes(b"z" * 96)
+    os.utime(fresh_stg_orphan, (now - 20, now - 20))
+    assert svc.run_storage_gc(dry_run=True, now_epoch=now)["staging"]["files_reaped"] == 0
+    svc.run_storage_gc(now_epoch=now)
+    assert fresh_stg_orphan.is_file()
+    os.utime(fresh_stg_orphan, (now - 3600, now - 3600))
+    assert svc.run_storage_gc(dry_run=True, now_epoch=now)["staging"]["files_reaped"] == 1
+    svc.run_storage_gc(now_epoch=now)
+    assert not fresh_stg_orphan.exists()
+
+    # 2) Symlinks inside _preflight/ and exports/ are ignored without touching external targets.
+    ext_target = tmp_path / "external_keep.tar.gz"
+    ext_target.write_bytes(b"keep-me")
+    os.utime(ext_target, (now - 60 * 86400, now - 60 * 86400))
+    pf_link = pf_dir / "ghost-link_203.0.113.77_pf_123456_raw.tar.gz"
+    exp_link = svc.exports_dir / "inferbench_mirror_symlink.tar.gz"
+    pf_link.symlink_to(ext_target)
+    exp_link.symlink_to(ext_target)
+    svc.run_storage_gc(now_epoch=now, policy_override=StorageRetentionPolicy(preflight_ttl_sec=60, export_ttl_sec=60))
+    assert ext_target.is_file()
+
+    # 3) Registered active node retains its 1 newest preflight snapshot across TTL-only eviction,
+    #    whereas unregistered/deleted node's expired snapshot is reclaimed.
+    pf_link.unlink(missing_ok=True)
+    exp_link.unlink(missing_ok=True)
+    old_reg = _write_fake_preflight(pf_dir, "node-1_203.0.113.61_pf_eeee99_raw.tar.gz", mtime=now - 10)
+    old_deleted = _write_fake_preflight(pf_dir, "retired-node_203.0.113.99_pf_ffff00_raw.tar.gz", mtime=now - 5000)
+    os.utime(pf_dir / "node-1_203.0.113.61_pf_aaaa11_raw.tar.gz", (now - 6000, now - 6000))
+    os.utime(old_reg, (now - 5000, now - 5000))
+    svc.run_storage_gc(
+        now_epoch=now,
+        policy_override=StorageRetentionPolicy(preflight_ttl_sec=300, preflight_keep_per_node=3, preflight_max_bytes=0),
+    )
+    assert old_reg.is_file()
+    assert not (pf_dir / "node-1_203.0.113.61_pf_aaaa11_raw.tar.gz").exists()
+    assert not old_deleted.exists()
+
     os.utime(arc_path, (now - 10 * 86400, now - 10 * 86400))
     orig_mark = svc.storage_gc._lifecycle_repo.mark_export_expired
     svc.storage_gc._lifecycle_repo.mark_export_expired = lambda *_a, **_kw: None  # type: ignore[method-assign]

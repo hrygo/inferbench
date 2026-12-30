@@ -173,13 +173,10 @@ class StorageRetentionPolicy:
             preflight_max_bytes=_parse_non_neg_int_env(
                 env, "INFERBENCH_PREFLIGHT_MAX_BYTES", defaults.preflight_max_bytes
             ),
-            export_preflight_keep_per_node=max(
-                1,
-                _parse_non_neg_int_env(
-                    env,
-                    "INFERBENCH_EXPORT_PREFLIGHT_KEEP_PER_NODE",
-                    defaults.export_preflight_keep_per_node,
-                ),
+            export_preflight_keep_per_node=_parse_non_neg_int_env(
+                env,
+                "INFERBENCH_EXPORT_PREFLIGHT_KEEP_PER_NODE",
+                defaults.export_preflight_keep_per_node,
             ),
             export_ttl_sec=_parse_non_neg_int_env(
                 env, "INFERBENCH_EXPORT_TTL_SEC", defaults.export_ttl_sec

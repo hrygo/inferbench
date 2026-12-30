@@ -151,6 +151,13 @@ class StorageGarbageCollector:
                 dry_run=dry_run,
             )
 
+            # Refresh 4-way protection snapshot before slimming run artifacts to close TOCTOU window
+            refreshed_iso = _epoch_to_iso(time.time()) if now_epoch is None else now_iso
+            protected_runs, _ = self._lifecycle_repo.collect_protected_runs(
+                now_iso=refreshed_iso,
+                extra_export_scopes=list(self._active_export_scopes_fn() or ()),
+            )
+
             # Domain D: artifacts/<experiment_id>/<run_id>/ cold *.jsonl.gz slimming
             art_stats = gc_run_artifacts_domain(
                 artifacts_dir=self._artifacts_dir,
@@ -225,7 +232,7 @@ class StorageGarbageCollector:
         pf_groups: set[str] = set()
         if self._preflight_dir.is_dir():
             for p in self._preflight_dir.iterdir():
-                if not p.is_file():
+                if p.is_symlink() or not p.is_file():
                     continue
                 attr = attribute_preflight_filename(p.name, known_nodes)
                 if attr is not None:
@@ -244,7 +251,7 @@ class StorageGarbageCollector:
         exp_disk_files, exp_disk_bytes = 0, 0
         if self._exports_dir.is_dir():
             for p in self._exports_dir.iterdir():
-                if p.is_file() and p.name.endswith(".tar.gz") and not p.name.startswith("."):
+                if not p.is_symlink() and p.is_file() and p.name.endswith(".tar.gz") and not p.name.startswith("."):
                     exp_disk_files += 1
                     try:
                         exp_disk_bytes += int(p.stat().st_size)
@@ -254,14 +261,14 @@ class StorageGarbageCollector:
         cold_files, cold_bytes, meta_files, meta_bytes, run_dirs = 0, 0, 0, 0, 0
         if self._artifacts_dir.is_dir():
             for exp_dir in self._artifacts_dir.iterdir():
-                if not exp_dir.is_dir() or exp_dir.name in RESERVED_ARTIFACT_DIRS or exp_dir.name.startswith("."):
+                if exp_dir.is_symlink() or not exp_dir.is_dir() or exp_dir.name in RESERVED_ARTIFACT_DIRS or exp_dir.name.startswith("."):
                     continue
                 for rdir in exp_dir.iterdir():
-                    if not rdir.is_dir():
+                    if rdir.is_symlink() or not rdir.is_dir():
                         continue
                     run_dirs += 1
                     for f in rdir.rglob("*"):
-                        if not f.is_file():
+                        if f.is_symlink() or not f.is_file():
                             continue
                         try:
                             sz = int(f.stat().st_size)
@@ -353,7 +360,7 @@ class StorageGarbageCollector:
         total = 0
         for p in directory.iterdir():
             try:
-                if p.is_file():
+                if not p.is_symlink() and p.is_file():
                     st = p.stat()
                     if st.st_nlink <= 1:
                         total += int(st.st_size)
@@ -376,16 +383,21 @@ class StorageGarbageCollector:
             if self._staging_dir.is_dir():
                 active_paths = {Path(p).resolve() for p in active_refs.get("file_paths", set()) if p}
                 active_tokens = set(active_refs.get("staged_tokens", set()))
+                orphan_grace = 0 if policy.staging_part_max_age_sec <= 0 else max(policy.staging_part_max_age_sec, 300)
                 for entry in self._staging_dir.iterdir():
                     try:
-                        if not entry.is_file():
+                        if entry.is_symlink() or not entry.is_file():
                             continue
                         st = entry.stat()
                     except OSError:
                         continue
                     if entry.name.endswith(".tar.gz"):
                         token = entry.name[:-7]
-                        if token not in active_tokens and entry.resolve() not in active_paths:
+                        if (
+                            token not in active_tokens
+                            and entry.resolve() not in active_paths
+                            and (orphan_grace <= 0 or (now_epoch - st.st_mtime) >= orphan_grace)
+                        ):
                             reaped += 1
                             reclaimed += max(0, int(st.st_size) if st.st_nlink <= 1 else 0)
                     elif entry.name.endswith(".part"):
@@ -432,7 +444,7 @@ class StorageGarbageCollector:
             if not is_temp_artifact_name(entry.name):
                 continue
             try:
-                if not entry.is_file():
+                if entry.is_symlink() or not entry.is_file():
                     continue
                 st = entry.stat()
             except OSError:
@@ -452,9 +464,10 @@ class StorageGarbageCollector:
 
         known_nodes = self._lifecycle_repo.list_known_node_identities()
         candidates: list[dict[str, Any]] = []
+        newest_for_registered: dict[str, tuple[int, str, Path]] = {}
         for entry in list(self._preflight_dir.iterdir()):
             try:
-                if not entry.is_file():
+                if entry.is_symlink() or not entry.is_file():
                     continue
                 st = entry.stat()
             except OSError:
@@ -462,20 +475,29 @@ class StorageGarbageCollector:
             attr = attribute_preflight_filename(entry.name, known_nodes)
             if attr is None:
                 continue
+            mtime_ns = int(st.st_mtime_ns)
+            if attr.matched_node_id is not None:
+                prev = newest_for_registered.get(attr.matched_node_id)
+                if prev is None or (mtime_ns, entry.name) > (prev[0], prev[1]):
+                    newest_for_registered[attr.matched_node_id] = (mtime_ns, entry.name, entry)
             candidates.append(
                 {
                     "path": entry,
                     "name": entry.name,
                     "group_key": attr.group_key,
+                    "matched_node_id": attr.matched_node_id,
                     "size": int(st.st_size),
                     "mtime": float(st.st_mtime),
-                    "mtime_ns": int(st.st_mtime_ns),
+                    "mtime_ns": mtime_ns,
                 }
             )
 
+        ttl_exempt_paths = {p for _ns, _nm, p in newest_for_registered.values()}
         to_delete: dict[Path, int] = {}
         if policy.preflight_ttl_sec > 0:
             for item in candidates:
+                if item["path"] in ttl_exempt_paths:
+                    continue
                 if (now_epoch - item["mtime"]) >= policy.preflight_ttl_sec:
                     to_delete[item["path"]] = item["size"]
 
@@ -540,7 +562,7 @@ class StorageGarbageCollector:
                 if not is_temp_artifact_name(entry.name):
                     continue
                 try:
-                    if not entry.is_file():
+                    if entry.is_symlink() or not entry.is_file():
                         continue
                     st = entry.stat()
                 except OSError:
@@ -562,7 +584,7 @@ class StorageGarbageCollector:
                 if m is None:
                     continue
                 try:
-                    if not entry.is_file():
+                    if entry.is_symlink() or not entry.is_file():
                         continue
                     st = entry.stat()
                 except OSError:
@@ -582,7 +604,7 @@ class StorageGarbageCollector:
                         continue
                     meta_sidecar = fpath.with_name(fpath.name + ".meta.json")
                     sidecar_sz = 0
-                    if meta_sidecar.is_file():
+                    if not meta_sidecar.is_symlink() and meta_sidecar.is_file():
                         try:
                             sidecar_sz = int(meta_sidecar.stat().st_size)
                         except OSError:

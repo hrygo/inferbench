@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 新增
+- **平台与集群一键升级图标、UI/UX 与全流程闭环优化**：升级顶栏与节点页升级/上传图标（duotone `#ic-upgrade` / `#ic-upload-pkg`，替换原始 `↥`），为顶栏入口增加五态感知徽章；重构平台升级弹窗为 5 步向导（拖放上传与实时速率/取消、误传 Agent 包智能引导、磁盘/权限/阻塞三卡片预检、`可升级/重装/降级` 分级推荐与一键升级策略折叠、同窗内嵌 Agent OTA 进度与重启后页面重载引导）；`GET /v1/system/installer-packages` 向后兼容新增只读 `preflight` 字段；修复关闭 Agent OTA 进度弹窗清空在途任务及弹窗内显示原始英文状态的问题，并补齐活动流升级/OTA 事件中文化与跳转入口。
+
 ### 修复
 - **实验与阶段名称全视图中文化与前端单一真源收敛**：在 `app-blueprint.js` 抽离统一的 `InferBenchStageDisplay`（含全局目录缓存、`onCatalogReady` 订阅与声明式 `DYNAMIC_STAGE_RULES` 动态后缀解析），统一 Study 实时任务横幅、方案臂/记分卡/阶段过滤、聚合向导、离线 Study、运行列表、观测、缓存清理条与活动流中的中文实验与阶段展示（原始 `stage_name` 保留于接口、存储与悬停提示中以便追溯）；后端在 `LiveRunTracker`、阶段 SSE 事件与 Study 记分卡中保留真实 `atom_id`，并将组合实验、预设及 Study S4 复核的默认实验名称中文化。
 

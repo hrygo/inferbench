@@ -67,7 +67,7 @@ def gc_exports_domain(
             if not is_temp_artifact_name(entry.name):
                 continue
             try:
-                if not entry.is_file():
+                if entry.is_symlink() or not entry.is_file():
                     continue
                 st = entry.stat()
             except OSError:
@@ -102,7 +102,7 @@ def gc_exports_domain(
             if cand.is_relative_to(exports_dir):
                 resolved_ap = cand
 
-        if resolved_ap is not None and resolved_ap.is_file():
+        if resolved_ap is not None and not resolved_ap.is_symlink() and resolved_ap.is_file():
             rec_by_path[resolved_ap] = rec
             if fname:
                 rec_by_name[fname] = rec
@@ -142,7 +142,7 @@ def gc_exports_domain(
         if entry.name.startswith(".") or not entry.name.endswith(".tar.gz"):
             continue
         try:
-            if not entry.is_file():
+            if entry.is_symlink() or not entry.is_file():
                 continue
             st = entry.stat()
         except OSError:

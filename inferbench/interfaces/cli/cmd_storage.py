@@ -76,7 +76,13 @@ def register_storage_subparsers(sub: Any) -> None:
     p_status.add_argument("--state-dir", default=str(default_state_dir()))
     p_status.set_defaults(func=_cmd_storage_status)
 
-    p_gc = st_sub.add_parser("gc", help="Run storage lifecycle garbage collection with 4-way reference protection")
+    p_gc = st_sub.add_parser(
+        "gc",
+        help=(
+            "Run storage lifecycle garbage collection with 4-way reference protection "
+            "(protects persisted control_exports/studies/leases/runs; stop live unpersisted tasks first)"
+        ),
+    )
     p_gc.add_argument("--state-dir", default=str(default_state_dir()))
     p_gc.add_argument("--dry-run", action="store_true", help="Compute reclaimable files & bytes without mutating disk or DB")
     p_gc.add_argument("--preflight-keep-per-node", type=int, default=None)

@@ -183,7 +183,11 @@ class SqliteMirrorStageRepo:
                     if fpath:
                         try:
                             fp = Path(fpath)
-                            if fp.is_file() and (resolved_dir is None or fp.resolve().is_relative_to(resolved_dir)):
+                            if (
+                                not fp.is_symlink()
+                                and fp.is_file()
+                                and (resolved_dir is None or fp.resolve().is_relative_to(resolved_dir))
+                            ):
                                 fp.unlink()
                                 reaped += 1
                         except OSError:
@@ -193,22 +197,31 @@ class SqliteMirrorStageRepo:
         if not staging_dir.exists() or not staging_dir.is_dir():
             return reaped
 
+        orphan_grace_sec = 0 if part_max_age_sec <= 0 else max(part_max_age_sec, 300)
         for entry in list(staging_dir.iterdir()):
+            if entry.is_symlink():
+                continue
             name = entry.name
             if name.endswith(".tar.gz"):
+                try:
+                    if not entry.is_file():
+                        continue
+                    st_meta = entry.stat()
+                except OSError:
+                    continue
                 token = name[:-7]
                 info = stage_map.get(token)
-                should_remove = info is None
-                if info is not None:
+                if info is None:
+                    should_remove = orphan_grace_sec <= 0 or (now_epoch - st_meta.st_mtime) >= orphan_grace_sec
+                else:
                     status, exp_dt = info
                     should_remove = status in ("committed", "expired") or (
                         status == "staged" and (exp_dt is None or exp_dt <= now_dt)
                     )
                 if should_remove:
                     try:
-                        if entry.is_file():
-                            entry.unlink()
-                            reaped += 1
+                        entry.unlink()
+                        reaped += 1
                     except OSError:
                         pass
             elif name.endswith(".part"):
