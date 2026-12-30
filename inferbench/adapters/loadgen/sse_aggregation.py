@@ -219,13 +219,35 @@ def aggregate_bench_result(
             is_open_loop=is_open_loop,
         )
     else:
-        ss_summary = build_skipped_steady_state_summary(
-            mode=raw_ss_mode,
-            trim_pct=raw_ss_trim,
-            target_concurrency=eff_target_c,
-            total_ok_count=ok_cnt,
-            reason="stream_stats_truncated_or_soak",
+        from inferbench.adapters.loadgen.steady_state_stream import compute_steady_state_from_jsonl_gz
+
+        gz_path = str(extra_out.get("streamed_traces_file") or "").strip()
+        ss_summary = (
+            compute_steady_state_from_jsonl_gz(
+                gz_path,
+                target_concurrency=eff_target_c,
+                mode=raw_ss_mode,
+                trim_pct=raw_ss_trim,
+                is_open_loop=is_open_loop,
+            )
+            if gz_path
+            else None
         )
+        if ss_summary is None and getattr(stream_stats, "steady_buckets", None) is not None:
+            ss_summary = stream_stats.steady_buckets.summarize(
+                target_concurrency=eff_target_c,
+                mode=raw_ss_mode,
+                trim_pct=raw_ss_trim,
+                is_open_loop=is_open_loop,
+            )
+        if ss_summary is None:
+            ss_summary = build_skipped_steady_state_summary(
+                mode=raw_ss_mode,
+                trim_pct=raw_ss_trim,
+                target_concurrency=eff_target_c,
+                total_ok_count=ok_cnt,
+                reason="stream_stats_truncated_or_soak",
+            )
     if ss_summary is not None:
         extra_out["steady_state_summary"] = ss_summary
 
