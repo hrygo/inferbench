@@ -256,7 +256,7 @@ def project_summary_for_basis(
             m = st.get("metrics") if isinstance(st.get("metrics"), Mapping) else {}
             proj_m, ok_ss = project_stage_metrics_for_basis(m, "steady_state")
             if ok_ss:
-                st_extra = m.get("extra") if isinstance(m.get("extra"), Mapping) else {}
+                st_extra = m.get("extra") if isinstance(m, Mapping) and isinstance(m.get("extra"), Mapping) else {}
                 if (ss_obj := _valid_steady_dict(st_extra.get("steady_state_summary") or m.get("steady_state_summary"))) is not None:
                     stage_ss_list.append(ss_obj)
                 projected_stages.append({**dict(st), "metrics": proj_m})
@@ -269,7 +269,7 @@ def project_summary_for_basis(
 
     if stage_ss_list:
         win_secs = [float(s["window_sec"]) for s in stage_ss_list if isinstance(s.get("window_sec"), (int, float)) and float(s["window_sec"]) > 0]
-        win_toks = [float(s["window_output_tokens"]) for s in stage_ss_list if isinstance(s.get("window_output_tokens"), (int, float))]
+        win_toks = [float(s["window_output_tokens"]) for s in stage_ss_list if isinstance(s.get(k := "window_output_tokens"), (int, float))]
         tps_vals = [float(s["agg_output_tps"]) for s in stage_ss_list]
         if win_secs and sum(win_secs) > 0 and len(win_toks) == len(stage_ss_list):
             total_sec, total_tok = sum(win_secs), sum(win_toks)
