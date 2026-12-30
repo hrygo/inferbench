@@ -126,13 +126,25 @@ class ExperimentStudyRunner:
             "seed": int(suite.prompt_seed),
         }
         _SUITE_CONTROLLED_KEYS = frozenset(
-            {"steady_state_window_mode", "steady_state_trim_pct", "open_loop_unbounded", "cache_cleanup_enabled"}
+            {
+                "steady_state_window_mode",
+                "steady_state_trim_pct",
+                "open_loop_unbounded",
+                "cache_cleanup_enabled",
+                "input_range_ratio",
+                "output_range_ratio",
+                "prompt_length_calibration",
+                "context_growth_mode",
+            }
         )
         for k, v in invariants.items():
             sk = str(k)
             if sk in _SUITE_CONTROLLED_KEYS:
                 continue
-            if sk == "enable_soak_checkpoint" or sk.startswith(("cache_cleanup_", "open_loop_")):
+            if (
+                sk in {"enable_soak_checkpoint", "chars_per_token_override"}
+                or sk.startswith(("cache_cleanup_", "open_loop_"))
+            ):
                 exec_policy[sk] = v
         if "cache_cleanup_enabled" in invariants:
             raw_cc = invariants.get("cache_cleanup_enabled")
@@ -154,6 +166,16 @@ class ExperimentStudyRunner:
                 exec_policy["steady_state_trim_pct"] = float(suite.steady_state_trim_pct)
         if bool(getattr(suite, "open_loop_unbounded", False)):
             exec_policy["open_loop_unbounded"] = True
+        if float(getattr(suite, "input_range_ratio", 0.0) or 0.0) > 0.0:
+            exec_policy["input_range_ratio"] = float(suite.input_range_ratio)
+        if float(getattr(suite, "output_range_ratio", 0.0) or 0.0) > 0.0:
+            exec_policy["output_range_ratio"] = float(suite.output_range_ratio)
+        cal_mode = str(getattr(suite, "prompt_length_calibration", "off") or "off")
+        if cal_mode != "off":
+            exec_policy["prompt_length_calibration"] = cal_mode
+        growth_mode = str(getattr(suite, "context_growth_mode", "fixed_budget") or "fixed_budget")
+        if growth_mode != "fixed_budget":
+            exec_policy["context_growth_mode"] = growth_mode
         overrides: dict[str, dict[str, Any]] = {}
         from inferbench.domain.atom_registry import ATOM_DECLARATIONS
 
@@ -301,8 +323,11 @@ class ExperimentStudyRunner:
         subset = arm.role == ArmRole.QUALITY_ANCHOR and bool(arm.lightweight_atoms)
         enriched.setdefault("suite_checksum", study.suite_spec.subset_checksum(list(arm.lightweight_atoms)) if subset else study.suite_spec.suite_checksum)
         extra = dict(enriched.get("extra") or {})
-        for stage in summary.get("stages") or []:
-            metrics = stage.get("metrics") if isinstance(stage, Mapping) else None
+        cal_by_stage: dict[str, dict[str, Any]] = {}
+        for idx, stage in enumerate(summary.get("stages") or []):
+            if not isinstance(stage, Mapping):
+                continue
+            metrics = stage.get("metrics")
             stage_extra = metrics.get("extra") if isinstance(metrics, Mapping) else None
             if not isinstance(stage_extra, Mapping):
                 continue
@@ -310,6 +335,21 @@ class ExperimentStudyRunner:
                 value = stage_extra.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     extra.setdefault(key, value)
+            tok_cal = stage_extra.get("token_calibration")
+            if isinstance(tok_cal, Mapping) and tok_cal:
+                cal_dict = dict(tok_cal)
+                extra.setdefault("token_calibration", cal_dict)
+                raw_name = stage.get("stage_name")
+                raw_seq = stage.get("seq_no")
+                base_key = (
+                    str(raw_name)
+                    if raw_name not in (None, "")
+                    else (str(raw_seq) if raw_seq is not None and not isinstance(raw_seq, bool) else f"stage_{idx}")
+                )
+                stage_key = base_key if base_key not in cal_by_stage else f"{base_key}#{idx}"
+                cal_by_stage[stage_key] = cal_dict
+        if cal_by_stage:
+            extra.setdefault("token_calibration_by_stage", cal_by_stage)
         if extra:
             enriched["extra"] = extra
         if self._arm_metadata is not None:

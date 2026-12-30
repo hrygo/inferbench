@@ -99,7 +99,18 @@ function buildSharedFieldsHtml(atom, draft) {
       }).join("") + '</select></label>'
     : '<label><span>发压引擎</span><input type="text" value="httpx（固定语义专用）" readonly disabled /></label>';
   const defRate = ex.request_rate !== undefined ? ex.request_rate : "";
+  const isUtility = UTILITY_SINGLE_STAGE_ATOMS.has(aid);
   let extra = '<label><span>默认到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>';
+  if (!isUtility) {
+    const curInR = ex.input_range_ratio ?? tmplEx.input_range_ratio;
+    const curOutR = ex.output_range_ratio ?? tmplEx.output_range_ratio;
+    const defInR = curInR !== undefined && (Number(curInR) > 0 || Number(tmplEx.input_range_ratio || 0) > 0) ? curInR : "";
+    const defOutR = curOutR !== undefined && (Number(curOutR) > 0 || Number(tmplEx.output_range_ratio || 0) > 0) ? curOutR : "";
+    const defCal = String(ex.prompt_length_calibration ?? tmplEx.prompt_length_calibration ?? "off") === "auto" ? "auto" : "off";
+    extra += '<label><span>输入长度方差比</span><input id="ov-in-range" type="number" min="0" max="0.95" step="0.05" placeholder="0 (定长)" value="' + esc(defInR) + '" /></label>' +
+      '<label><span>输出长度方差比</span><input id="ov-out-range" type="number" min="0" max="0.95" step="0.05" placeholder="0 (定长)" value="' + esc(defOutR) + '" /></label>' +
+      '<label><span>Token 长度校准</span><select id="ov-prompt-cal"><option value="off"' + (defCal !== "auto" ? " selected" : "") + '>默认启发式 (off)</option><option value="auto"' + (defCal === "auto" ? " selected" : "") + '>服务端 /tokenize 校准 (auto)</option></select></label>';
+  }
   if (isSoak) {
     extra += '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(Number(ex.duration_sec || 300)) + '" /></label>';
   } else if (isKvEvict) {
@@ -107,14 +118,20 @@ function buildSharedFieldsHtml(atom, draft) {
       '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.30" max="0.95" step="0.05" value="' + esc(Number(ex.shared_prefix_ratio ?? tmplEx.shared_prefix_ratio ?? 0.8)) + '" /></label>';
   } else if (isCodingMulti) {
     const defPrefixMode = String(ex.session_prefix_mode ?? tmplEx.session_prefix_mode ?? "shared_root");
+    const defGrowthMode = String(ex.context_growth_mode ?? tmplEx.context_growth_mode ?? "fixed_budget");
     const defToolPause = ex.tool_pause_ms !== undefined ? ex.tool_pause_ms : (isSingleMode ? 0 : Number(tmplEx.tool_pause_ms ?? 250));
     extra += '<label><span>前缀隔离模式</span><select id="ov-prefix-mode">' +
         '<option value="shared_root"' + (defPrefixMode !== "per_session" ? " selected" : "") + '>共享仓库根前缀 (shared_root)</option>' +
         '<option value="per_session"' + (defPrefixMode === "per_session" ? " selected" : "") + '>每会话独立长前缀 (per_session)</option>' +
       '</select></label>' +
+      '<label><span>上下文增长模式</span><select id="ov-growth-mode">' +
+        '<option value="fixed_budget"' + (defGrowthMode !== "snowball" ? " selected" : "") + '>定长预算 (fixed_budget)</option>' +
+        '<option value="snowball"' + (defGrowthMode === "snowball" ? " selected" : "") + '>真雪球累加 (snowball)</option>' +
+      '</select></label>' +
       '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.10" max="0.95" step="0.05" value="' + esc(Number(ex.shared_prefix_ratio ?? tmplEx.shared_prefix_ratio ?? 0.65)) + '" /></label>' +
       '<label><span>公共系统前缀 Tokens</span><input id="ov-sys-tokens" type="number" min="0" max="32768" step="256" value="' + esc(Number(ex.shared_system_tokens ?? tmplEx.shared_system_tokens ?? 0)) + '" /></label>' +
       '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(Number(ex.turns_per_user ?? tmplEx.turns_per_user ?? 4)) + '" /></label>' +
+      '<label><span>单轮增量 Tokens</span><input id="ov-turn-delta" type="number" min="32" max="65536" step="64" placeholder="自动" value="' + esc(ex.turn_delta_tokens !== undefined ? ex.turn_delta_tokens : (tmplEx.turn_delta_tokens ?? "")) + '" /></label>' +
       '<label><span>并发会话数 (可选)</span><input id="ov-sessions" type="number" min="1" max="256" placeholder="自动" value="' + esc(ex.sessions !== undefined ? ex.sessions : (tmplEx.sessions ?? "")) + '" /></label>' +
       '<label><span>工具停顿 (ms)</span><input id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="' + esc(defToolPause) + '" /></label>';
   } else if (isCodingTree) {
@@ -219,6 +236,22 @@ function buildStageTableHtml(atom, draft) {
   '</section>';
 }
 
+function readClampedIntField(id, target, key, minV, maxV, clearOnEmpty) {
+  const el = $(id);
+  if (!el) return;
+  const raw = String(el.value ?? "").trim();
+  if (raw === "" || !Number.isFinite(Number(raw)) || Number(raw) < minV) { if (clearOnEmpty) delete target[key]; return; }
+  target[key] = Math.max(minV, Math.min(maxV, Math.round(Number(raw))));
+}
+
+function readRangeRatioField(id, target, key) {
+  const el = $(id);
+  if (!el) return;
+  const raw = String(el.value ?? "").trim();
+  if (raw !== "" && Number.isFinite(Number(raw)) && Number(raw) >= 0) target[key] = Math.round(Math.min(0.95, Math.max(0, Number(raw))) * 1000) / 1000;
+  else delete target[key];
+}
+
 function readSharedFieldsIntoDraft(atom, draft) {
   const aid = atom.atom_id;
   const eEl = $("ov-engine");
@@ -229,41 +262,30 @@ function readSharedFieldsIntoDraft(atom, draft) {
     if (rv && Number(rv) > 0) draft.extra.request_rate = Number(rv);
     else delete draft.extra.request_rate;
   }
-  const dEl = $("ov-dur");
-  if (dEl && Number(dEl.value) >= 60) draft.extra.duration_sec = Math.min(86400, Math.round(Number(dEl.value)));
-  const pEl = $("ov-pool-count");
-  if (pEl && String(pEl.value ?? "").trim() !== "" && Number.isFinite(Number(pEl.value))) draft.extra.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
+  readRangeRatioField("ov-in-range", draft.extra, "input_range_ratio");
+  readRangeRatioField("ov-out-range", draft.extra, "output_range_ratio");
+  const calEl = $("ov-prompt-cal");
+  if (calEl && (calEl.value === "auto" || calEl.value === "off")) draft.extra.prompt_length_calibration = calEl.value;
+  const gmEl = $("ov-growth-mode");
+  if (gmEl && (gmEl.value === "snowball" || gmEl.value === "fixed_budget")) draft.extra.context_growth_mode = gmEl.value;
+  const pmEl = $("ov-prefix-mode");
+  if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) draft.extra.session_prefix_mode = pmEl.value;
   const prEl = $("ov-prefix-ratio");
   if (prEl && String(prEl.value ?? "").trim() !== "" && Number.isFinite(Number(prEl.value))) {
     const minRatio = aid === "kv_cache_eviction_thrash" ? 0.3 : 0.1;
     draft.extra.shared_prefix_ratio = Math.round(Math.max(minRatio, Math.min(0.95, Number(prEl.value))) * 100) / 100;
   }
-  const pmEl = $("ov-prefix-mode");
-  if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) draft.extra.session_prefix_mode = pmEl.value;
-  const sysEl = $("ov-sys-tokens");
-  if (sysEl && String(sysEl.value ?? "").trim() !== "" && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
-    draft.extra.shared_system_tokens = Math.max(0, Math.min(32768, Math.round(Number(sysEl.value))));
-  }
-  const tEl = $("ov-turns");
-  if (tEl && Number(tEl.value) >= 1) draft.extra.turns_per_user = Math.max(1, Math.min(50, Math.round(Number(tEl.value))));
-  const sessEl = $("ov-sessions");
-  if (sessEl) {
-    const sv = String(sessEl.value || "").trim();
-    if (sv && Number(sv) >= 1) draft.extra.sessions = Math.max(1, Math.min(256, Math.round(Number(sv))));
-    else delete draft.extra.sessions;
-  }
-  const tpEl = $("ov-tool-pause");
-  if (tpEl && String(tpEl.value || "").trim() !== "" && Number.isFinite(Number(tpEl.value))) {
-    draft.extra.tool_pause_ms = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
-  }
-  const bfEl = $("ov-branch-factor");
-  if (bfEl && Number(bfEl.value) >= 1) draft.extra.branch_factor = Math.max(1, Math.min(32, Math.round(Number(bfEl.value))));
-  const bdEl = $("ov-branch-depth");
-  if (bdEl && Number(bdEl.value) >= 1) draft.extra.branch_depth = Math.max(1, Math.min(16, Math.round(Number(bdEl.value))));
-  const ttftEl = $("ov-slo-ttft");
-  if (ttftEl && Number(ttftEl.value) >= 50) draft.extra.slo_ttft_ms = Math.round(Number(ttftEl.value));
-  const tpotEl = $("ov-slo-tpot");
-  if (tpotEl && Number(tpotEl.value) >= 5) draft.extra.slo_tpot_ms = Math.round(Number(tpotEl.value));
+  readClampedIntField("ov-turn-delta", draft.extra, "turn_delta_tokens", 32, 65536, true);
+  readClampedIntField("ov-dur", draft.extra, "duration_sec", 60, 86400, false);
+  readClampedIntField("ov-pool-count", draft.extra, "pool_count", 2, 64, false);
+  readClampedIntField("ov-sys-tokens", draft.extra, "shared_system_tokens", 0, 32768, false);
+  readClampedIntField("ov-turns", draft.extra, "turns_per_user", 1, 50, false);
+  readClampedIntField("ov-sessions", draft.extra, "sessions", 1, 256, true);
+  readClampedIntField("ov-tool-pause", draft.extra, "tool_pause_ms", 0, 5000, false);
+  readClampedIntField("ov-branch-factor", draft.extra, "branch_factor", 1, 32, false);
+  readClampedIntField("ov-branch-depth", draft.extra, "branch_depth", 1, 16, false);
+  readClampedIntField("ov-slo-ttft", draft.extra, "slo_ttft_ms", 50, 1000000, false);
+  readClampedIntField("ov-slo-tpot", draft.extra, "slo_tpot_ms", 5, 1000000, false);
 }
 
 function generateLadderStages(atom, draft, rawText) {
@@ -367,6 +389,15 @@ function buildCompactSharedExtra(atom, draft) {
   if (ex.request_rate !== undefined && Number(ex.request_rate) > 0 && Number(ex.request_rate) !== Number(tmplEx.request_rate)) {
     out.request_rate = Number(ex.request_rate);
   }
+  if (ex.input_range_ratio !== undefined && Math.abs(Number(ex.input_range_ratio) - Number(tmplEx.input_range_ratio ?? 0)) > 1e-6) {
+    out.input_range_ratio = Number(ex.input_range_ratio);
+  }
+  if (ex.output_range_ratio !== undefined && Math.abs(Number(ex.output_range_ratio) - Number(tmplEx.output_range_ratio ?? 0)) > 1e-6) {
+    out.output_range_ratio = Number(ex.output_range_ratio);
+  }
+  if (ex.prompt_length_calibration && ex.prompt_length_calibration !== String(tmplEx.prompt_length_calibration ?? "off")) {
+    out.prompt_length_calibration = ex.prompt_length_calibration;
+  }
   if (aid === "soak_endurance_stability" && Number(ex.duration_sec) >= 60) {
     const defSoak = recipeId === "soak_24h_unattended" ? 86400 : Number(tmplEx.duration_sec || 300);
     const durVal = Math.min(86400, Math.round(Number(ex.duration_sec)));
@@ -380,6 +411,8 @@ function buildCompactSharedExtra(atom, draft) {
   }
   if (aid === "coding_multiturn_session") {
     if (ex.session_prefix_mode && ex.session_prefix_mode !== String(tmplEx.session_prefix_mode ?? "shared_root")) out.session_prefix_mode = ex.session_prefix_mode;
+    if (ex.context_growth_mode && ex.context_growth_mode !== String(tmplEx.context_growth_mode ?? "fixed_budget")) out.context_growth_mode = ex.context_growth_mode;
+    if (ex.turn_delta_tokens !== undefined && Number(ex.turn_delta_tokens) !== Number(tmplEx.turn_delta_tokens)) out.turn_delta_tokens = Number(ex.turn_delta_tokens);
     if (ex.shared_prefix_ratio !== undefined && Math.abs(Number(ex.shared_prefix_ratio) - Number(tmplEx.shared_prefix_ratio ?? 0.65)) > 1e-6) {
       out.shared_prefix_ratio = Number(ex.shared_prefix_ratio);
     }

@@ -30,6 +30,10 @@ suite_spec:
   steady_state_window_mode: off         # off | trim_pct | full_concurrency（默认 off 不改变历史 suite_checksum）
   steady_state_trim_pct: 0.0            # 0.0..0.35；mode=trim_pct 时必须 > 0.0（先四舍五入至 4 位小数校验）
   open_loop_unbounded: false            # true 时仅在 request_rate > 0 下放开外部/开环并发上限
+  input_range_ratio: 0.0                # 0.0..0.95；> 0 时按独立确定性种子在 [L*(1-r), L*(1+r)] 采样 ISL
+  output_range_ratio: 0.0               # 0.0..0.95；> 0 时按独立确定性种子在 [M*(1-r), M*(1+r)] 采样 OSL
+  prompt_length_calibration: off        # off | auto（预发压 2.0s POST /tokenize 动态校准 chars_per_token）
+  context_growth_mode: fixed_budget     # fixed_budget | snowball（coding_long_horizon 真雪球多轮前缀递增）
 guardrail_policy:                       # 只紧不松（不可放宽系统底线）
   p0_safety_floor:
     error_count_max: 0

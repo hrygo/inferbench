@@ -6,6 +6,7 @@ import json
 import math
 import time
 from pathlib import Path
+from typing import Any
 
 from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
@@ -18,6 +19,18 @@ from inferbench.adapters.loadgen.external.base import (
     resolve_tokenizer_path,
 )
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
+
+
+def _clamp_ratio(raw: Any) -> float:
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if not math.isfinite(val):
+        return 0.0
+    return round(min(0.95, max(0.0, val)), 4)
 
 
 class EvalScopeAdapter(BaseExternalRunnerAdapter):
@@ -37,6 +50,14 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         if dataset_path and not dataset:
             raise ValueError("extra_params.dataset_path requires extra_params.dataset")
 
+        in_ratio = _clamp_ratio(extra.get("input_range_ratio"))
+        out_ratio = _clamp_ratio(extra.get("output_range_ratio"))
+        eff_max_tokens = (
+            max(1, int(round(spec.max_tokens * (1.0 + out_ratio))))
+            if out_ratio > 0.0
+            else spec.max_tokens
+        )
+
         cmd = [
             "perf",
             "--url",
@@ -48,7 +69,7 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
             "--number",
             str(spec.num_requests),
             "--max-tokens",
-            str(spec.max_tokens),
+            str(eff_max_tokens),
             "--outputs-dir",
             str(out_dir),
             "--name",
@@ -67,6 +88,9 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         min_tokens = extra.get("min_tokens")
         if min_tokens is not None and int(min_tokens) > 0:
             cmd.extend(["--min-tokens", str(int(min_tokens))])
+        elif out_ratio > 0.0:
+            eff_min_tokens = max(1, int(round(spec.max_tokens * (1.0 - out_ratio))))
+            cmd.extend(["--min-tokens", str(eff_min_tokens)])
         if tokenizer_path:
             cmd.extend(["--tokenizer-path", tokenizer_path])
         if dataset:
@@ -98,12 +122,15 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
                     raise ValueError(
                         f"dataset {dataset!r} requires extra_params.tokenizer_path"
                     )
+                base_plen = max(1, int(spec.prompt_tokens))
+                min_plen = max(1, int(round(base_plen * (1.0 - in_ratio))))
+                max_plen = max(min_plen, int(round(base_plen * (1.0 + in_ratio))))
                 cmd.extend(
                     [
                         "--min-prompt-length",
-                        str(max(1, spec.prompt_tokens)),
+                        str(min_plen),
                         "--max-prompt-length",
-                        str(max(1, spec.prompt_tokens)),
+                        str(max_plen),
                     ]
                 )
         else:
@@ -190,6 +217,18 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         else:
             single_stream_tps = None
 
+        extra_meta: dict[str, object] = {
+            "raw_summary_keys": sorted(raw.keys()),
+            "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
+        }
+        in_ratio = _clamp_ratio(spec.extra_params.get("input_range_ratio"))
+        dataset = str(spec.extra_params.get("dataset") or "").strip()
+        if in_ratio > 0.0 and not dataset.startswith("random"):
+            extra_meta["warnings"] = [
+                "evalscope applies input_range_ratio only when extra_params.dataset='random' "
+                "with a local tokenizer_path; fixed prompt fallback used."
+            ]
+
         return NormalizedBenchResult(
             engine=LoadGenEngine.EVALSCOPE,
             profile=spec.profile,
@@ -211,10 +250,7 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
             agg_output_tps=round(tps, 2) if tps is not None else None,
             single_stream_tps=single_stream_tps,
             cache_hit_rate=round(cache_hit, 4) if cache_hit is not None else None,
-            extra={
-                "raw_summary_keys": sorted(raw.keys()),
-                "ignore_eos_effective": as_bool(spec.extra_params.get("ignore_eos")),
-            },
+            extra=extra_meta,
         )
 
     def parse_traces(

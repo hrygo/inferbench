@@ -369,6 +369,12 @@ class StreamingTraceWriter:
             self._write_batch(rem)
         return retained, dropped
 
+    def __enter__(self) -> StreamingTraceWriter:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
 
 class SoakCheckpointStore:
     """Atomic JSON checkpoint store for resumable long-running soak tests (Issue #26)."""

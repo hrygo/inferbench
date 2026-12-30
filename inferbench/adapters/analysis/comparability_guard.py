@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Iterable, Mapping
@@ -164,6 +165,122 @@ def extract_node_identity(summary: Mapping[str, Any]) -> str | None:
     if not node_id:
         return None
     return _canonical_sha({"node_id": str(node_id), "hostname": str(s.get("hostname") or node_id)})
+
+
+COMPARABILITY_CALIBRATION_MISMATCH = "COMPARABILITY_CALIBRATION_MISMATCH"
+
+
+def _extract_token_calibration_map(summary: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    top = _extract_dict(summary)
+    by_stage = top.get("token_calibration_by_stage")
+    out: dict[str, dict[str, Any]] = {}
+    if isinstance(by_stage, Mapping) and by_stage:
+        for k, v in by_stage.items():
+            if isinstance(v, Mapping) and v:
+                out[str(k)] = dict(v)
+        if out:
+            return out
+    stages = top.get("stages")
+    if isinstance(stages, Iterable) and not isinstance(stages, (str, bytes, Mapping)):
+        for idx, st in enumerate(stages):
+            if not isinstance(st, Mapping):
+                continue
+            metrics = st.get("metrics") if isinstance(st.get("metrics"), Mapping) else st
+            st_extra = metrics.get("extra") if isinstance(metrics, Mapping) else None
+            cal = st_extra.get("token_calibration") if isinstance(st_extra, Mapping) else None
+            if isinstance(cal, Mapping) and cal:
+                raw_name = st.get("stage_name")
+                raw_seq = st.get("seq_no")
+                base_key = (
+                    str(raw_name)
+                    if raw_name not in (None, "")
+                    else (str(raw_seq) if raw_seq is not None and not isinstance(raw_seq, bool) else f"stage_{idx}")
+                )
+                stage_key = base_key if base_key not in out else f"{base_key}#{idx}"
+                out[stage_key] = dict(cal)
+        if out:
+            return out
+    raw = top.get("token_calibration")
+    if isinstance(raw, Mapping) and raw:
+        return {"_summary": dict(raw)}
+    return {}
+
+
+def _extract_token_calibration(summary: Mapping[str, Any]) -> dict[str, Any] | None:
+    cal_map = _extract_token_calibration_map(summary)
+    return next(iter(cal_map.values()), None)
+
+
+def _parse_valid_cpt(eff: Mapping[str, Any]) -> float | None:
+    src = str(eff.get("source") or "off").strip().lower()
+    if "chars_per_token" not in eff or eff.get("chars_per_token") is None:
+        return 4.0 if src == "off" else None
+    raw_v = eff.get("chars_per_token")
+    if isinstance(raw_v, bool):
+        return None
+    try:
+        val = float(raw_v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return val if (math.isfinite(val) and val > 0.0) else None
+
+
+def _compare_token_calibration(
+    baseline: Mapping[str, Any],
+    candidate: Mapping[str, Any],
+    *,
+    arm_id: str | None,
+) -> list[ComparabilityWarning]:
+    b_map = _extract_token_calibration_map(baseline)
+    c_map = _extract_token_calibration_map(candidate)
+    if not b_map and not c_map:
+        return []
+    if list(b_map.keys()) == ["_summary"] and "_summary" not in c_map and c_map:
+        pairs = [(sk, b_map["_summary"], c_cal) for sk, c_cal in c_map.items()]
+    elif list(c_map.keys()) == ["_summary"] and "_summary" not in b_map and b_map:
+        pairs = [(sk, b_cal, c_map["_summary"]) for sk, b_cal in b_map.items()]
+    else:
+        all_keys = list(dict.fromkeys([*b_map.keys(), *c_map.keys()]))
+        pairs = [("" if sk == "_summary" else sk, b_map.get(sk), c_map.get(sk)) for sk in all_keys]
+    out_warnings: list[ComparabilityWarning] = []
+    for stage_lbl, b_cal, c_cal in pairs:
+        if b_cal is None and c_cal is None:
+            continue
+        b_eff = b_cal or {"source": "off", "chars_per_token": 4.0}
+        c_eff = c_cal or {"source": "off", "chars_per_token": 4.0}
+        b_cpt = _parse_valid_cpt(b_eff)
+        c_cpt = _parse_valid_cpt(c_eff)
+        prefix = f"stage {stage_lbl} " if stage_lbl else ""
+        if b_cpt is None or c_cpt is None:
+            out_warnings.append(
+                ComparabilityWarning(
+                    COMPARABILITY_CALIBRATION_MISMATCH,
+                    (
+                        f"{prefix}invalid prompt token calibration value: "
+                        f"baseline={b_eff.get('chars_per_token')!r}, candidate={c_eff.get('chars_per_token')!r}"
+                    ),
+                    arm_id,
+                    "token_calibration",
+                )
+            )
+            continue
+        b_src = str(b_eff.get("source") or "off").strip().lower()
+        c_src = str(c_eff.get("source") or "off").strip().lower()
+        rel_drift = abs(b_cpt - c_cpt) / max(b_cpt, c_cpt, 1e-9)
+        if b_src == c_src and rel_drift <= 0.05:
+            continue
+        out_warnings.append(
+            ComparabilityWarning(
+                COMPARABILITY_CALIBRATION_MISMATCH,
+                (
+                    f"{prefix}prompt token calibration mismatch: baseline ({b_src}, chars_per_token={b_cpt:g}) "
+                    f"vs candidate ({c_src}, chars_per_token={c_cpt:g}, drift={rel_drift * 100.0:.1f}%)"
+                ),
+                arm_id,
+                "token_calibration",
+            )
+        )
+    return out_warnings
 
 
 def infer_legacy_plan_checksum(summary: Mapping[str, Any], plan_checksum: str | None = None) -> str | None:
@@ -336,6 +453,7 @@ class ComparabilityGuard:
                         waived_now,
                     )
                 )
+        warnings.extend(_compare_token_calibration(baseline, candidate, arm_id=arm_id))
         blocking = [
             w
             for w in warnings

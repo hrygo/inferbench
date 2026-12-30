@@ -47,6 +47,11 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "open_loop_cap_by_concurrency",
         "open_loop_unbounded",
         "enable_soak_checkpoint",
+        "input_range_ratio",
+        "output_range_ratio",
+        "prompt_length_calibration",
+        "chars_per_token_override",
+        "context_growth_mode",
     }
 )
 
@@ -54,6 +59,8 @@ _FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
 _CACHE_CLEANUP_MODES = ("off", "between_stages", "between_atoms", "before_cold_stage")
 _CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
 _CACHE_CLEANUP_COLD_VERIFICATIONS = ("off", "lenient", "strict")
+_PROMPT_CALIBRATION_MODES = ("off", "auto")
+_CONTEXT_GROWTH_MODES = ("fixed_budget", "snowball")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -74,6 +81,12 @@ _FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
     ("temperature", 0.0, 2.0),
     ("cache_cleanup_timeout_sec", 1.0, 120.0),
     ("steady_state_trim_pct", 0.0, 0.35),
+)
+
+_STRICT_RANGE_BOUNDS: tuple[tuple[str, float, float], ...] = (
+    ("input_range_ratio", 0.0, 0.95),
+    ("output_range_ratio", 0.0, 0.95),
+    ("chars_per_token_override", 0.5, 12.0),
 )
 
 _BOOL_KEYS: tuple[str, ...] = (
@@ -134,6 +147,11 @@ class ExecutionPolicy:
     open_loop_cap_by_concurrency: bool | None = None
     open_loop_unbounded: bool | None = None
     enable_soak_checkpoint: bool | None = None
+    input_range_ratio: float | None = None
+    output_range_ratio: float | None = None
+    prompt_length_calibration: str | None = None
+    chars_per_token_override: float | None = None
+    context_growth_mode: str | None = None
 
     @classmethod
     def from_mapping(
@@ -298,6 +316,62 @@ class ExecutionPolicy:
                     warnings_out.append(msg)
             else:
                 kwargs["cache_cleanup_cold_verification"] = cc_cold
+
+        for key, lo, hi in _STRICT_RANGE_BOUNDS:
+            if _is_present(src.get(key)):
+                raw_val = src[key]
+                if isinstance(raw_val, bool):
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: bool is not allowed"
+                    if strict:
+                        raise ValueError(msg)
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                try:
+                    fval = float(raw_val)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: must be a finite number"
+                    if strict:
+                        raise ValueError(msg) from exc
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                if not math.isfinite(fval) or not (lo <= fval <= hi):
+                    msg = f"Invalid execution_policy.{key} {raw_val!r}: must be in [{lo}, {hi}]"
+                    if strict:
+                        raise ValueError(msg)
+                    if warnings_out is not None:
+                        warnings_out.append(msg)
+                    continue
+                kwargs[key] = round(fval, 4)
+
+        if _is_present(src.get("prompt_length_calibration")):
+            cal_mode = str(src["prompt_length_calibration"]).strip().lower()
+            if cal_mode not in _PROMPT_CALIBRATION_MODES:
+                msg = (
+                    f"Invalid execution_policy.prompt_length_calibration {src['prompt_length_calibration']!r}; "
+                    f"supported={list(_PROMPT_CALIBRATION_MODES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["prompt_length_calibration"] = cal_mode
+
+        if _is_present(src.get("context_growth_mode")):
+            growth_mode = str(src["context_growth_mode"]).strip().lower()
+            if growth_mode not in _CONTEXT_GROWTH_MODES:
+                msg = (
+                    f"Invalid execution_policy.context_growth_mode {src['context_growth_mode']!r}; "
+                    f"supported={list(_CONTEXT_GROWTH_MODES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["context_growth_mode"] = growth_mode
 
         if _is_present(src.get("steady_state_window_mode")) or _is_present(src.get("steady_state_trim_pct")):
             try:

@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any
 
+from inferbench.adapters.loadgen.causal_scheduler import execute_causal_sessions_httpx
 from inferbench.adapters.loadgen.client_scaling import EventLoopLagMonitor
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError, RoutingExecutor
 from inferbench.adapters.loadgen.open_loop_scheduler import (
@@ -40,7 +41,6 @@ from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProgressCallback,
     append_logprob_steps,
-    build_causal_queues,
     check_open_file_limit,
     clone_for_cycle,
     finalize_execution_meta,
@@ -54,7 +54,6 @@ from inferbench.adapters.loadgen.transport_common import (
     resolve_endpoint_url,
     should_measure_event_loop_lag,
     split_dual_streams,
-    split_root_barrier_requests,
 )
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 from inferbench.domain.routing_policy import ShardRoutingContext
@@ -450,6 +449,7 @@ async def execute_httpx(
                 scheduled_start_ns: int | None = None,
                 scheduled_mono: float | None = None,
                 skip_pacer: bool = False,
+                skip_tool_pause: bool = False,
             ) -> bool:
                 nonlocal reasoning_toks, total_comp_toks
                 if not skip_pacer and schedule is not None:
@@ -461,7 +461,7 @@ async def execute_httpx(
                         await sleep_fn(delay)
                 if stop_ev.is_set() or local_stop.is_set():
                     return False
-                pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
+                pause_ms = 0 if skip_tool_pause else int(req.extra.get("tool_pause_ms", 0) or 0)
                 if pause_ms > 0 and req.turn_idx > 0:
                     await sleep_fn(min(pause_ms, 5000) / 1000.0)
                 with acc.lock:
@@ -587,49 +587,47 @@ async def execute_httpx(
                         *(_bg_worker() for _ in range(min(bg_conc, max(1, len(bg_items))))),
                     )
                 elif use_causal:
-                    barrier_items, post_items = split_root_barrier_requests(planned)
-                    for b_seq, b_req in barrier_items:
-                        if not await _dispatch_one(b_seq, b_req):
-                            break
-                    causal_target = [req for _seq, req in post_items]
-                    group_order, group_queues = build_causal_queues(causal_target)
-                    ready_q: asyncio.Queue[str | None] = asyncio.Queue()
-                    for gkey in group_order:
-                        ready_q.put_nowait(gkey)
-                    worker_n = max(1, min(conc, len(group_order))) if group_order else 0
-                    remaining = [len(causal_target)]
+                    paced_slots: dict[int, tuple[int, float]] = {}
 
-                    def _signal_done() -> None:
-                        for _ in range(worker_n):
-                            ready_q.put_nowait(None)
-
-                    drain_contiguous = conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))
-
-                    async def _causal_worker() -> None:
-                        while not stop_ev.is_set() and not local_stop.is_set():
-                            if remaining[0] <= 0:
-                                break
+                    async def _pace_causal_slot(seq_id: int) -> bool:
+                        assert schedule is not None
+                        sched_m, sched_n = schedule.reserve_slot(measurement_started, measurement_started_ns)
+                        paced_slots[seq_id] = (sched_n, sched_m)
+                        delay = sched_m - now_mono()
+                        if delay > 0:
                             try:
-                                gkey = await asyncio.wait_for(ready_q.get(), timeout=0.2)
-                            except asyncio.TimeoutError:
-                                continue
-                            if gkey is None:
-                                break
-                            q = group_queues[gkey]
-                            while q and not stop_ev.is_set() and not local_stop.is_set():
-                                seq, req = q.popleft()
-                                ok_cont = await _dispatch_one(seq, req)
-                                remaining[0] -= 1
-                                if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
-                                    _signal_done()
-                                    return
-                                if not drain_contiguous:
-                                    if q:
-                                        ready_q.put_nowait(gkey)
-                                    break
+                                await sleep_fn(delay)
+                            except BaseException:
+                                paced_slots.pop(seq_id, None)
+                                raise
+                        if stop_ev.is_set() or local_stop.is_set():
+                            paced_slots.pop(seq_id, None)
+                            return False
+                        return True
 
-                    if worker_n > 0:
-                        await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))
+                    async def _dispatch_causal_http(seq_id: int, req_obj: PlannedRequest) -> bool:
+                        slot = paced_slots.pop(seq_id, None)
+                        sns, sm = (slot[0], slot[1]) if slot is not None else (None, None)
+                        return await _dispatch_one(
+                            seq_id,
+                            req_obj,
+                            scheduled_start_ns=sns,
+                            scheduled_mono=sm,
+                            skip_pacer=True,
+                            skip_tool_pause=True,
+                        )
+
+                    await execute_causal_sessions_httpx(
+                        planned,
+                        conc=conc,
+                        single_stream=(conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))),
+                        stop_ev=stop_ev,
+                        local_stop=local_stop,
+                        dispatch_http_fn=_dispatch_causal_http,
+                        pre_http_pace_fn=_pace_causal_slot if schedule is not None else None,
+                        max_pace_workers=ol_cap if schedule is not None else None,
+                        async_sleep=sleep_fn,
+                    )
                 else:
                     worker_n = max(1, min(conc, len(planned) if ctx.duration_sec <= 0 else conc))
                     await asyncio.gather(*(_worker() for _ in range(worker_n)))

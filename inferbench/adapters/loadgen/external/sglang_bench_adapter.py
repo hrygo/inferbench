@@ -18,7 +18,13 @@ from inferbench.adapters.loadgen.external.base import (
     require_bench_tokenizer,
     resolve_tokenizer_path,
 )
+from inferbench.adapters.loadgen.external.vllm_bench_adapter import _resolve_scalar_range_ratio
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
+
+
+def _to_sglang_random_range_ratio(variance_ratio: float) -> float:
+    """Convert symmetric variance ratio r in (0, 0.95] to SGLang lower-bound multiplier [L*(1-r), L]."""
+    return round(max(0.05, 1.0 - variance_ratio), 4)
 
 
 class SGLangBenchAdapter(BaseExternalRunnerAdapter):
@@ -80,6 +86,10 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
                 str(out_file),
             ]
         )
+        range_ratio, _ = _resolve_scalar_range_ratio(extra, engine_label=self.engine_name.value)
+        if range_ratio > 0.0:
+            sglang_ratio = _to_sglang_random_range_ratio(range_ratio)
+            cmd.extend(["--random-range-ratio", f"{sglang_ratio:g}"])
         if tokenizer_path:
             cmd.extend(["--tokenizer", tokenizer_path])
         if dataset_path:
@@ -150,6 +160,20 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
             extra_meta["ignore_eos_note"] = (
                 "sglang_bench defaults to ignore_eos=True unless execution_policy.ignore_eos=False"
             )
+        range_ratio, range_warnings = _resolve_scalar_range_ratio(
+            spec.extra_params, engine_label=self.engine_name.value
+        )
+        warnings_out = list(range_warnings)
+        if range_ratio > 0.0:
+            sglang_ratio = _to_sglang_random_range_ratio(range_ratio)
+            extra_meta["effective_random_range_ratio"] = range_ratio
+            extra_meta["sglang_cli_random_range_ratio"] = sglang_ratio
+            warnings_out.append(
+                f"sglang_bench converts variance ratio {range_ratio:g} to "
+                f"--random-range-ratio={sglang_ratio:g} (one-sided [L*(1-r), L] sampling)."
+            )
+        if warnings_out:
+            extra_meta["warnings"] = warnings_out
         if is_open_loop_unbounded(spec.extra_params):
             extra_meta["open_loop_unbounded"] = True
         return NormalizedBenchResult(
