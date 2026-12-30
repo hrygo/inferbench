@@ -1310,19 +1310,31 @@ class LoadGenMeasurementAccuracyIssue214Test(unittest.TestCase):
             )
             self.assertEqual(v_res.normalized.extra["sample_confidence"], "smoke")
 
-        # 12. httpx_engine exposes multiprocess_downgraded_reason when worker_processes > 1 is gated off.
+        # 12. httpx_engine lifts request_rate > 0 into multiprocess and exposes multiprocess_downgraded_reason when gated off.
         mp_eng = HttpxAsyncLoadGen({"ab": lambda _s: [_make_req(0), _make_req(1)]}, worker_processes=2)
+        with tempfile.TemporaryDirectory() as td, patch.object(
+            mp_eng,
+            "_execute_multiprocess",
+            return_value=([], {"transport": "httpx_multiprocess", "worker_processes": 2}),
+        ) as mp_mock:
+            mp_ol_res = mp_eng.run(
+                StageSpec(seq_no=1, stage_name="mp_ol", node_id="n1", profile="ab", model="m", concurrency=2, num_requests=2, extra_params={"request_rate": 5.0}),
+                work_dir=Path(td),
+                job_id="mp_ol1",
+            )
+            self.assertEqual(mp_mock.call_count, 1)
+            self.assertNotIn("multiprocess_downgraded_reason", mp_ol_res.extra_metadata)
         with tempfile.TemporaryDirectory() as td, patch.object(
             mp_eng,
             "_execute_single_process",
             return_value=([], {"transport": "httpx_async", "worker_processes": 1}),
         ):
             dg_res = mp_eng.run(
-                StageSpec(seq_no=1, stage_name="dg", node_id="n1", profile="ab", model="m", concurrency=2, num_requests=2, extra_params={"request_rate": 5.0}),
+                StageSpec(seq_no=1, stage_name="dg", node_id="n1", profile="ab", model="m", concurrency=2, num_requests=2, extra_params={"duration_sec": 30.0, "enable_soak_checkpoint": True}),
                 work_dir=Path(td),
                 job_id="dg1",
             )
-        self.assertIn("request_rate>0", dg_res.extra_metadata["multiprocess_downgraded_reason"])
+        self.assertIn("soak_checkpoint", dg_res.extra_metadata["multiprocess_downgraded_reason"])
 
 
 if __name__ == "__main__":

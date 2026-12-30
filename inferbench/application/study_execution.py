@@ -135,6 +135,7 @@ class ExperimentStudyRunner:
                 "output_range_ratio",
                 "prompt_length_calibration",
                 "context_growth_mode",
+                "scoring_metric_basis",
             }
         )
         for k, v in invariants.items():
@@ -160,10 +161,14 @@ class ExperimentStudyRunner:
             cc_on = str(exec_policy.get("cache_cleanup_mode") or "off").strip().lower() != "off"
             exec_policy["cache_cleanup_cold_verification"] = "lenient" if (has_cold and cc_on) else "off"
         ss_mode = getattr(suite, "steady_state_window_mode", "off")
+        metric_basis = str(getattr(suite, "scoring_metric_basis", "full_span") or "full_span")
         if ss_mode != "off":
             exec_policy["steady_state_window_mode"] = ss_mode
             if float(getattr(suite, "steady_state_trim_pct", 0.0) or 0.0) > 0.0:
                 exec_policy["steady_state_trim_pct"] = float(suite.steady_state_trim_pct)
+        elif metric_basis == "steady_state":
+            exec_policy["steady_state_window_mode"] = "full_concurrency"
+            exec_policy["steady_state_trim_pct"] = 0.1
         if bool(getattr(suite, "open_loop_unbounded", False)):
             exec_policy["open_loop_unbounded"] = True
         if float(getattr(suite, "input_range_ratio", 0.0) or 0.0) > 0.0:

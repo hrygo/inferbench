@@ -496,7 +496,23 @@ function blueprintParamText(view) {
       ? minRes
       : (Number.isFinite(nNum) && nNum >= 4 ? Math.max(4, Math.floor(nNum)) : Math.max(1, nNum || minRes));
     const probeN = Number.isFinite(rawProbe) && rawProbe > 0 ? Math.floor(rawProbe) : defProbe;
-    return "c=" + c + " · ≤" + iters + "×" + probeN + " req";
+    const hasMaxProbe = extra.max_probe_requests_per_step !== undefined && extra.max_probe_requests_per_step !== null && String(extra.max_probe_requests_per_step).trim() !== "";
+    const hasConfirm = extra.confirm_requests !== undefined && extra.confirm_requests !== null && String(extra.confirm_requests).trim() !== "";
+    const lowRes = probeN < minRes && !hasMaxProbe && !hasConfirm && !blueprintParseBool(extra.sequential_wilson_ci);
+    const cdSec = Number(extra.step_cooldown_sec || 0);
+    const cdTag = Number.isFinite(cdSec) && cdSec > 0 ? (" · 冷却" + cdSec + "s") : "";
+    if (lowRes) {
+      return "c=" + c + " · ≤" + iters + "×" + probeN + " req" + cdTag;
+    }
+    const seqOn = hasMaxProbe || extra.sequential_wilson_ci === undefined || extra.sequential_wilson_ci === null || blueprintParseBool(extra.sequential_wilson_ci);
+    const maxProbeN = hasMaxProbe
+      ? Math.max(probeN, Math.min(400, Math.floor(Number(extra.max_probe_requests_per_step) || probeN)))
+      : (seqOn ? Math.max(probeN, Math.min(100, probeN * 4)) : probeN);
+    const confirmN = hasConfirm ? Math.max(0, Math.floor(Number(extra.confirm_requests) || 0)) : Math.max(100, probeN);
+    if (maxProbeN > probeN) {
+      return "c=" + c + " · ≤" + iters + "×(" + probeN + "~" + maxProbeN + ") req" + (confirmN > 0 ? (" + 确认" + confirmN) : "") + cdTag;
+    }
+    return "c=" + c + " · ≤" + iters + "×" + probeN + " req" + (confirmN > 0 ? (" + 确认" + confirmN) : "") + cdTag;
   }
   const stageDur = Number(extra.duration_sec || 0);
   if (Number.isFinite(stageDur) && stageDur > 0) {

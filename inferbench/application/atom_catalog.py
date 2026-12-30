@@ -531,6 +531,7 @@ def compose_experiment_spec(
                 "open_loop_max_in_flight",
                 "open_loop_cap_by_concurrency",
                 "open_loop_unbounded",
+                "open_loop_overload_policy",
                 "enable_soak_checkpoint",
                 "input_range_ratio",
                 "output_range_ratio",

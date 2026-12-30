@@ -187,6 +187,7 @@ class StudySuiteSpec:
     output_range_ratio: float = 0.0
     prompt_length_calibration: str = "off"
     context_growth_mode: str = "fixed_budget"
+    scoring_metric_basis: str = "full_span"
     def __post_init__(self) -> None:
         if self.replicates < 1:
             raise ValueError("replicates must be >= 1")
@@ -218,6 +219,11 @@ class StudySuiteSpec:
             raise ValueError(
                 f"context_growth_mode must be 'fixed_budget' or 'snowball', got {self.context_growth_mode!r}"
             )
+        metric_basis = str(self.scoring_metric_basis or "full_span").strip().lower()
+        if metric_basis not in ("full_span", "steady_state"):
+            raise ValueError(
+                f"scoring_metric_basis must be 'full_span' or 'steady_state', got {self.scoring_metric_basis!r}"
+            )
         object.__setattr__(self, "atoms", tuple(self.atoms))
         object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
         object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
@@ -226,6 +232,7 @@ class StudySuiteSpec:
         object.__setattr__(self, "open_loop_unbounded", bool(self.open_loop_unbounded))
         object.__setattr__(self, "prompt_length_calibration", cal_mode)
         object.__setattr__(self, "context_growth_mode", growth_mode)
+        object.__setattr__(self, "scoring_metric_basis", metric_basis)
     def checksum_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "atoms": list(self.atoms),
@@ -251,6 +258,8 @@ class StudySuiteSpec:
             payload["prompt_length_calibration"] = self.prompt_length_calibration
         if self.context_growth_mode != "fixed_budget":
             payload["context_growth_mode"] = self.context_growth_mode
+        if self.scoring_metric_basis != "full_span":
+            payload["scoring_metric_basis"] = self.scoring_metric_basis
         return payload
     @property
     def suite_checksum(self) -> str:
@@ -285,6 +294,8 @@ class StudySuiteSpec:
             out["prompt_length_calibration"] = self.prompt_length_calibration
         if self.context_growth_mode != "fixed_budget":
             out["context_growth_mode"] = self.context_growth_mode
+        if self.scoring_metric_basis != "full_span":
+            out["scoring_metric_basis"] = self.scoring_metric_basis
         return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
@@ -306,6 +317,7 @@ class StudySuiteSpec:
             output_range_ratio=0.0 if src.get("output_range_ratio") is None else src["output_range_ratio"],
             prompt_length_calibration=str(src.get("prompt_length_calibration", "off") or "off"),
             context_growth_mode=str(src.get("context_growth_mode", "fixed_budget") or "fixed_budget"),
+            scoring_metric_basis=str(src.get("scoring_metric_basis", "full_span") or "full_span"),
         )
         declared = src.get("suite_checksum")
         if declared is not None and str(declared) != spec.suite_checksum:

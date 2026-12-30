@@ -12,17 +12,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from inferbench.adapters.loadgen.resilience import (
-    CircuitBreaker,
-    PoissonPacer,
-    SoakCheckpointStore,
-)
+from inferbench.adapters.loadgen.resilience import CircuitBreaker, PoissonPacer, SoakCheckpointStore
 from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, attach_routing_metadata
 from inferbench.adapters.loadgen.soak_runtime import SoakSessionState, should_enable_soak_mode
 from inferbench.domain.models import StageSpec
 
 MAX_IN_MEMORY_TRACES = 50_000
-
 ProgressCallback = Callable[[dict[str, Any]], None]
 
 
@@ -82,15 +77,11 @@ def check_open_file_limit(min_fd: int = 65535) -> dict[str, int | bool]:
 
 
 def crc32_session_route(user_id: str, urls: tuple[str, ...]) -> str:
-    if not urls:
-        return ""
-    return urls[(zlib.crc32(user_id.encode("utf-8")) & 0xFFFFFFFF) % len(urls)]
+    return urls[(zlib.crc32(user_id.encode("utf-8")) & 0xFFFFFFFF) % len(urls)] if urls else ""
 
 
 def round_robin_route(seq_idx: int, urls: tuple[str, ...]) -> str:
-    if not urls:
-        return ""
-    return urls[seq_idx % len(urls)]
+    return urls[seq_idx % len(urls)] if urls else ""
 
 
 def normalize_chat_url(base_url: str) -> str:
@@ -110,19 +101,11 @@ def resolve_endpoint_url(base_url: str, endpoint_path: str = "") -> str:
         if u.endswith(suffix):
             u = u[: -len(suffix)]
             break
-    if not ep.startswith("/"):
-        ep = "/" + ep
-    return f"{u}{ep}"
+    return f"{u}{ep if ep.startswith('/') else '/' + ep}"
 
 
-def parse_non_stream_json_response(
-    endpoint_path: str,
-    raw_text: str,
-) -> tuple[bool, int, int, str]:
-    """Parse non-streaming ``/v1/embeddings`` or ``/v1/rerank`` JSON payload.
-
-    Returns ``(valid, prompt_tokens, output_tokens, err_code)``.
-    """
+def parse_non_stream_json_response(endpoint_path: str, raw_text: str) -> tuple[bool, int, int, str]:
+    """Parse non-streaming ``/v1/embeddings`` or ``/v1/rerank`` JSON payload."""
     try:
         obj = json.loads(raw_text)
     except (ValueError, TypeError):
@@ -133,33 +116,26 @@ def parse_non_stream_json_response(
     p_tok = int(usage.get("prompt_tokens") or usage.get("total_tokens") or 0)
     if endpoint_path == "/v1/embeddings":
         data = obj.get("data")
-        if not isinstance(data, list):
-            return False, p_tok, 0, "INVALID_EMBEDDING_PAYLOAD"
-        return True, p_tok, max(1, len(data)), ""
+        return (True, p_tok, max(1, len(data)), "") if isinstance(data, list) else (False, p_tok, 0, "INVALID_EMBEDDING_PAYLOAD")
     if endpoint_path == "/v1/rerank":
         rows = obj.get("results") if isinstance(obj.get("results"), list) else obj.get("data")
-        if not isinstance(rows, list):
-            return False, p_tok, 0, "INVALID_RERANK_PAYLOAD"
-        return True, p_tok, max(1, len(rows)), ""
+        return (True, p_tok, max(1, len(rows)), "") if isinstance(rows, list) else (False, p_tok, 0, "INVALID_RERANK_PAYLOAD")
     return True, p_tok, max(0, int(usage.get("completion_tokens") or 0)), ""
 
 
 def append_logprob_steps(target: list[dict[str, Any]], raw_logprobs: Any) -> None:
     """Extract normalized token ``top_logprobs`` items from one SSE chunk."""
-    if not isinstance(raw_logprobs, dict):
-        return
-    content = raw_logprobs.get("content")
-    if not isinstance(content, list):
+    if not isinstance(raw_logprobs, dict) or not isinstance(content := raw_logprobs.get("content"), list):
         return
     for item in content:
         if not isinstance(item, dict):
             continue
         top = item.get("top_logprobs")
-        norm_top: list[dict[str, Any]] = []
-        if isinstance(top, list):
-            for cand in top[:5]:
-                if isinstance(cand, dict) and cand.get("token") is not None and cand.get("logprob") is not None:
-                    norm_top.append({"token": str(cand["token"]), "logprob": float(cand["logprob"])})
+        norm_top = [
+            {"token": str(cand["token"]), "logprob": float(cand["logprob"])}
+            for cand in (top[:5] if isinstance(top, list) else ())
+            if isinstance(cand, dict) and cand.get("token") is not None and cand.get("logprob") is not None
+        ]
         target.append(
             {
                 "token": str(item.get("token") or ""),
@@ -170,11 +146,7 @@ def append_logprob_steps(target: list[dict[str, Any]], raw_logprobs: Any) -> Non
 
 
 def prompt_sha256(payload: dict[str, Any]) -> str:
-    raw = json.dumps(
-        payload.get("messages") or payload.get("prompt") or "",
-        sort_keys=True,
-        ensure_ascii=False,
-    ).encode("utf-8")
+    raw = json.dumps(payload.get("messages") or payload.get("prompt") or "", sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -202,18 +174,7 @@ def partition_requests_lpt(
         return [list(planned)], "contiguous"
     weights = [
         max(1, int(getattr(r, "prompt_tokens_est", 0) or 0))
-        + 2
-        * max(
-            0,
-            int(
-                (
-                    getattr(r, "payload", None)
-                    if isinstance(getattr(r, "payload", None), dict)
-                    else {}
-                ).get("max_tokens")
-                or 0
-            ),
-        )
+        + 2 * max(0, int((r.payload if isinstance(getattr(r, "payload", None), dict) else {}).get("max_tokens") or 0))
         for r in planned
     ]
     if not weights or min(weights) == max(weights):
@@ -225,19 +186,12 @@ def partition_requests_lpt(
         cur_w, cur_len, sid = heapq.heappop(heap)
         buckets[sid].append((orig_idx, req))
         heapq.heappush(heap, (cur_w + weights[orig_idx], cur_len + 1, sid))
-    chunks = [[req for _idx, req in sorted(bucket, key=lambda x: x[0])] for bucket in buckets if bucket]
-    return chunks, "lpt"
+    return [[req for _idx, req in sorted(bucket, key=lambda x: x[0])] for bucket in buckets if bucket], "lpt"
 
 
 _STREAM_OPTIONS_REJECT_HINTS: tuple[str, ...] = (
-    "stream_options",
-    "include_usage",
-    "extra_forbidden",
-    "extra inputs",
-    "unrecognized",
-    "unknown field",
-    "unexpected keyword",
-    "additional properties",
+    "stream_options", "include_usage", "extra_forbidden", "extra inputs",
+    "unrecognized", "unknown field", "unexpected keyword", "additional properties",
 )
 
 
@@ -245,9 +199,7 @@ def is_stream_options_rejection(http_status: int, error_body: str) -> bool:
     if http_status not in (400, 422):
         return False
     low = (error_body or "").strip().lower()
-    if not low:
-        return True
-    return any(hint in low for hint in _STREAM_OPTIONS_REJECT_HINTS)
+    return True if not low else any(hint in low for hint in _STREAM_OPTIONS_REJECT_HINTS)
 
 
 def request_body_with_flags(
@@ -265,42 +217,35 @@ def request_body_with_flags(
     if not disable_stream_options and payload.get("stream") and "stream_options" not in payload:
         flag = extra.get("include_usage")
         if not (flag is False or (flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off"))):
-            body = dict(payload)
-            body["stream_options"] = {"include_usage": True}
+            body = {**payload, "stream_options": {"include_usage": True}}
             injected_stream_options = True
     if "ignore_eos" not in payload:
         ignore_eos_val = extra.get("ignore_eos")
         if ignore_eos_val is True or (
             ignore_eos_val is not None and str(ignore_eos_val).strip().lower() in ("1", "true", "yes", "on")
         ):
-            if body is None:
-                body = dict(payload)
+            body = dict(payload) if body is None else body
             body["ignore_eos"] = True
     if "temperature" in extra and extra.get("temperature") is not None:
-        if body is None:
-            body = dict(payload)
+        body = dict(payload) if body is None else body
         body["temperature"] = float(extra["temperature"])
     if "seed" not in payload and extra.get("seed") is not None:
-        if body is None:
-            body = dict(payload)
+        body = dict(payload) if body is None else body
         body["seed"] = int(extra["seed"])
     extra_kwargs = extra.get("chat_template_kwargs")
     if isinstance(extra_kwargs, dict) and extra_kwargs:
-        if body is None:
-            body = dict(payload)
+        body = dict(payload) if body is None else body
         existing = body.get("chat_template_kwargs")
-        merged: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
-        merged.update(extra_kwargs)
-        body["chat_template_kwargs"] = merged
+        body["chat_template_kwargs"] = {**(dict(existing) if isinstance(existing, dict) else {}), **extra_kwargs}
     if "disable_thinking" in extra and extra.get("disable_thinking") is True:
         current = payload if body is None else body
         existing_ctk = current.get("chat_template_kwargs")
         if not isinstance(existing_ctk, dict) or "enable_thinking" not in existing_ctk:
-            if body is None:
-                body = dict(payload)
-            merged_ctk = dict(existing_ctk) if isinstance(existing_ctk, dict) else {}
-            merged_ctk["enable_thinking"] = False
-            body["chat_template_kwargs"] = merged_ctk
+            body = dict(payload) if body is None else body
+            body["chat_template_kwargs"] = {
+                **(dict(existing_ctk) if isinstance(existing_ctk, dict) else {}),
+                "enable_thinking": False,
+            }
     return (payload if body is None else body), injected_stream_options
 
 
@@ -311,23 +256,16 @@ def request_body(
     disable_stream_options: bool = False,
 ) -> dict[str, Any]:
     """Return a payload copy with streaming usage and optional chat-template kwargs applied."""
-    body, _ = request_body_with_flags(payload, extra_params, disable_stream_options=disable_stream_options)
-    return body
+    return request_body_with_flags(payload, extra_params, disable_stream_options=disable_stream_options)[0]
 
 
 def clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
     if cycle == 0:
         return req
     return PlannedRequest(
-        req_id=f"{req.req_id}_c{cycle}",
-        template_id=req.template_id,
-        worker_url=req.worker_url,
-        payload=req.payload,
-        prompt_tokens_est=req.prompt_tokens_est,
-        user_id=f"{req.user_id}_c{cycle}",
-        turn_idx=req.turn_idx,
-        is_cold=False,
-        extra=req.extra,
+        req_id=f"{req.req_id}_c{cycle}", template_id=req.template_id, worker_url=req.worker_url,
+        payload=req.payload, prompt_tokens_est=req.prompt_tokens_est, user_id=f"{req.user_id}_c{cycle}",
+        turn_idx=req.turn_idx, is_cold=False, extra=req.extra,
         causal_group_key=f"{req.causal_group_key}_c{cycle}" if req.causal_group_key else "",
     )
 
@@ -349,12 +287,8 @@ def build_warmup_requests(
         target_tokens = max(16, min(65_536, int(req.prompt_tokens_est or 0)))
         marker = f"[inferbench warmup probe {ordinal} salt={salt_hex}]\n"
         corpus = build_deterministic_corpus(
-            target_tokens + 24,
-            seed=1000 + ordinal,
-            salt=f"warmup-{ordinal}-{salt_hex}",
-            domain="prose",
+            target_tokens + 24, seed=1000 + ordinal, salt=f"warmup-{ordinal}-{salt_hex}", domain="prose",
         )
-        # Drop the corpus snapshot header so synthetic warmups share no framing with measured prompts.
         corpus_body = corpus.split("\n", 1)[1] if "\n" in corpus else corpus
         content = marker + corpus_body[: max(0, target_tokens * 4 - len(marker))]
         if isinstance(payload.get("messages"), list):
@@ -368,31 +302,22 @@ def build_warmup_requests(
             payload["cache_salt"] = f"warmup-{ordinal}-{salt_hex}"
         out.append(
             PlannedRequest(
-                req_id=f"{req.req_id}__warmup_{ordinal}",
-                template_id=req.template_id,
-                worker_url=req.worker_url,
-                payload=payload,
-                prompt_tokens_est=req.prompt_tokens_est,
-                user_id=req.user_id,
-                turn_idx=req.turn_idx,
-                is_cold=False,
-                extra=dict(req.extra),
+                req_id=f"{req.req_id}__warmup_{ordinal}", template_id=req.template_id,
+                worker_url=req.worker_url, payload=payload, prompt_tokens_est=req.prompt_tokens_est,
+                user_id=req.user_id, turn_idx=req.turn_idx, is_cold=False, extra=dict(req.extra),
             )
         )
     return out
 
 
 _SHARD_TRANSPORT_EXTRA_KEYS: tuple[str, ...] = (
-    "ignore_eos",
-    "include_usage",
-    "temperature",
-    "seed",
-    "chat_template_kwargs",
-    "disable_thinking",
-    "read_timeout_sec",
-    "transient_retry_max",
-    "circuit_breaker_threshold",
-    "event_loop_lag_interval_sec",
+    "ignore_eos", "include_usage", "temperature", "seed", "chat_template_kwargs",
+    "disable_thinking", "read_timeout_sec", "transient_retry_max", "circuit_breaker_threshold",
+    "event_loop_lag_interval_sec", "request_rate", "duration_sec", "window_sec",
+    "burst_multiplier", "burst_every", "burstiness", "burst_window_requests",
+    "open_loop_max_in_flight", "open_loop_cap_by_concurrency", "open_loop_unbounded",
+    "open_loop_overload_policy", "steady_state_window_mode", "steady_state_trim_pct",
+    "slo_ttft_ms", "slo_tpot_ms",
 )
 
 
@@ -417,86 +342,24 @@ def extract_shard_transport_extra(extra_params: dict[str, Any] | None) -> dict[s
     return {key: extra_params[key] for key in _SHARD_TRANSPORT_EXTRA_KEYS if key in extra_params}
 
 
-def _make_prefix_prime_probe(req: PlannedRequest, probe_idx: int) -> PlannedRequest:
-    extra = req.extra if isinstance(req.extra, dict) else {}
-    payload = copy.deepcopy(req.payload)
-    prime_chars = int(extra.get("prefix_prime_chars", 0) or 0)
-    messages = payload.get("messages")
-    if isinstance(messages, list) and messages and isinstance(messages[0], dict):
-        orig = str(messages[0].get("content") or "")
-        prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
-        messages[0]["content"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
-    elif isinstance(payload.get("prompt"), str):
-        orig = str(payload["prompt"])
-        prefix_text = orig[:prime_chars] if prime_chars > 0 else orig
-        payload["prompt"] = f"{prefix_text}\n\n# Prefix Cache Prime\nAcknowledge readiness."
-    payload["max_tokens"] = min(16, max(1, int(payload.get("max_tokens") or 16)))
-    return PlannedRequest(
-        req_id=f"{req.req_id}__prefix_prime_{probe_idx}",
-        template_id=req.template_id,
-        worker_url=req.worker_url,
-        payload=payload,
-        prompt_tokens_est=max(1, prime_chars // 4) if prime_chars > 0 else req.prompt_tokens_est,
-        user_id=req.user_id,
-        turn_idx=0,
-        is_cold=True,
-        extra={"prefix_prime_probe": True, "probe_seq": probe_idx},
-    )
-
-
 def build_prefix_prime_requests(
     planned: list[PlannedRequest],
     *,
     routing_policy: Any = None,
 ) -> list[PlannedRequest]:
     """Build serial shared-prefix prime barrier requests covering target URLs and active DP ranks."""
-    from inferbench.domain.routing_policy import compute_dp_rank
+    from inferbench.adapters.loadgen.mp_coordinator import build_prefix_prime_requests as _build
 
-    injects_dp = bool(getattr(routing_policy, "injects_dp_rank", False))
-    dp_size = max(1, int(getattr(routing_policy, "effective_dp_size", 1) or 1)) if injects_dp else 1
-    routing_mode = str(getattr(routing_policy, "routing_mode", "") or "").strip().lower()
-    primes: list[PlannedRequest] = []
-
-    if dp_size > 1 and routing_mode == "round_robin":
-        by_url: dict[str, list[PlannedRequest]] = {}
-        for req in planned:
-            extra = req.extra if isinstance(req.extra, dict) else {}
-            if extra.get("prefix_prime_barrier") is True:
-                by_url.setdefault(str(req.worker_url or ""), []).append(req)
-        for candidates in by_url.values():
-            target_count = min(dp_size, len(candidates))
-            for rank_idx in range(target_count):
-                primes.append(_make_prefix_prime_probe(candidates[rank_idx], len(primes)))
-        return primes
-
-    seen_targets: set[tuple[str, int]] = set()
-    for idx, req in enumerate(planned):
-        extra = req.extra if isinstance(req.extra, dict) else {}
-        if extra.get("prefix_prime_barrier") is not True:
-            continue
-        url_key = str(req.worker_url or "")
-        if dp_size > 1:
-            session_key = str(req.user_id or "").strip()
-            rank_key = compute_dp_rank(session_key, dp_size) if session_key else (idx % dp_size)
-        else:
-            rank_key = 0
-        dedup_key = (url_key, rank_key)
-        if dedup_key in seen_targets:
-            continue
-        seen_targets.add(dedup_key)
-        primes.append(_make_prefix_prime_probe(req, len(primes)))
-    return primes
+    return _build(planned, routing_policy=routing_policy)
 
 
 def should_measure_event_loop_lag(spec: StageSpec) -> bool:
     """Enable event-loop lag monitoring automatically at high concurrency or RPS."""
     extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
-    raw = extra.get("measure_event_loop_lag")
-    if raw is not None:
+    if (raw := extra.get("measure_event_loop_lag")) is not None:
         return parse_optional_bool(raw, default=False)
     eff_conc = 1 if bool(extra.get("single_stream")) else max(1, int(spec.concurrency or 0))
-    req_rate = float(extra.get("request_rate", 0.0) or 0.0)
-    return eff_conc >= 16 or req_rate >= 10.0
+    return eff_conc >= 16 or float(extra.get("request_rate", 0.0) or 0.0) >= 10.0
 
 
 def format_client_saturation_warning(lag_summary: dict[str, Any]) -> str:
@@ -508,11 +371,7 @@ def format_client_saturation_warning(lag_summary: dict[str, Any]) -> str:
 
 def has_dual_streams(planned: list[PlannedRequest]) -> bool:
     """Return True when planned requests contain both ``bg_decode`` and ``burst_prefill`` roles."""
-    roles = {
-        str(req.extra.get("stream_role") or "").strip()
-        for req in planned
-        if isinstance(req.extra, dict)
-    }
+    roles = {str(ex.get("stream_role") or "").strip() for req in planned if isinstance(ex := getattr(req, "extra", None), dict)}
     return "bg_decode" in roles and "burst_prefill" in roles
 
 
@@ -524,10 +383,7 @@ def split_dual_streams(
     burst: list[tuple[int, PlannedRequest]] = []
     for seq, req in enumerate(planned):
         role = str(req.extra.get("stream_role") or "").strip() if isinstance(req.extra, dict) else ""
-        if role == "burst_prefill":
-            burst.append((seq, req))
-        else:
-            bg.append((seq, req))
+        (burst if role == "burst_prefill" else bg).append((seq, req))
     return bg, burst
 
 
@@ -535,16 +391,11 @@ def split_root_barrier_requests(
     planned: list[PlannedRequest],
 ) -> tuple[list[tuple[int, PlannedRequest]], list[tuple[int, PlannedRequest]]]:
     """Split requests flagged with ``root_warmup_barrier`` to run before concurrent branches."""
-    barrier = [
-        (seq, req)
-        for seq, req in enumerate(planned)
-        if isinstance(req.extra, dict) and req.extra.get("root_warmup_barrier")
-    ]
+    barrier = [(seq, req) for seq, req in enumerate(planned) if isinstance(req.extra, dict) and req.extra.get("root_warmup_barrier")]
     if not barrier:
         return [], list(enumerate(planned))
     barrier_seqs = {seq for seq, _req in barrier}
-    rest = [(seq, req) for seq, req in enumerate(planned) if seq not in barrier_seqs]
-    return barrier, rest
+    return barrier, [(seq, req) for seq, req in enumerate(planned) if seq not in barrier_seqs]
 
 
 def build_pacer(spec: StageSpec) -> PoissonPacer | None:
@@ -595,11 +446,7 @@ def init_execution_context(
     window_sec = max(5.0, float(extra.get("window_sec", 60.0) or 60.0))
     warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
     warmup_reqs = (
-        build_warmup_requests(
-            planned,
-            min(warmup_n, len(planned)),
-            use_cache_salt=bool(extra.get("warmup_use_cache_salt", False)),
-        )
+        build_warmup_requests(planned, min(warmup_n, len(planned)), use_cache_salt=bool(extra.get("warmup_use_cache_salt", False)))
         if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
         else []
     )
@@ -611,36 +458,16 @@ def init_execution_context(
         else []
     )
     max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
-    cb = (
-        CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15))
-        if extra.get("circuit_breaker_threshold")
-        else None
-    )
+    cb = CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15)) if extra.get("circuit_breaker_threshold") else None
     api_key = str(extra.get("api_key") or "").strip()
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {api_key}"} if api_key else {})}
     soak_enabled = should_enable_soak_mode(spec, resolved_profile=spec.profile)
-    soak_state = SoakSessionState(
-        spec=spec,
-        duration_sec=duration_sec,
-        checkpoint_store=checkpoint_store if soak_enabled else None,
-    )
+    soak_state = SoakSessionState(spec=spec, duration_sec=duration_sec, checkpoint_store=checkpoint_store if soak_enabled else None)
     return TransportExecutionContext(
-        timeout_sec=timeout_sec,
-        read_timeout=read_timeout,
-        duration_sec=duration_sec,
-        window_sec=window_sec,
-        warmup_n=warmup_n,
-        warmup_reqs=warmup_reqs,
-        prefix_prime_reqs=prefix_prime_reqs,
-        max_retry=max_retry,
-        api_key=api_key,
-        headers=headers,
-        cb=cb,
-        pacer=None,
-        soak_state=soak_state,
-        soak_enabled=soak_enabled,
+        timeout_sec=timeout_sec, read_timeout=read_timeout, duration_sec=duration_sec,
+        window_sec=window_sec, warmup_n=warmup_n, warmup_reqs=warmup_reqs,
+        prefix_prime_reqs=prefix_prime_reqs, max_retry=max_retry, api_key=api_key,
+        headers=headers, cb=cb, pacer=None, soak_state=soak_state, soak_enabled=soak_enabled,
     )
 
 
@@ -696,8 +523,7 @@ def finalize_execution_meta(
         meta["stream_options_fallback_count"] = int(stream_options_fallback_count)
     if total_comp_tokens > 0 and reasoning_tokens > 0:
         meta["reasoning_tokens_ratio"] = round(reasoning_tokens / total_comp_tokens, 4)
-    traces_truncated = collected_count is not None and acc is not None and acc.count > collected_count
-    if traces_truncated and acc is not None and collected_count is not None:
+    if collected_count is not None and acc is not None and acc.count > collected_count:
         meta["_stream_stats"] = acc
         meta["traces_truncated_from_ram"] = int(acc.count - collected_count)
     if ctx.soak_enabled and ctx.duration_sec > 0 and acc is not None and acc.soak is not None:
@@ -705,7 +531,6 @@ def finalize_execution_meta(
         meta["soak_windows"] = windows
         meta["soak_drift"] = drift
         meta["_stream_stats"] = acc
-        cp_meta_out = ctx.soak_state.build_meta()
-        if cp_meta_out is not None:
+        if (cp_meta_out := ctx.soak_state.build_meta()) is not None:
             meta["soak_checkpoint"] = cp_meta_out
     return meta

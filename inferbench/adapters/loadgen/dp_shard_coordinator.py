@@ -179,6 +179,7 @@ def build_multiprocess_shard_tasks(
     spec: StageSpec,
     prepared: PreparedRouting,
     default_timeout_sec: float,
+    per_shard_extra: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[tuple[Any, ...]]:
     """Build picklable worker arguments for each multiprocess shard."""
     from inferbench.adapters.loadgen.transport_common import (
@@ -187,12 +188,13 @@ def build_multiprocess_shard_tasks(
     )
 
     base_conc, rem_conc = divmod(max(1, int(spec.concurrency or 1)), len(chunks))
-    shard_concs = [base_conc + (1 if i < rem_conc else 0) for i in range(len(chunks))]
+    shard_concs = [max(1, base_conc + (1 if i < rem_conc else 0)) for i in range(len(chunks))]
     timeout_sec = float(spec.extra_params.get("request_timeout_sec", default_timeout_sec))
     api_key = str(spec.extra_params.get("api_key") or "").strip()
     measure_lag = should_measure_event_loop_lag(spec)
     entry_urls = normalize_entry_urls([str(u) for u in (getattr(spec, "target_urls", ()) or ())])
     num_shards = len(chunks)
+    base_extra = extract_shard_transport_extra(spec.extra_params)
     return [
         (
             chunk,
@@ -213,7 +215,14 @@ def build_multiprocess_shard_tasks(
                 "routing_resolution_source": prepared.resolution_source,
                 "routing_warnings": list(prepared.warnings),
                 "routing_legacy": bool(prepared.legacy),
-                "transport_extra": extract_shard_transport_extra(spec.extra_params),
+                "transport_extra": {
+                    **base_extra,
+                    **(
+                        dict(per_shard_extra[shard_idx])
+                        if per_shard_extra is not None and shard_idx < len(per_shard_extra)
+                        else {}
+                    ),
+                },
             },
         )
         for shard_idx, chunk in enumerate(chunks)
