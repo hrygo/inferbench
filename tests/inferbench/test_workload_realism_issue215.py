@@ -1062,26 +1062,59 @@ class TestWorkloadRealismIssue215(unittest.TestCase):
         self.assertLessEqual(peak_http, 2)
 
     def test_urllib_causal_respects_streaming_trace_writer_and_multistage_calibration_guard(self) -> None:
+        import gzip
+        import io
+
         from inferbench.adapters.loadgen.resilience import StreamingTraceWriter
         from inferbench.adapters.loadgen.urllib_transport import execute_urllib
+
+        sse_payload = (
+            'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
+            '"usage":{"prompt_tokens":32,"completion_tokens":1}}\n\n'
+            "data: [DONE]\n\n"
+        ).encode("utf-8")
 
         class _SSEHandler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802
                 _ = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
-                payload = (
-                    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
-                    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
-                    '"usage":{"prompt_tokens":32,"completion_tokens":1}}\n\n'
-                    "data: [DONE]\n\n"
-                ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Length", str(len(sse_payload)))
                 self.end_headers()
-                self.wfile.write(payload)
+                self.wfile.write(sse_payload)
 
             def log_message(self, *_args: object) -> None:
                 return
+
+        def _assert_streaming_causal(target_url: str) -> None:
+            c_spec = StageSpec(
+                seq_no=1,
+                stage_name="u_causal",
+                node_id="n1",
+                profile="coding_long_horizon",
+                model="m",
+                target_urls=(target_url,),
+                concurrency=2,
+                num_requests=4,
+                prompt_tokens=128,
+                max_tokens=8,
+                extra_params={"sessions": 2, "turns_per_user": 2},
+            )
+            c_reqs = build_coding_long_horizon_requests(c_spec)
+            with tempfile.TemporaryDirectory() as td:
+                trace_path = Path(td) / "traces.jsonl.gz"
+                with StreamingTraceWriter(trace_path) as writer:
+                    mem_traces, _ = execute_urllib(
+                        c_reqs,
+                        spec=c_spec,
+                        stop_ev=threading.Event(),
+                        trace_writer=writer,
+                    )
+                self.assertEqual(mem_traces, [])
+                with gzip.open(trace_path, "rt", encoding="utf-8") as gz_fh:
+                    lines = [ln for ln in gz_fh.read().splitlines() if ln.strip()]
+                self.assertEqual(len(lines), 4)
 
         loopback = "127.0.0.1"
         try:
@@ -1093,35 +1126,19 @@ class TestWorkloadRealismIssue215(unittest.TestCase):
             th.start()
             try:
                 port = int(srv.server_address[1])
-                c_spec = StageSpec(
-                    seq_no=1,
-                    stage_name="u_causal",
-                    node_id="n1",
-                    profile="coding_long_horizon",
-                    model="m",
-                    target_urls=(_stub_endpoint(host=loopback, port=port),),
-                    concurrency=2,
-                    num_requests=4,
-                    prompt_tokens=128,
-                    max_tokens=8,
-                    extra_params={"sessions": 2, "turns_per_user": 2},
-                )
-                c_reqs = build_coding_long_horizon_requests(c_spec)
-                with tempfile.TemporaryDirectory() as td:
-                    trace_path = Path(td) / "traces.jsonl"
-                    with StreamingTraceWriter(trace_path) as writer:
-                        mem_traces, _ = execute_urllib(
-                            c_reqs,
-                            spec=c_spec,
-                            stop_ev=threading.Event(),
-                            trace_writer=writer,
-                        )
-                    self.assertEqual(mem_traces, [])
-                    lines = [ln for ln in trace_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-                    self.assertEqual(len(lines), 4)
+                _assert_streaming_causal(_stub_endpoint(host=loopback, port=port))
             finally:
                 srv.shutdown()
                 srv.server_close()
+        else:
+            class _FakeSSEResp(io.BytesIO):
+                status = 200
+
+            with patch(
+                "inferbench.adapters.loadgen.urllib_transport.urllib.request.urlopen",
+                side_effect=lambda *_a, **_kw: _FakeSSEResp(sse_payload),
+            ):
+                _assert_streaming_causal(_stub_endpoint())
 
         # Multi-stage calibration comparison & NaN guard
         runner = ExperimentStudyRunner(
