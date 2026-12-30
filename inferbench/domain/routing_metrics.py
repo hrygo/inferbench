@@ -6,6 +6,10 @@ from typing import Any, Mapping, Sequence
 
 DEFAULT_DP_SKEW_MIN_SAMPLES_PER_RANK = 16
 DEFAULT_DP_SKEW_RATIO_THRESHOLD = 2.0
+# Upper bound for DP width inferred from distribution keys. Real DP sizes
+# are far below this; without a cap a corrupt rank key such as
+# "1000000000" would make evaluate_dp_skew iterate a billion ranks.
+MAX_INFERRED_DP_SIZE = 1024
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -93,7 +97,11 @@ def merge_shard_routing_metrics(
         item = dict(raw or {})
         shard_id = _to_int(item.get("shard_id", idx), idx)
         for key, count in dict(item.get("dp_rank_distribution") or {}).items():
-            k = str(key)
+            raw_key = str(key)
+            # Canonicalize numeric rank keys ("01" -> "1") so the same rank
+            # reported with different spellings merges into one bucket and
+            # matches the str(rank) lookups in evaluate_dp_skew.
+            k = str(int(raw_key)) if raw_key.isdigit() else raw_key
             distribution[k] = distribution.get(k, 0) + max(0, _to_int(count, 0))
         dp_rank_fallback_count += max(0, _to_int(item.get("dp_rank_fallback_count"), 0))
         url_route_fallback_count += max(0, _to_int(item.get("url_route_fallback_count"), 0))
@@ -119,8 +127,18 @@ def merge_shard_routing_metrics(
     if aborted_shards:
         degraded = True
         tainted = True
+    # Infer DP width from the highest rank index seen, not from how many
+    # distinct ranks appear: a zero-traffic rank is absent from the
+    # distribution, so counting keys under-reports dp (ranks {0, 2} would
+    # infer dp=2, dropping rank 2's samples from routed_completed and
+    # lowering the sample floor). A trailing absent rank remains
+    # unknowable without an explicit effective_dp_size.
     dp = int(effective_dp_size) if effective_dp_size else max(
-        1, sum(1 for k in distribution if k.isdigit())
+        1,
+        max(
+            (int(k) + 1 for k in distribution if k.isdigit() and int(k) < MAX_INFERRED_DP_SIZE),
+            default=1,
+        ),
     )
     ordered = {k: distribution[k] for k in sorted(distribution, key=lambda s: (not s.isdigit(), int(s) if s.isdigit() else 0, s))}
     skew = evaluate_dp_skew(

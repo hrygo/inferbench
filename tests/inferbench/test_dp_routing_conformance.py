@@ -164,6 +164,40 @@ def test_metrics_merge_and_skew_starvation() -> None:
     assert merged["shards_fallback_count"] == 1 and merged["routing_degraded"] and merged["tainted"]
 
 
+def test_merge_infers_dp_width_from_highest_rank_not_key_count() -> None:
+    # Rank 1 got zero traffic, so it is absent from the distribution.
+    # Inferring dp from the number of distinct rank keys (2) would drop
+    # rank 2's samples from routed_completed and lower the sample floor.
+    merged = merge_shard_routing_metrics([
+        {"shard_id": 0, "dp_rank_distribution": {"0": 60, "2": 60}},
+    ])
+    assert merged["effective_dp_size"] == 3
+    skew = merged["dp_skew"]
+    assert skew["routed_completed"] == 120
+    assert skew["evaluated"] and skew["skewed"] and skew["zero_traffic_ranks"] == [1]
+
+
+def test_merge_canonicalizes_numeric_rank_keys() -> None:
+    merged = merge_shard_routing_metrics([
+        {"shard_id": 0, "dp_rank_distribution": {"01": 30}},
+        {"shard_id": 1, "dp_rank_distribution": {"1": 30, "0": 60}},
+    ])
+    assert merged["dp_rank_distribution"] == {"0": 60, "1": 60}
+    assert merged["effective_dp_size"] == 2
+    assert merged["dp_skew"]["routed_completed"] == 120
+    assert not merged["dp_skew"]["skewed"]
+
+
+def test_merge_inferred_dp_width_is_capped_for_corrupt_rank_keys() -> None:
+    # A corrupt huge rank key must not infer a billion-wide DP and make
+    # skew evaluation iterate that many ranks.
+    merged = merge_shard_routing_metrics([
+        {"shard_id": 0, "dp_rank_distribution": {"0": 60, "1000000000": 60}},
+    ])
+    assert merged["effective_dp_size"] == 1
+    assert not merged["dp_skew"]["evaluated"]
+
+
 def test_attn_dp_size_survives_stage_a_without_gate0_probe() -> None:
     from inferbench.adapters.loadgen.runtime_routing import (
         PreparedRouting,
