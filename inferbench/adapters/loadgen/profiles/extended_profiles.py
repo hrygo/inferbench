@@ -10,9 +10,10 @@ import random
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, round_robin_route
 from inferbench.adapters.loadgen.profiles._common import (
-    build_range_rng,
+    build_in_out_range_rngs,
     resolve_chars_per_token,
     resolve_range_ratios,
+    resolve_seed,
     sample_token_budget,
 )
 from inferbench.adapters.loadgen.profiles.atomic_profiles import (
@@ -34,7 +35,7 @@ def build_reasoning_cot_asymmetric_requests(spec: StageSpec) -> list[PlannedRequ
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="rcot")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="rcot")
     tasks = (
         "Derive the closed-form memory footprint of grouped-query attention KV cache with FP8 quantization, "
         "compare TP4 vs TP8 bandwidth bottlenecks on 64K context, and verify with a worked numeric example step by step.",
@@ -55,8 +56,8 @@ def build_reasoning_cot_asymmetric_requests(spec: StageSpec) -> list[PlannedRequ
     )
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
-        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, range_rng, minimum=128)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, in_rng, minimum=128)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         ctx_tokens = max(64, req_ptok - 96)
         ctx_chars = max(32, int(round(ctx_tokens * cpt)))
         prompt = f"{context[: min(len(context), ctx_chars)]}\n\nProblem #{i + 1}:\n{tasks[i % len(tasks)]}"
@@ -100,11 +101,11 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
     pool_count = max(2, min(64, int(spec.extra_params.get("pool_count", 3))))
     ratio = min(0.95, max(0.3, float(spec.extra_params.get("shared_prefix_ratio", 0.80))))
     dist = str(spec.extra_params.get("pool_distribution", "round_robin")).strip().lower()
-    seed = int(spec.extra_params.get("seed", 53))
+    seed = resolve_seed(spec, 53)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="kv_evict")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="kv_evict")
     rng = random.Random(seed)
     base_prefix_tokens = max(64, int(spec.prompt_tokens * ratio))
     pools = [
@@ -124,8 +125,8 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
         pool_idx = _zipf_index(rng, pool_count) if dist == "zipf" else (i % pool_count)
         is_cold = pool_idx not in seen_pools
         seen_pools.add(pool_idx)
-        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, range_rng, minimum=80)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, in_rng, minimum=80)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         eff_prefix_tok = min(base_prefix_tokens, max(32, req_ptok - 16))
         suffix_tokens = max(16, req_ptok - eff_prefix_tok)
         pool_prefix = (
@@ -164,11 +165,11 @@ def build_rag_shared_knowledge_qa_requests(spec: StageSpec) -> list[PlannedReque
     ratio = min(0.9, max(0.3, float(spec.extra_params.get("shared_prefix_ratio", 0.70))))
     doc_blocks = max(1, min(6, int(spec.extra_params.get("doc_blocks", 2))))
     dist = str(spec.extra_params.get("doc_distribution", "round_robin")).strip().lower()
-    seed = int(spec.extra_params.get("seed", 89))
+    seed = resolve_seed(spec, 89)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="rag_qa")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="rag_qa")
     rng = random.Random(seed)
     base_doc_tokens = max(64, int(spec.prompt_tokens * ratio))
     docs = [
@@ -188,8 +189,8 @@ def build_rag_shared_knowledge_qa_requests(spec: StageSpec) -> list[PlannedReque
         doc_idx = _zipf_index(rng, doc_blocks) if dist == "zipf" else (i % doc_blocks)
         is_cold = doc_idx not in seen_docs
         seen_docs.add(doc_idx)
-        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, range_rng, minimum=96)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, in_rng, minimum=96)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         eff_doc_tok = min(base_doc_tokens, max(32, req_ptok - 32))
         q_tokens = max(32, req_ptok - eff_doc_tok)
         doc_text = (
@@ -235,11 +236,11 @@ def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest
     """Open-loop Poisson/Gamma arrival workload decoupled from prompt-length jitter."""
 
     urls = _default_urls(spec)
-    seed = int(spec.extra_params.get("seed", 42))
+    seed = resolve_seed(spec, 42)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="poisson_burst")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="poisson_burst")
     rng = random.Random(seed)
     burst_every = max(2, int(spec.extra_params.get("burst_every", 10)))
     burst_window = max(1, int(spec.extra_params.get("burst_window_requests", 1) or 1))
@@ -252,11 +253,11 @@ def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest
     for i in range(max(1, spec.num_requests)):
         is_burst = is_burst_index(i, burst_every=burst_every, burst_window=burst_window)
         if has_explicit_in_ratio:
-            ptok = sample_token_budget(base_tokens, in_ratio, range_rng, minimum=64)
+            ptok = sample_token_budget(base_tokens, in_ratio, in_rng, minimum=64)
         else:
             scale = rng.uniform(1.0 - length_jitter, 1.0 + length_jitter) if length_jitter > 0 else 1.0
             ptok = max(128, int(base_tokens * scale))
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         content = _build_repo_context(
             ptok,
             seed=seed + i,
@@ -318,7 +319,7 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="structured_json")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="structured_json")
     use_rf = bool(spec.extra_params.get("use_response_format", True))
     use_json_schema = bool(spec.extra_params.get("use_json_schema", True))
     system = (
@@ -338,8 +339,8 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         prompt = f"Incident #{i + 1}: {topics[i % len(topics)]}\nEmit the structured triage report JSON."
-        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, range_rng, minimum=128)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=64)
+        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, in_rng, minimum=128)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=64)
         padded_prompt = _pad_prompt_tokens(
             prompt,
             max(128, req_ptok - sys_tok_est),
@@ -382,11 +383,11 @@ def build_soak_endurance_requests(spec: StageSpec) -> list[PlannedRequest]:
     """Diverse cyclic seed pool for bounded or 24h continuous endurance soak."""
 
     urls = _default_urls(spec)
-    seed = int(spec.extra_params.get("seed", 2026))
+    seed = resolve_seed(spec, 2026)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="soak_endurance")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="soak_endurance")
     base_tokens = max(256, int(spec.prompt_tokens))
     shared_prefix = _build_repo_context(
         max(128, base_tokens // 2),
@@ -402,13 +403,13 @@ def build_soak_endurance_requests(spec: StageSpec) -> list[PlannedRequest]:
         bucket = i % 4
         if bucket == 0:
             tmpl, base_ptok, base_mtok, is_cold = "soak_short_chat", max(128, base_tokens // 4), min(128, spec.max_tokens), True
-            ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=64)
-            mtok = sample_token_budget(base_mtok, out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=64)
+            mtok = sample_token_budget(base_mtok, out_ratio, out_rng, minimum=1)
             content = _build_repo_context(ptok, seed=seed + i, salt=f"soak-short-{i}", domain=domain, chars_per_token=cpt) + "\nGive a concise summary."
         elif bucket == 1:
             tmpl, base_ptok, base_mtok, is_cold = "soak_shared_prefix", base_tokens, spec.max_tokens, (i < 4)
-            ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=max(128, base_tokens // 2))
-            mtok = sample_token_budget(base_mtok, out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=max(128, base_tokens // 2))
+            mtok = sample_token_budget(base_mtok, out_ratio, out_rng, minimum=1)
             tail_tok = max(0, ptok - max(128, base_tokens // 2))
             tail = (
                 "\n" + _build_repo_context(tail_tok, seed=seed + 1000 + i, salt=f"soak-shared-tail-{i}", domain=domain, chars_per_token=cpt)
@@ -418,13 +419,13 @@ def build_soak_endurance_requests(spec: StageSpec) -> list[PlannedRequest]:
             content = f"{shared_prefix}\n# Soak Turn {i}\nCheck queue fairness under sustained load.{tail}"
         elif bucket == 2:
             tmpl, base_ptok, base_mtok, is_cold = "soak_long_ctx", min(16384, base_tokens * 2), min(192, spec.max_tokens), True
-            ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=128)
-            mtok = sample_token_budget(base_mtok, out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=128)
+            mtok = sample_token_budget(base_mtok, out_ratio, out_rng, minimum=1)
             content = _build_repo_context(ptok, seed=seed + i, salt=f"soak-long-{i}", domain=domain, chars_per_token=cpt) + "\nExtract key invariants."
         else:
             tmpl, base_ptok, base_mtok, is_cold = "soak_code_gen", max(256, base_tokens // 2), spec.max_tokens, True
-            ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=64)
-            mtok = sample_token_budget(base_mtok, out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=64)
+            mtok = sample_token_budget(base_mtok, out_ratio, out_rng, minimum=1)
             content = _build_repo_context(ptok, seed=seed + i, salt=f"soak-code-{i}", domain=domain, chars_per_token=cpt) + "\nWrite a unit test for admit()."
         requests.append(
             PlannedRequest(

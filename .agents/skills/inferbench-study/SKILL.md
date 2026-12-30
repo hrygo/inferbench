@@ -51,14 +51,14 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/ca
 3. **Track / Wave / Arm 矩阵**：
    - 每个臂唯一 `label`、`role`（`control` / `challenger` / `quality_anchor` / `finalist`）、`service_id`、`engine`、`cli_params`、`effective_server_info`、可选 `parent_label` / `parent_ref`、`purpose`、`expected_goal`。
 4. **测试套件（`suite_spec`）**：
-   - `atoms`（来自 26 个内置原子实验，非空）、`replicates`（`>= 1`，采用 3 级置信区间口径：`1` 为单次点估计、`2` 为极差区间、`>= 3` 为 Bootstrap 95% CI）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`；可选 `steady_state_window_mode`（`off`/`trim_pct`/`full_concurrency`）、`steady_state_trim_pct`（`0.0..0.35`，`trim_pct` 须 `> 0` 且按 4 位小数校验）、`open_loop_unbounded`（默认值省略以保持历史 `suite_checksum`，且权威优先于 `common_invariants`）。
+   - `atoms`（来自 26 个内置原子实验，非空）、`replicates`（`>= 1`，采用 3 级置信区间口径：`1` 为单次点估计、`2` 为极差区间、`>= 3` 为 Bootstrap 95% CI）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`；可选 `steady_state_window_mode`（`off`/`trim_pct`/`full_concurrency`）、`steady_state_trim_pct`（`0.0..0.35`，`trim_pct` 须 `> 0` 且按 4 位小数校验）、`open_loop_unbounded`、`input_range_ratio` / `output_range_ratio`（`0.0..0.95` ISL/OSL 确定性方差比）、`prompt_length_calibration`（`off` | `auto` 服务端 `/tokenize` 自动校准）、`context_growth_mode`（`fixed_budget` | `snowball` 真雪球多轮前缀递增；全部新增字段在默认值下省略以保持历史 `suite_checksum`，且权威优先于 `common_invariants`）。
 5. **护栏策略（`guardrail_policy`，只紧不松）**：
    - `p0_safety_floor`：不得放宽系统底层数值底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
    - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。
    - `p0_quality_gates`：可选质量门禁（如 `tag_leak_count_max: 0`、`ufffd_count_max: 0`、`empty_content_count_max: 0`、`dp_accept_spread_max <= 0.8`、`lcb45_delta_vs_quality_anchor_min`）。
    - `p1_slo_targets`：不得放宽默认红黄绿线（默认 `s2b_tpot_p95_ms <= 45/50ms`、`s2b_hot_cache_hit_rate >= 0.90/0.85`、`s3_short_ttft_p95_regression_pct <= 20%`）。
 6. **可比性与帕累托视角**：
-   - `comparability_policy`（`require_same_suite_checksum`、`require_same_hardware_class_fingerprint`、`forbid_mixed_semantic_scope`、`finals_max_window_hours`）。
+   - `comparability_policy`（`require_same_suite_checksum`、`require_same_hardware_class_fingerprint`、`forbid_mixed_semantic_scope`、`finals_max_window_hours`；当各臂按阶段 `token_calibration` 的校准源不一致或 `chars_per_token` 漂移 `> 5%` 时产出非阻断诊断告警 `COMPARABILITY_CALIBRATION_MISMATCH`）。
    - `pareto_axes`（默认 `goodput_tok_s_per_gpu` maximize vs `s2b_tpot_p95_ms` minimize）。
 
 ### 第 3 步：精准多轮追问（Convergence Loop）

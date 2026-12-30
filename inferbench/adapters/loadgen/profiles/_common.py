@@ -100,12 +100,36 @@ def resolve_range_ratios(spec: StageSpec) -> tuple[float, float]:
     return round(in_r, 4), round(out_r, 4)
 
 
+def resolve_seed(spec: StageSpec, default: int = 42) -> int:
+    """Resolve deterministic integer seed while preserving ``0`` and rejecting empty/boolean/invalid values."""
+    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
+    raw_seed = extra.get("seed")
+    if raw_seed is None or isinstance(raw_seed, bool):
+        return default
+    if isinstance(raw_seed, str) and raw_seed.strip() == "":
+        return default
+    try:
+        return int(raw_seed)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+_resolve_seed = resolve_seed
+
+
 def build_range_rng(spec: StageSpec, *, salt: str = "") -> random.Random:
     """Build an isolated deterministic RNG for ISL/OSL sampling so defaults never shift base seeds."""
-    extra = spec.extra_params if isinstance(spec.extra_params, dict) else {}
-    seed = int(extra.get("seed", 42) or 42)
+    seed = resolve_seed(spec, 42)
     digest = hashlib.sha256(f"range|{seed}|{spec.profile}|{salt}".encode("utf-8")).digest()
     return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def build_in_out_range_rngs(spec: StageSpec, *, salt: str = "") -> tuple[random.Random, random.Random]:
+    """Build decoupled deterministic RNG streams for ISL and OSL so OFAT toggles remain independent."""
+    return (
+        build_range_rng(spec, salt=f"{salt}:in"),
+        build_range_rng(spec, salt=f"{salt}:out"),
+    )
 
 
 def sample_token_budget(

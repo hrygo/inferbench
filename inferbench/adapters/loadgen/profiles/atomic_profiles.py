@@ -22,9 +22,10 @@ from inferbench.adapters.loadgen.profiles._common import apply_thinking_control 
 from inferbench.adapters.loadgen.profiles._common import build_chat_payload as _chat_payload
 from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
 from inferbench.adapters.loadgen.profiles._common import (
-    build_range_rng,
+    build_in_out_range_rngs,
     resolve_chars_per_token,
     resolve_range_ratios,
+    resolve_seed,
     sample_token_budget,
 )
 from inferbench.adapters.loadgen.profiles._common import default_urls as _default_urls
@@ -46,11 +47,11 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
     urls = _default_urls(spec)
     phase = str(spec.extra_params.get("phase", "cold")).strip().lower()
     ratio = min(0.95, max(0.0, float(spec.extra_params.get("shared_prefix_ratio", 0.85))))
-    seed = int(spec.extra_params.get("seed", 42))
+    seed = resolve_seed(spec, 42)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt=f"pcw-{phase}")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt=f"pcw-{phase}")
     prime_enabled = phase == "warm" and parse_optional_bool(
         spec.extra_params.get("prefix_prime_barrier"), default=True
     )
@@ -65,8 +66,8 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
 
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
-        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, range_rng, minimum=48)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, in_rng, minimum=48)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         eff_prefix_tok = min(base_prefix_tokens, max(16, req_ptok - 16))
         suffix_tokens = max(16, req_ptok - eff_prefix_tok)
         if phase == "cold":
@@ -121,11 +122,11 @@ def build_prefix_ratio_matrix_requests(spec: StageSpec) -> list[PlannedRequest]:
 
     urls = _default_urls(spec)
     ratio = min(0.95, max(0.0, float(spec.extra_params.get("shared_prefix_ratio", 0.5))))
-    seed = int(spec.extra_params.get("seed", 101))
+    seed = resolve_seed(spec, 101)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="prefix_ratio_matrix")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="prefix_ratio_matrix")
     base_prefix_tokens = int(spec.prompt_tokens * ratio)
     shared_prefix = (
         _build_repo_context(base_prefix_tokens, seed=seed, salt="matrix-shared", domain=domain, chars_per_token=cpt)
@@ -135,8 +136,8 @@ def build_prefix_ratio_matrix_requests(spec: StageSpec) -> list[PlannedRequest]:
 
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
-        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, range_rng, minimum=48)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, in_rng, minimum=48)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         eff_prefix_tok = min(base_prefix_tokens, max(0, req_ptok - 32)) if base_prefix_tokens > 0 else 0
         suffix_tokens = max(32, req_ptok - eff_prefix_tok)
         prefix_part = (
@@ -175,11 +176,11 @@ def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest
     branch_factor = max(1, int(spec.extra_params.get("branch_factor", 4)))
     branch_depth = max(1, int(spec.extra_params.get("branch_depth", 2)))
     root_barrier = bool(spec.extra_params.get("root_warmup_barrier", True))
-    seed = int(spec.extra_params.get("seed", 77))
+    seed = resolve_seed(spec, 77)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="coding_tree")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="coding_tree")
     root_tokens = max(64, int(spec.prompt_tokens * 0.70))
     base_depth_budget = max(32, spec.prompt_tokens - root_tokens)
     per_level_tokens = max(16, base_depth_budget // branch_depth)
@@ -195,8 +196,8 @@ def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest
     for i in range(max(1, spec.num_requests)):
         branch_id = i % branch_factor
         depth_idx = min(branch_depth - 1, i // branch_factor)
-        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, range_rng, minimum=root_tokens + 32)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(spec.prompt_tokens, in_ratio, in_rng, minimum=root_tokens + 32)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         depth_budget = max(32, req_ptok - root_tokens)
         depth_segments = [
             _build_repo_context(
@@ -210,7 +211,11 @@ def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest
         ]
         branch_prefix = "\n".join(depth_segments)
         used_branch_tokens = per_level_tokens * (depth_idx + 1)
-        remaining_tokens = max(0, depth_budget - used_branch_tokens)
+        if depth_budget < used_branch_tokens:
+            branch_prefix = _slice_prefix_for_budget(branch_prefix, max(16, depth_budget - 16), cpt)
+            remaining_tokens = 0
+        else:
+            remaining_tokens = max(0, depth_budget - used_branch_tokens)
         step_prompt = (
             f"Branch {branch_id} depth {depth_idx}/{branch_depth - 1}: "
             "implement unit test and edge-case validation."
@@ -256,11 +261,11 @@ def build_spec_decode_code_edit_requests(spec: StageSpec) -> list[PlannedRequest
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="spec_decode")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="spec_decode")
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
-        req_ptok = sample_token_budget(max(64, spec.prompt_tokens), in_ratio, range_rng, minimum=64)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        req_ptok = sample_token_budget(max(64, spec.prompt_tokens), in_ratio, in_rng, minimum=64)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         unique_code = _build_repo_context(
             req_ptok,
             seed=202 + i,
@@ -295,7 +300,7 @@ def build_prefill_decode_interference_requests(spec: StageSpec) -> list[PlannedR
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="pdi")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="pdi")
     bg_tokens = max(64, int(spec.extra_params.get("bg_prompt_tokens", 1024)))
     burst_tokens = max(bg_tokens * 2, int(spec.extra_params.get("burst_prompt_tokens", spec.prompt_tokens)))
     burst_ratio = min(0.5, max(0.05, float(spec.extra_params.get("burst_ratio", 0.25))))
@@ -306,8 +311,8 @@ def build_prefill_decode_interference_requests(spec: StageSpec) -> list[PlannedR
     for i in range(total):
         is_burst = (i % burst_every) == (burst_every - 1)
         if is_burst:
-            ptok = sample_token_budget(burst_tokens, in_ratio, range_rng, minimum=128)
-            mtok = sample_token_budget(min(64, spec.max_tokens), out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(burst_tokens, in_ratio, in_rng, minimum=128)
+            mtok = sample_token_budget(min(64, spec.max_tokens), out_ratio, out_rng, minimum=1)
             prompt_text = _build_repo_context(
                 ptok,
                 seed=300 + i,
@@ -317,8 +322,8 @@ def build_prefill_decode_interference_requests(spec: StageSpec) -> list[PlannedR
             )
             tmpl = "burst_prefill"
         else:
-            ptok = sample_token_budget(bg_tokens, in_ratio, range_rng, minimum=64)
-            mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+            ptok = sample_token_budget(bg_tokens, in_ratio, in_rng, minimum=64)
+            mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
             prompt_text = _build_repo_context(
                 ptok,
                 seed=400 + i,
@@ -416,7 +421,7 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="tool_call_gate")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="tool_call_gate")
     use_native_tools = bool(spec.extra_params.get("use_native_tools", True))
     system = (
         "You are a precise coding tool router. Call the appropriate tool with exact arguments. "
@@ -437,8 +442,8 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         prompt = prompts[i % len(prompts)]
-        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, range_rng, minimum=128)
-        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=64)
+        req_ptok = sample_token_budget(max(128, spec.prompt_tokens), in_ratio, in_rng, minimum=128)
+        req_mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=64)
         padded_prompt = _pad_prompt_tokens(
             prompt,
             max(128, req_ptok - sys_tok_est),
@@ -501,11 +506,11 @@ def build_heavy_tail_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
     """Mooncake-style 90%/8%/2% distribution or direct JSONL ``trace_path`` replay."""
 
     urls = _default_urls(spec)
-    seed = int(spec.extra_params.get("seed", 42))
+    seed = resolve_seed(spec, 42)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="heavy_tail")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="heavy_tail")
     tail_tokens = max(16384, int(spec.extra_params.get("tail_prompt_tokens", 40960)))
     total = max(1, spec.num_requests)
     trace_path = str(spec.extra_params.get("trace_path") or "").strip()
@@ -562,8 +567,8 @@ def build_heavy_tail_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
     for i in range(total):
         bucket = buckets[i]
         base_ptok = {"tail_gt40k": tail_tokens, "medium_long": medium_tokens, "normal": normal_tokens}[bucket]
-        ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=128)
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=128)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         content = _build_repo_context(
             ptok,
             seed=seed + i,

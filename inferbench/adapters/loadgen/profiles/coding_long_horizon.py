@@ -10,10 +10,11 @@ from inferbench.adapters.loadgen.profiles._common import (
     build_deterministic_corpus as _build_repo_context,
 )
 from inferbench.adapters.loadgen.profiles._common import (
-    build_range_rng,
+    build_in_out_range_rngs,
     default_urls,
     resolve_chars_per_token,
     resolve_range_ratios,
+    resolve_seed,
     sample_token_budget,
 )
 from inferbench.adapters.loadgen.profiles._common import (
@@ -69,11 +70,11 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
     nocache = bool(spec.extra_params.get("nocache_ablation", False))
     tool_pause_ms = max(0, int(spec.extra_params.get("tool_pause_ms", 0)))
     prompt_tokens = max(64, int(spec.prompt_tokens))
-    seed = int(spec.extra_params.get("seed", 42))
+    seed = resolve_seed(spec, 42)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    rng = build_range_rng(spec, salt="coding_long_horizon")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="coding_long_horizon")
 
     growth_raw = str(spec.extra_params.get("context_growth_mode") or "fixed_budget").strip().lower()
     growth_mode = "snowball" if growth_raw == "snowball" else "fixed_budget"
@@ -184,7 +185,7 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
                     frozen_histories[session_idx].append({"role": "system", "content": root_text})
                 base_msgs = list(frozen_histories[session_idx])
 
-            turn_delta = sample_token_budget(base_delta_tokens, in_ratio, rng, minimum=32)
+            turn_delta = sample_token_budget(base_delta_tokens, in_ratio, in_rng, minimum=32)
             user_tokens = max(16, int(round(turn_delta * 0.65)))
             reply_tokens = max(16, turn_delta - user_tokens)
             user_msg = _pad_prompt_tokens(
@@ -211,7 +212,7 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
 
             total_chars = sum(len(m["content"]) for m in messages)
             est_tokens = max(1, int(round(total_chars / cpt)) + 4 * len(messages))
-            mtok = sample_token_budget(spec.max_tokens, out_ratio, rng, minimum=1)
+            mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
             user_id = f"coding_session_{session_idx:03d}"
             payload = {
                 "model": spec.model,
@@ -265,8 +266,8 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
         else:
             root = shared_root
 
-        target_ptok = sample_token_budget(prompt_tokens, in_ratio, rng, minimum=max(64, root_tokens + 16))
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, rng, minimum=1)
+        target_ptok = sample_token_budget(prompt_tokens, in_ratio, in_rng, minimum=max(64, root_tokens + 16))
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         history_block = "\n".join(histories[session_idx]) or "(new session)"
         instruction = (
             f"\nSession {session_idx} prior turns:\n{history_block}\n"

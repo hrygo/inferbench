@@ -587,13 +587,45 @@ async def execute_httpx(
                         *(_bg_worker() for _ in range(min(bg_conc, max(1, len(bg_items))))),
                     )
                 elif use_causal:
+                    paced_slots: dict[int, tuple[int, float]] = {}
+
+                    async def _pace_causal_slot(seq_id: int) -> bool:
+                        assert schedule is not None
+                        sched_m, sched_n = schedule.reserve_slot(measurement_started, measurement_started_ns)
+                        paced_slots[seq_id] = (sched_n, sched_m)
+                        delay = sched_m - now_mono()
+                        if delay > 0:
+                            try:
+                                await sleep_fn(delay)
+                            except BaseException:
+                                paced_slots.pop(seq_id, None)
+                                raise
+                        if stop_ev.is_set() or local_stop.is_set():
+                            paced_slots.pop(seq_id, None)
+                            return False
+                        return True
+
+                    async def _dispatch_causal_http(seq_id: int, req_obj: PlannedRequest) -> bool:
+                        slot = paced_slots.pop(seq_id, None)
+                        sns, sm = (slot[0], slot[1]) if slot is not None else (None, None)
+                        return await _dispatch_one(
+                            seq_id,
+                            req_obj,
+                            scheduled_start_ns=sns,
+                            scheduled_mono=sm,
+                            skip_pacer=True,
+                            skip_tool_pause=True,
+                        )
+
                     await execute_causal_sessions_httpx(
                         planned,
                         conc=conc,
                         single_stream=(conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))),
                         stop_ev=stop_ev,
                         local_stop=local_stop,
-                        dispatch_http_fn=lambda s, r: _dispatch_one(s, r, skip_tool_pause=True),
+                        dispatch_http_fn=_dispatch_causal_http,
+                        pre_http_pace_fn=_pace_causal_slot if schedule is not None else None,
+                        max_pace_workers=ol_cap if schedule is not None else None,
                         async_sleep=sleep_fn,
                     )
                 else:

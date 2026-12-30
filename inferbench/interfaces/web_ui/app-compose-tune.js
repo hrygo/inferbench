@@ -102,10 +102,14 @@ function buildSharedFieldsHtml(atom, draft) {
   const isUtility = UTILITY_SINGLE_STAGE_ATOMS.has(aid);
   let extra = '<label><span>默认到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>';
   if (!isUtility) {
-    const defInR = ex.input_range_ratio !== undefined && Number(ex.input_range_ratio) > 0 ? ex.input_range_ratio : "";
-    const defOutR = ex.output_range_ratio !== undefined && Number(ex.output_range_ratio) > 0 ? ex.output_range_ratio : "";
+    const curInR = ex.input_range_ratio ?? tmplEx.input_range_ratio;
+    const curOutR = ex.output_range_ratio ?? tmplEx.output_range_ratio;
+    const defInR = curInR !== undefined && (Number(curInR) > 0 || Number(tmplEx.input_range_ratio || 0) > 0) ? curInR : "";
+    const defOutR = curOutR !== undefined && (Number(curOutR) > 0 || Number(tmplEx.output_range_ratio || 0) > 0) ? curOutR : "";
+    const defCal = String(ex.prompt_length_calibration ?? tmplEx.prompt_length_calibration ?? "off") === "auto" ? "auto" : "off";
     extra += '<label><span>输入长度方差比</span><input id="ov-in-range" type="number" min="0" max="0.95" step="0.05" placeholder="0 (定长)" value="' + esc(defInR) + '" /></label>' +
-      '<label><span>输出长度方差比</span><input id="ov-out-range" type="number" min="0" max="0.95" step="0.05" placeholder="0 (定长)" value="' + esc(defOutR) + '" /></label>';
+      '<label><span>输出长度方差比</span><input id="ov-out-range" type="number" min="0" max="0.95" step="0.05" placeholder="0 (定长)" value="' + esc(defOutR) + '" /></label>' +
+      '<label><span>Token 长度校准</span><select id="ov-prompt-cal"><option value="off"' + (defCal !== "auto" ? " selected" : "") + '>默认启发式 (off)</option><option value="auto"' + (defCal === "auto" ? " selected" : "") + '>服务端 /tokenize 校准 (auto)</option></select></label>';
   }
   if (isSoak) {
     extra += '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(Number(ex.duration_sec || 300)) + '" /></label>';
@@ -232,6 +236,22 @@ function buildStageTableHtml(atom, draft) {
   '</section>';
 }
 
+function readClampedIntField(id, target, key, minV, maxV, clearOnEmpty) {
+  const el = $(id);
+  if (!el) return;
+  const raw = String(el.value ?? "").trim();
+  if (raw === "" || !Number.isFinite(Number(raw)) || Number(raw) < minV) { if (clearOnEmpty) delete target[key]; return; }
+  target[key] = Math.max(minV, Math.min(maxV, Math.round(Number(raw))));
+}
+
+function readRangeRatioField(id, target, key) {
+  const el = $(id);
+  if (!el) return;
+  const raw = String(el.value ?? "").trim();
+  if (raw !== "" && Number.isFinite(Number(raw)) && Number(raw) >= 0) target[key] = Math.round(Math.min(0.95, Math.max(0, Number(raw))) * 1000) / 1000;
+  else delete target[key];
+}
+
 function readSharedFieldsIntoDraft(atom, draft) {
   const aid = atom.atom_id;
   const eEl = $("ov-engine");
@@ -242,61 +262,30 @@ function readSharedFieldsIntoDraft(atom, draft) {
     if (rv && Number(rv) > 0) draft.extra.request_rate = Number(rv);
     else delete draft.extra.request_rate;
   }
-  const inREl = $("ov-in-range");
-  if (inREl) {
-    const irv = String(inREl.value || "").trim();
-    if (irv && Number(irv) > 0) draft.extra.input_range_ratio = Math.round(Math.min(0.95, Math.max(0, Number(irv))) * 1000) / 1000;
-    else delete draft.extra.input_range_ratio;
-  }
-  const outREl = $("ov-out-range");
-  if (outREl) {
-    const orv = String(outREl.value || "").trim();
-    if (orv && Number(orv) > 0) draft.extra.output_range_ratio = Math.round(Math.min(0.95, Math.max(0, Number(orv))) * 1000) / 1000;
-    else delete draft.extra.output_range_ratio;
-  }
+  readRangeRatioField("ov-in-range", draft.extra, "input_range_ratio");
+  readRangeRatioField("ov-out-range", draft.extra, "output_range_ratio");
+  const calEl = $("ov-prompt-cal");
+  if (calEl && (calEl.value === "auto" || calEl.value === "off")) draft.extra.prompt_length_calibration = calEl.value;
   const gmEl = $("ov-growth-mode");
   if (gmEl && (gmEl.value === "snowball" || gmEl.value === "fixed_budget")) draft.extra.context_growth_mode = gmEl.value;
-  const tdEl = $("ov-turn-delta");
-  if (tdEl) {
-    const tdv = String(tdEl.value || "").trim();
-    if (tdv && Number(tdv) >= 32) draft.extra.turn_delta_tokens = Math.max(32, Math.min(65536, Math.round(Number(tdv))));
-    else delete draft.extra.turn_delta_tokens;
-  }
-  const dEl = $("ov-dur");
-  if (dEl && Number(dEl.value) >= 60) draft.extra.duration_sec = Math.min(86400, Math.round(Number(dEl.value)));
-  const pEl = $("ov-pool-count");
-  if (pEl && String(pEl.value ?? "").trim() !== "" && Number.isFinite(Number(pEl.value))) draft.extra.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
+  const pmEl = $("ov-prefix-mode");
+  if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) draft.extra.session_prefix_mode = pmEl.value;
   const prEl = $("ov-prefix-ratio");
   if (prEl && String(prEl.value ?? "").trim() !== "" && Number.isFinite(Number(prEl.value))) {
     const minRatio = aid === "kv_cache_eviction_thrash" ? 0.3 : 0.1;
     draft.extra.shared_prefix_ratio = Math.round(Math.max(minRatio, Math.min(0.95, Number(prEl.value))) * 100) / 100;
   }
-  const pmEl = $("ov-prefix-mode");
-  if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) draft.extra.session_prefix_mode = pmEl.value;
-  const sysEl = $("ov-sys-tokens");
-  if (sysEl && String(sysEl.value ?? "").trim() !== "" && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
-    draft.extra.shared_system_tokens = Math.max(0, Math.min(32768, Math.round(Number(sysEl.value))));
-  }
-  const tEl = $("ov-turns");
-  if (tEl && Number(tEl.value) >= 1) draft.extra.turns_per_user = Math.max(1, Math.min(50, Math.round(Number(tEl.value))));
-  const sessEl = $("ov-sessions");
-  if (sessEl) {
-    const sv = String(sessEl.value || "").trim();
-    if (sv && Number(sv) >= 1) draft.extra.sessions = Math.max(1, Math.min(256, Math.round(Number(sv))));
-    else delete draft.extra.sessions;
-  }
-  const tpEl = $("ov-tool-pause");
-  if (tpEl && String(tpEl.value || "").trim() !== "" && Number.isFinite(Number(tpEl.value))) {
-    draft.extra.tool_pause_ms = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
-  }
-  const bfEl = $("ov-branch-factor");
-  if (bfEl && Number(bfEl.value) >= 1) draft.extra.branch_factor = Math.max(1, Math.min(32, Math.round(Number(bfEl.value))));
-  const bdEl = $("ov-branch-depth");
-  if (bdEl && Number(bdEl.value) >= 1) draft.extra.branch_depth = Math.max(1, Math.min(16, Math.round(Number(bdEl.value))));
-  const ttftEl = $("ov-slo-ttft");
-  if (ttftEl && Number(ttftEl.value) >= 50) draft.extra.slo_ttft_ms = Math.round(Number(ttftEl.value));
-  const tpotEl = $("ov-slo-tpot");
-  if (tpotEl && Number(tpotEl.value) >= 5) draft.extra.slo_tpot_ms = Math.round(Number(tpotEl.value));
+  readClampedIntField("ov-turn-delta", draft.extra, "turn_delta_tokens", 32, 65536, true);
+  readClampedIntField("ov-dur", draft.extra, "duration_sec", 60, 86400, false);
+  readClampedIntField("ov-pool-count", draft.extra, "pool_count", 2, 64, false);
+  readClampedIntField("ov-sys-tokens", draft.extra, "shared_system_tokens", 0, 32768, false);
+  readClampedIntField("ov-turns", draft.extra, "turns_per_user", 1, 50, false);
+  readClampedIntField("ov-sessions", draft.extra, "sessions", 1, 256, true);
+  readClampedIntField("ov-tool-pause", draft.extra, "tool_pause_ms", 0, 5000, false);
+  readClampedIntField("ov-branch-factor", draft.extra, "branch_factor", 1, 32, false);
+  readClampedIntField("ov-branch-depth", draft.extra, "branch_depth", 1, 16, false);
+  readClampedIntField("ov-slo-ttft", draft.extra, "slo_ttft_ms", 50, 1000000, false);
+  readClampedIntField("ov-slo-tpot", draft.extra, "slo_tpot_ms", 5, 1000000, false);
 }
 
 function generateLadderStages(atom, draft, rawText) {
@@ -400,11 +389,14 @@ function buildCompactSharedExtra(atom, draft) {
   if (ex.request_rate !== undefined && Number(ex.request_rate) > 0 && Number(ex.request_rate) !== Number(tmplEx.request_rate)) {
     out.request_rate = Number(ex.request_rate);
   }
-  if (ex.input_range_ratio !== undefined && Number(ex.input_range_ratio) > 0 && Number(ex.input_range_ratio) !== Number(tmplEx.input_range_ratio ?? 0)) {
+  if (ex.input_range_ratio !== undefined && Math.abs(Number(ex.input_range_ratio) - Number(tmplEx.input_range_ratio ?? 0)) > 1e-6) {
     out.input_range_ratio = Number(ex.input_range_ratio);
   }
-  if (ex.output_range_ratio !== undefined && Number(ex.output_range_ratio) > 0 && Number(ex.output_range_ratio) !== Number(tmplEx.output_range_ratio ?? 0)) {
+  if (ex.output_range_ratio !== undefined && Math.abs(Number(ex.output_range_ratio) - Number(tmplEx.output_range_ratio ?? 0)) > 1e-6) {
     out.output_range_ratio = Number(ex.output_range_ratio);
+  }
+  if (ex.prompt_length_calibration && ex.prompt_length_calibration !== String(tmplEx.prompt_length_calibration ?? "off")) {
+    out.prompt_length_calibration = ex.prompt_length_calibration;
   }
   if (aid === "soak_endurance_stability" && Number(ex.duration_sec) >= 60) {
     const defSoak = recipeId === "soak_24h_unattended" ? 86400 : Number(tmplEx.duration_sec || 300);

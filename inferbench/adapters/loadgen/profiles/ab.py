@@ -8,11 +8,12 @@ from inferbench.adapters.loadgen.httpx_engine import (
     round_robin_route,
 )
 from inferbench.adapters.loadgen.profiles._common import (
-    build_range_rng,
+    build_in_out_range_rngs,
     default_urls,
     pad_prompt_tokens,
     resolve_chars_per_token,
     resolve_range_ratios,
+    resolve_seed,
     sample_token_budget,
 )
 from inferbench.domain.models import StageSpec
@@ -23,11 +24,11 @@ def build_ab_requests(spec: StageSpec) -> list[PlannedRequest]:
     routing = str(spec.extra_params.get("routing", "session-affinity")).lower()
     users = max(1, int(spec.extra_params.get("users", spec.concurrency)))
     base_prompt_tokens = max(64, int(spec.prompt_tokens))
-    seed = int(spec.extra_params.get("seed", 42))
+    seed = resolve_seed(spec, 42)
     domain = str(spec.extra_params.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    rng = build_range_rng(spec, salt="ab")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="ab")
     requests: list[PlannedRequest] = []
 
     for i in range(spec.num_requests):
@@ -37,8 +38,8 @@ def build_ab_requests(spec: StageSpec) -> list[PlannedRequest]:
             if routing == "session-affinity"
             else round_robin_route(i, urls)
         )
-        ptok = sample_token_budget(base_prompt_tokens, in_ratio, rng, minimum=32)
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, rng, minimum=1)
+        ptok = sample_token_budget(base_prompt_tokens, in_ratio, in_rng, minimum=32)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         prompt_seed = f"[AB-{user_id}-req-{i}] Summarize distributed inference topology trade-offs."
         content = pad_prompt_tokens(
             prompt_seed,

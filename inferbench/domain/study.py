@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
@@ -202,8 +203,11 @@ class StudySuiteSpec:
         for fname, raw_r in (("input_range_ratio", self.input_range_ratio), ("output_range_ratio", self.output_range_ratio)):
             if isinstance(raw_r, bool):
                 raise ValueError(f"{fname} must be a finite float in [0.0, 0.95]")
-            r_val = float(0.0 if raw_r is None else raw_r)
-            if not (0.0 <= r_val <= 0.95):
+            try:
+                r_val = float(0.0 if raw_r is None else raw_r)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{fname} must be a finite float in [0.0, 0.95], got {raw_r!r}") from exc
+            if not math.isfinite(r_val) or not (0.0 <= r_val <= 0.95):
                 raise ValueError(f"{fname} must be in [0.0, 0.95], got {raw_r!r}")
             object.__setattr__(self, fname, round(r_val, 4))
         cal_mode = str(self.prompt_length_calibration or "off").strip().lower()
@@ -298,8 +302,8 @@ class StudySuiteSpec:
             steady_state_window_mode=str(src.get("steady_state_window_mode", "off") or "off"),
             steady_state_trim_pct=float(src.get("steady_state_trim_pct", 0.0) or 0.0),
             open_loop_unbounded=bool(src.get("open_loop_unbounded", False)),
-            input_range_ratio=float(src.get("input_range_ratio", 0.0) or 0.0),
-            output_range_ratio=float(src.get("output_range_ratio", 0.0) or 0.0),
+            input_range_ratio=0.0 if src.get("input_range_ratio") is None else src["input_range_ratio"],
+            output_range_ratio=0.0 if src.get("output_range_ratio") is None else src["output_range_ratio"],
             prompt_length_calibration=str(src.get("prompt_length_calibration", "off") or "off"),
             context_growth_mode=str(src.get("context_growth_mode", "fixed_budget") or "fixed_budget"),
         )

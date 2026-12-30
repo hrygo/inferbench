@@ -190,9 +190,10 @@ def calibrate_stage_spec(
         DOMAIN_HEURISTIC_CHARS_PER_TOKEN,
         build_deterministic_corpus,
         default_urls,
+        resolve_seed,
     )
 
-    seed = int(extra.get("seed", 42) or 42)
+    seed = resolve_seed(spec, 42)
     sample_text = build_deterministic_corpus(
         192,
         seed=seed,
@@ -218,7 +219,7 @@ def calibrate_stage_spec(
     )
     if token_count is not None and token_count > 0:
         raw_cpt = len(sample_text) / float(token_count)
-        cpt = round(min(8.0, max(1.0, raw_cpt)), 4)
+        cpt = round(min(12.0, max(0.5, raw_cpt)), 4)
         extra["_calibrated_chars_per_token"] = cpt
         meta = {
             "mode": "auto",

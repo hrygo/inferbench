@@ -18,9 +18,10 @@ from inferbench.adapters.loadgen.profiles._common import (
     build_deterministic_corpus as _build_repo_context,
 )
 from inferbench.adapters.loadgen.profiles._common import (
-    build_range_rng,
+    build_in_out_range_rngs,
     resolve_chars_per_token,
     resolve_range_ratios,
+    resolve_seed,
     sample_token_budget,
 )
 from inferbench.adapters.loadgen.profiles._common import (
@@ -42,17 +43,17 @@ def build_embedding_rerank_requests(spec: StageSpec) -> list[PlannedRequest]:
         mode = "mixed"
     batch_size = max(1, min(64, int(extra.get("batch_size", 4) or 4)))
     rerank_docs = max(2, min(64, int(extra.get("rerank_docs", 8) or 8)))
-    seed = int(extra.get("seed", 61))
+    seed = resolve_seed(spec, 61)
     domain = str(extra.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, _ = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="embedding_rerank")
+    in_rng, _ = build_in_out_range_rngs(spec, salt="embedding_rerank")
     total = max(1, int(spec.num_requests))
     base_ptok = spec.prompt_tokens or 256
 
     requests: list[PlannedRequest] = []
     for i in range(total):
-        req_ptok = sample_token_budget(base_ptok, in_ratio, range_rng, minimum=32)
+        req_ptok = sample_token_budget(base_ptok, in_ratio, in_rng, minimum=32)
         use_rerank = (mode == "rerank") or (mode == "mixed" and (i % 2 == 1))
         url = round_robin_route(i, urls)
         if use_rerank:
@@ -127,17 +128,17 @@ def build_disaggregated_pd_transfer_requests(spec: StageSpec) -> list[PlannedReq
     urls = _default_urls(spec)
     extra = spec.extra_params or {}
     phase = str(extra.get("pd_phase", "mixed")).strip().lower()
-    seed = int(extra.get("seed", 67))
+    seed = resolve_seed(spec, 67)
     domain = str(extra.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="disaggregated_pd")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="disaggregated_pd")
     total = max(1, int(spec.num_requests))
     base_tokens = max(128, int(spec.prompt_tokens or 4096))
 
     requests: list[PlannedRequest] = []
     for i in range(total):
-        ptok = sample_token_budget(base_tokens, in_ratio, range_rng, minimum=64)
+        ptok = sample_token_budget(base_tokens, in_ratio, in_rng, minimum=64)
         is_kv_transfer = (
             phase == "kv_transfer_short_out"
             or (phase not in ("decode_pool_bandwidth",) and (i % 2 == 0))
@@ -146,14 +147,14 @@ def build_disaggregated_pd_transfer_requests(spec: StageSpec) -> list[PlannedReq
             ctx = _build_repo_context(ptok, seed=seed + i * 13, salt=f"pd-kv-{i}", domain=domain, chars_per_token=cpt)
             content = f"{ctx}\n\n# PD KV transfer probe {i}\nEmit a concise one-line status."
             base_max_tok = int(extra.get("kv_transfer_max_tokens", min(16, spec.max_tokens or 16)) or 16)
-            max_tok = sample_token_budget(base_max_tok, out_ratio, range_rng, minimum=1)
+            max_tok = sample_token_budget(base_max_tok, out_ratio, out_rng, minimum=1)
             tid = "pd_kv_transfer"
             req_phase = "kv_transfer_short_out"
         else:
             ctx = _build_repo_context(ptok, seed=seed + i * 19, salt=f"pd-dec-{i}", domain=domain, chars_per_token=cpt)
             content = f"{ctx}\n\n# PD decode bandwidth probe {i}\nWrite a detailed architecture walkthrough."
             base_max_tok = int(extra.get("decode_pool_max_tokens", max(256, spec.max_tokens or 512)) or 512)
-            max_tok = sample_token_budget(base_max_tok, out_ratio, range_rng, minimum=1)
+            max_tok = sample_token_budget(base_max_tok, out_ratio, out_rng, minimum=1)
             tid = "pd_decode_pool"
             req_phase = "decode_pool_bandwidth"
         requests.append(
@@ -173,11 +174,11 @@ def build_slo_knee_point_finder_requests(spec: StageSpec) -> list[PlannedRequest
     """Build representative open-loop probe requests for one SLO knee binary-search step."""
     urls = _default_urls(spec)
     extra = spec.extra_params or {}
-    seed = int(extra.get("seed", 73))
+    seed = resolve_seed(spec, 73)
     domain = str(extra.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="slo_knee")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="slo_knee")
     total = max(1, int(spec.num_requests))
     base_tokens = max(64, int(spec.prompt_tokens or 4096))
     slo_ttft_ms = float(extra.get("slo_ttft_ms", 2000.0) or 2000.0)
@@ -186,8 +187,8 @@ def build_slo_knee_point_finder_requests(spec: StageSpec) -> list[PlannedRequest
 
     requests: list[PlannedRequest] = []
     for i in range(total):
-        ptok = sample_token_budget(base_tokens, in_ratio, range_rng, minimum=32)
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        ptok = sample_token_budget(base_tokens, in_ratio, in_rng, minimum=32)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         ctx = _build_repo_context(ptok, seed=seed + i * 11, salt=f"slo-knee-{i}", domain=domain, chars_per_token=cpt)
         content = f"{ctx}\n\n# SLO knee probe {i}\nSummarize bottlenecks and recommend next tuning knob."
         requests.append(
@@ -221,11 +222,11 @@ def build_multi_lora_adapter_switch_requests(spec: StageSpec) -> list[PlannedReq
     if strategy not in ("uniform", "zipf"):
         strategy = "zipf"
     alpha = max(0.5, float(extra.get("zipf_alpha", 1.2) or 1.2))
-    seed = int(extra.get("seed", 71))
+    seed = resolve_seed(spec, 71)
     domain = str(extra.get("corpus_domain") or "code").strip().lower()
     cpt = resolve_chars_per_token(spec)
     in_ratio, out_ratio = resolve_range_ratios(spec)
-    range_rng = build_range_rng(spec, salt="multi_lora")
+    in_rng, out_rng = build_in_out_range_rngs(spec, salt="multi_lora")
     rng = random.Random(seed)
     total = max(1, int(spec.num_requests))
     base_tokens = max(64, int(spec.prompt_tokens or 2048))
@@ -240,8 +241,8 @@ def build_multi_lora_adapter_switch_requests(spec: StageSpec) -> list[PlannedReq
         chosen = adapters[idx]
         is_switch = prev_idx is not None and idx != prev_idx
         prev_idx = idx
-        ptok = sample_token_budget(base_tokens, in_ratio, range_rng, minimum=32)
-        mtok = sample_token_budget(spec.max_tokens, out_ratio, range_rng, minimum=1)
+        ptok = sample_token_budget(base_tokens, in_ratio, in_rng, minimum=32)
+        mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
         ctx = _build_repo_context(ptok, seed=seed + i * 7, salt=f"lora-{idx}-{i}", domain=domain, chars_per_token=cpt)
         content = f"{ctx}\n\n# LoRA adapter request {i} ({chosen})\nProduce a concise technical review."
         requests.append(

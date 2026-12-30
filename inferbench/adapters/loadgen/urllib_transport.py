@@ -511,8 +511,10 @@ def execute_urllib(
                     return False
                 if acc is not None:
                     acc.record(tr)
-                with trace_lock:
-                    traces.append(tr)
+                if trace_writer is None:
+                    with trace_lock:
+                        if acc is None or len(traces) < MAX_IN_MEMORY_TRACES:
+                            traces.append(tr)
                 return _record_cb(tr)
 
             def _run_causal_turn(req: PlannedRequest) -> bool:
@@ -521,8 +523,10 @@ def execute_urllib(
                     return False
                 if acc is not None:
                     acc.record(tr)
-                with trace_lock:
-                    traces.append(tr)
+                if trace_writer is None:
+                    with trace_lock:
+                        if acc is None or len(traces) < MAX_IN_MEMORY_TRACES:
+                            traces.append(tr)
                 return _record_cb(tr)
 
             execute_causal_sessions_urllib(

@@ -296,8 +296,11 @@ class ExperimentStudyRunner:
         subset = arm.role == ArmRole.QUALITY_ANCHOR and bool(arm.lightweight_atoms)
         enriched.setdefault("suite_checksum", study.suite_spec.subset_checksum(list(arm.lightweight_atoms)) if subset else study.suite_spec.suite_checksum)
         extra = dict(enriched.get("extra") or {})
-        for stage in summary.get("stages") or []:
-            metrics = stage.get("metrics") if isinstance(stage, Mapping) else None
+        cal_by_stage: dict[str, dict[str, Any]] = {}
+        for idx, stage in enumerate(summary.get("stages") or []):
+            if not isinstance(stage, Mapping):
+                continue
+            metrics = stage.get("metrics")
             stage_extra = metrics.get("extra") if isinstance(metrics, Mapping) else None
             if not isinstance(stage_extra, Mapping):
                 continue
@@ -307,7 +310,19 @@ class ExperimentStudyRunner:
                     extra.setdefault(key, value)
             tok_cal = stage_extra.get("token_calibration")
             if isinstance(tok_cal, Mapping) and tok_cal:
-                extra.setdefault("token_calibration", dict(tok_cal))
+                cal_dict = dict(tok_cal)
+                extra.setdefault("token_calibration", cal_dict)
+                raw_name = stage.get("stage_name")
+                raw_seq = stage.get("seq_no")
+                base_key = (
+                    str(raw_name)
+                    if raw_name not in (None, "")
+                    else (str(raw_seq) if raw_seq is not None and not isinstance(raw_seq, bool) else f"stage_{idx}")
+                )
+                stage_key = base_key if base_key not in cal_by_stage else f"{base_key}#{idx}"
+                cal_by_stage[stage_key] = cal_dict
+        if cal_by_stage:
+            extra.setdefault("token_calibration_by_stage", cal_by_stage)
         if extra:
             enriched["extra"] = extra
         if self._arm_metadata is not None:
