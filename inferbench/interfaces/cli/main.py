@@ -28,6 +28,7 @@ from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
 from inferbench.interfaces.cli.cmd_mirror import register_mirror_subparsers
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
 from inferbench.interfaces.cli.cmd_skills import register_skills_subparsers
+from inferbench.interfaces.cli.cmd_storage import register_storage_subparsers
 from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
@@ -711,6 +712,7 @@ def build_parser() -> argparse.ArgumentParser:
     register_atoms_subparsers(sub)
     register_study_subparsers(sub)
     register_mirror_subparsers(sub)
+    register_storage_subparsers(sub)
     register_setup_subparser(sub)
     register_skills_subparsers(sub)
 

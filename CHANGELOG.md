@@ -14,6 +14,9 @@
 ### 修复
 - **实验与阶段名称全视图中文化与前端单一真源收敛**：在 `app-blueprint.js` 抽离统一的 `InferBenchStageDisplay`（含全局目录缓存、`onCatalogReady` 订阅与声明式 `DYNAMIC_STAGE_RULES` 动态后缀解析），统一 Study 实时任务横幅、方案臂/记分卡/阶段过滤、聚合向导、离线 Study、运行列表、观测、缓存清理条与活动流中的中文实验与阶段展示（原始 `stage_name` 保留于接口、存储与悬停提示中以便追溯）；后端在 `LiveRunTracker`、阶段 SSE 事件与 Study 记分卡中保留真实 `atom_id`，并将组合实验、预设及 Study S4 复核的默认实验名称中文化。
 
+### 变更
+- **控制面本地文件产物生命周期治理与四重引用完整性保护（#210）**：新增纯领域策略与报告模型 `domain/retention_policy.py`（`StorageRetentionPolicy`、`ProtectedRunSet`、`StorageGCReport` 及节点归属解析器）、端口 `StorageLifecycleRepoPort`、SQLite 仓储 `SqliteStorageLifecycleRepo` 与应用层回收器 `StorageGarbageCollector`（`application/storage_gc.py` + `storage_gc_domains.py`），接入 `FleetObservabilityService` 5 分钟后台维护周期与本地 CLI `inferbench storage status|gc`（支持 `--dry-run`、`.env` `INFERBENCH_*` 阈值及低磁盘水位告警）；对 `artifacts/_preflight/` 实施按节点保留最近 N 份、TTL 与容量配额并在 `MirrorExporter` 预览与打包中按目标节点域（含 `service_id` 成员节点）过滤仅携带每节点最新 N（默认 `1`）份快照；对 `exports/` 实施 TTL、条数与容量配额及磁盘缺失自愈，采用最新优先配额窗口防止旧受保护产物饿死新产物，回收前先清理过期 `.staging/` 硬链接并原子将 `control_exports` 与内存缓存流转为 `status="expired"`（清空死链 `download_url`，下载与二次暂存统一返回 HTTP `410 Gone`）；对 `artifacts/<experiment_id>/<run_id>/` 实施非终态实验/任务、活跃节点/设备租约、未归档 Study（`status != ARCHIVED`）及在途镜像导出的四重引用保护，仅裁剪冷流原始日志 `*.jsonl.gz` 而完整保留 SQLite 账本与 `.json` 摘要/环境快照。
+
 ## 2.4.0 — 2026-12-29
 
 ### 新增
