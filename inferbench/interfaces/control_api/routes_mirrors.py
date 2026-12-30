@@ -111,7 +111,21 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
         out = dict(rec)
         out.setdefault("stage_label", str(out.get("stage") or ""))
         if out.get("status") == "completed":
-            out.setdefault("download_url", f"/v1/mirrors/exports/{export_id}/download")
+            exports_root = service.exports_dir.resolve()
+            raw_archive = str(out.get("archive_path") or "")
+            target = Path(raw_archive).resolve() if raw_archive else None
+            if target is not None and target.is_relative_to(exports_root) and not target.is_file():
+                out = dict(service.expire_missing_mirror_export(export_id))
+                out.setdefault("stage_label", str(out.get("stage") or ""))
+                out.pop("download_url", None)
+            elif raw_archive == "":
+                out = dict(service.expire_missing_mirror_export(export_id))
+                out.setdefault("stage_label", str(out.get("stage") or ""))
+                out.pop("download_url", None)
+            else:
+                out.setdefault("download_url", f"/v1/mirrors/exports/{export_id}/download")
+        else:
+            out.pop("download_url", None)
         return out
 
     def _download_export_impl(export_id: str) -> FileResponse:
@@ -119,12 +133,22 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             rec = service.get_mirror_export(export_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if rec.get("status") != "completed":
-            raise HTTPException(status_code=409, detail=f"Mirror export not ready: {rec.get('status')}")
+        status = str(rec.get("status") or "")
+        if status == "expired":
+            raise HTTPException(status_code=410, detail=f"Mirror export expired and archive reclaimed: {export_id}")
+        if status != "completed":
+            raise HTTPException(status_code=409, detail=f"Mirror export not ready: {status}")
         exports_root = service.exports_dir.resolve()
-        target = Path(str(rec.get("archive_path") or "")).resolve()
-        if not target.is_relative_to(exports_root) or not target.is_file():
+        raw_archive = str(rec.get("archive_path") or "")
+        if not raw_archive:
+            service.expire_missing_mirror_export(export_id)
+            raise HTTPException(status_code=410, detail=f"Mirror export expired and archive reclaimed: {export_id}")
+        target = Path(raw_archive).resolve()
+        if not target.is_relative_to(exports_root):
             raise HTTPException(status_code=404, detail="Mirror archive not found on disk")
+        if not target.is_file():
+            service.expire_missing_mirror_export(export_id)
+            raise HTTPException(status_code=410, detail=f"Mirror export expired and archive reclaimed: {export_id}")
         sha = str(rec.get("sha256") or "") or _file_sha256(target)
         return FileResponse(
             path=str(target),
@@ -160,6 +184,8 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
         if export_id:
             try:
                 return await service.stage_mirror_from_export(str(export_id).strip())
+            except MirrorStageGoneError as exc:
+                raise HTTPException(status_code=410, detail=str(exc)) from exc
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except (MirrorValidationError, ValueError) as exc:

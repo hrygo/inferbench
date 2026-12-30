@@ -159,36 +159,81 @@ class SqliteMirrorStageRepo:
         now_iso: str | None = None,
         part_max_age_sec: int = 1800,
     ) -> int:
-        if not staging_dir.exists() or not staging_dir.is_dir():
-            return 0
-        now_dt = _parse_iso(now_iso or _utc_now_iso()) or datetime.now(timezone.utc)
+        now_str = now_iso or _utc_now_iso()
+        now_dt = _parse_iso(now_str) or datetime.now(timezone.utc)
         now_epoch = now_dt.timestamp()
         reaped = 0
-        with self._connect() as conn:
-            stage_map: dict[str, tuple[str, datetime | None]] = {}
-            for row in conn.execute("SELECT staged_token, status, expires_at FROM mirror_import_stages").fetchall():
-                stage_map[str(row["staged_token"])] = (str(row["status"]), _parse_iso(str(row["expires_at"] or "")))
-        for path in staging_dir.glob("*.tar.gz"):
-            token = path.name[:-7] if path.name.endswith(".tar.gz") else path.stem
-            info = stage_map.get(token)
-            should_remove = info is None
-            if info is not None:
-                status, exp_dt = info
-                should_remove = status in ("committed", "expired") or (status == "staged" and (exp_dt is None or exp_dt <= now_dt))
-            if should_remove:
+        resolved_dir = staging_dir.resolve() if staging_dir.exists() else None
+        stage_map: dict[str, tuple[str, datetime | None]] = {}
+        with self._write_lock, self._connect() as conn:
+            for row in conn.execute(
+                "SELECT staged_token, status, expires_at, file_path FROM mirror_import_stages"
+            ).fetchall():
+                tok = str(row["staged_token"])
+                st = str(row["status"])
+                exp_dt = _parse_iso(str(row["expires_at"] or ""))
+                fpath = str(row["file_path"] or "")
+                if st == "staged" and (exp_dt is None or exp_dt <= now_dt):
+                    conn.execute(
+                        "UPDATE mirror_import_stages SET status = 'expired', file_path = '', updated_at = ? "
+                        "WHERE staged_token = ? AND status = 'staged'",
+                        (now_str, tok),
+                    )
+                    st = "expired"
+                    if fpath:
+                        try:
+                            fp = Path(fpath)
+                            if (
+                                not fp.is_symlink()
+                                and fp.is_file()
+                                and (resolved_dir is None or fp.resolve().is_relative_to(resolved_dir))
+                            ):
+                                fp.unlink()
+                                reaped += 1
+                        except OSError:
+                            pass
+                stage_map[tok] = (st, exp_dt)
+
+        if not staging_dir.exists() or not staging_dir.is_dir():
+            return reaped
+
+        orphan_grace_sec = 0 if part_max_age_sec <= 0 else max(part_max_age_sec, 300)
+        for entry in list(staging_dir.iterdir()):
+            if entry.is_symlink():
+                continue
+            name = entry.name
+            if name.endswith(".tar.gz"):
                 try:
-                    path.unlink()
-                    reaped += 1
+                    if not entry.is_file():
+                        continue
+                    st_meta = entry.stat()
+                except OSError:
+                    continue
+                token = name[:-7]
+                info = stage_map.get(token)
+                if info is None:
+                    should_remove = orphan_grace_sec <= 0 or (now_epoch - st_meta.st_mtime) >= orphan_grace_sec
+                else:
+                    status, exp_dt = info
+                    should_remove = status in ("committed", "expired") or (
+                        status == "staged" and (exp_dt is None or exp_dt <= now_dt)
+                    )
+                if should_remove:
+                    try:
+                        entry.unlink()
+                        reaped += 1
+                    except OSError:
+                        pass
+            elif name.endswith(".part"):
+                try:
+                    if not entry.is_file():
+                        continue
+                    age_sec = now_epoch - entry.stat().st_mtime
+                    if part_max_age_sec <= 0 or age_sec >= part_max_age_sec:
+                        entry.unlink()
+                        reaped += 1
                 except OSError:
                     pass
-        for part_path in staging_dir.glob("*.part"):
-            try:
-                age_sec = now_epoch - part_path.stat().st_mtime
-                if part_max_age_sec <= 0 or age_sec >= part_max_age_sec:
-                    part_path.unlink()
-                    reaped += 1
-            except OSError:
-                pass
         return reaped
 
     @staticmethod

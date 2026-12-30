@@ -7,7 +7,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from inferbench.application.atom_catalog import compose_experiment_spec
+from inferbench.application.atom_catalog import ATOM_CATALOG, compose_experiment_spec
+from inferbench.domain.cache_cleanup import is_summary_stage_cold
 from inferbench.domain.models import ActorKind
 from inferbench.domain.study import ArmRole, ArmStatus, ArmVerdict, StudyArm, StudyArmRun, utc_now
 from inferbench.ports.errors import OptimisticLockError
@@ -101,10 +102,22 @@ class ExperimentStudyRunner:
                 time.sleep(0.02)
         raise RuntimeError(f"could not attach StudyArmRun after concurrent updates: {last}")
 
+    @staticmethod
+    def _suite_has_cold_stage(atom_ids: list[str]) -> bool:
+        for aid in atom_ids:
+            atom = ATOM_CATALOG.get(aid)
+            if atom is None:
+                continue
+            for tmpl in atom.stage_templates:
+                if is_summary_stage_cold({"stage_name": tmpl.stage_suffix, "extra_params": tmpl.extra_params}):
+                    return True
+        return False
+
     def _build_compose_kwargs(self, study: Any, arm: StudyArm) -> dict[str, Any]:
         suite = study.suite_spec
         subset = arm.role == ArmRole.QUALITY_ANCHOR and bool(arm.lightweight_atoms)
         atom_ids = list(arm.lightweight_atoms) if subset else list(suite.atoms)
+        has_cold = self._suite_has_cold_stage(atom_ids)
         invariants = dict(study.common_invariants or {})
         load_mode = str(invariants.get("load_mode") or "remote")
         exec_policy: dict[str, Any] = {
@@ -117,6 +130,7 @@ class ExperimentStudyRunner:
                 "steady_state_window_mode",
                 "steady_state_trim_pct",
                 "open_loop_unbounded",
+                "cache_cleanup_enabled",
                 "input_range_ratio",
                 "output_range_ratio",
                 "prompt_length_calibration",
@@ -132,6 +146,19 @@ class ExperimentStudyRunner:
                 or sk.startswith(("cache_cleanup_", "open_loop_"))
             ):
                 exec_policy[sk] = v
+        if "cache_cleanup_enabled" in invariants:
+            raw_cc = invariants.get("cache_cleanup_enabled")
+            cc_enabled = raw_cc if isinstance(raw_cc, bool) else str(raw_cc).strip().lower() in ("1", "true", "yes", "on")
+            if cc_enabled:
+                exec_policy.setdefault("cache_cleanup_mode", "before_cold_stage" if has_cold else "between_atoms")
+                if has_cold and str(exec_policy.get("cache_cleanup_cold_verification") or "auto").strip().lower() == "auto":
+                    exec_policy["cache_cleanup_cold_verification"] = "lenient"
+            else:
+                exec_policy.setdefault("cache_cleanup_mode", "off")
+                exec_policy.setdefault("cache_cleanup_cold_verification", "off")
+        if str(exec_policy.get("cache_cleanup_cold_verification") or "").strip().lower() == "auto":
+            cc_on = str(exec_policy.get("cache_cleanup_mode") or "off").strip().lower() != "off"
+            exec_policy["cache_cleanup_cold_verification"] = "lenient" if (has_cold and cc_on) else "off"
         ss_mode = getattr(suite, "steady_state_window_mode", "off")
         if ss_mode != "off":
             exec_policy["steady_state_window_mode"] = ss_mode

@@ -210,6 +210,19 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_support.py",
             INFERBENCH_ROOT / "domain" / "upgrade.py",
             INFERBENCH_ROOT / "domain" / "versioning.py",
+            INFERBENCH_ROOT / "domain" / "retention_policy.py",
+            INFERBENCH_ROOT / "ports" / "storage.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "storage_lifecycle_repo.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "mirror_stage_repo.py",
+            INFERBENCH_ROOT / "application" / "storage_gc.py",
+            INFERBENCH_ROOT / "application" / "storage_gc_domains.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_storage.py",
+            INFERBENCH_ROOT / "domain" / "cache_cleanup.py",
+            INFERBENCH_ROOT / "adapters" / "analysis" / "cold_ab_guard.py",
+            INFERBENCH_ROOT / "adapters" / "transport" / "engine_cache_cleaner.py",
+            INFERBENCH_ROOT / "adapters" / "transport" / "cold_reset_probe.py",
+            INFERBENCH_ROOT / "application" / "cache_cleanup.py",
+            INFERBENCH_ROOT / "application" / "cold_reset_acceptance.py",
         ]
         # Every web UI app module shares the same LOC ceiling, including any
         # newly added app-*.js helper modules.
