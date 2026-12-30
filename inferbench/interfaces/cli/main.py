@@ -156,7 +156,13 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
         allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
-        telemetry_idle_interval_sec=float(args.telemetry_idle_interval),
+        telemetry_idle_interval_sec=float(
+            getattr(
+                args,
+                "telemetry_idle_interval",
+                os.environ.get("INFERBENCH_TELEMETRY_IDLE_INTERVAL_SEC", "15.0"),
+            )
+        ),
         auto_start_sampler=not bool(args.no_auto_sampler),
         control_url=control_url,
         install_root=getattr(args, "install_root", "") or None,
