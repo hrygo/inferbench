@@ -23,6 +23,23 @@ from inferbench.adapters.loadgen.profiles._common import (
 from inferbench.domain.models import StageSpec
 
 
+def _parse_positive_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    try:
+        val = int(float(raw)) if isinstance(raw, (int, float)) and math.isfinite(float(raw)) else int(str(raw).strip())
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return val if val > 0 else None
+
+
+def _estimate_messages_tokens(messages: list[dict[str, str]], cpt: float) -> int:
+    total_chars = sum(len(m.get("content", "")) for m in messages)
+    return max(1, int(round(total_chars / cpt)) + 4 * len(messages))
+
+
 def _build_session_turn_pairs(
     *,
     total_requests: int,
@@ -153,11 +170,14 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
     )
 
     if growth_mode == "snowball":
-        raw_delta = spec.extra_params.get("turn_delta_tokens")
+        parsed_delta = _parse_positive_int(spec.extra_params.get("turn_delta_tokens"))
+        max_ctx_tokens = _parse_positive_int(
+            spec.extra_params.get("max_context_tokens", spec.extra_params.get("max_model_len"))
+        )
         growth_budget = max(32 * turns_per_user, prompt_tokens - root_tokens)
         base_delta_tokens = (
-            max(32, int(raw_delta))
-            if raw_delta is not None and int(raw_delta or 0) > 0
+            max(32, parsed_delta)
+            if parsed_delta is not None
             else max(32, growth_budget // max(1, turns_per_user))
         )
         frozen_histories: list[list[dict[str, str]]] = [[] for _ in range(slot_count)]
@@ -186,6 +206,7 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
                 base_msgs = list(frozen_histories[session_idx])
 
             turn_delta = sample_token_budget(base_delta_tokens, in_ratio, in_rng, minimum=32)
+            mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
             user_tokens = max(16, int(round(turn_delta * 0.65)))
             reply_tokens = max(16, turn_delta - user_tokens)
             user_msg = _pad_prompt_tokens(
@@ -204,15 +225,21 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
                 domain=domain,
                 chars_per_token=cpt,
             )
+            if max_ctx_tokens is not None:
+                input_ceiling = max(root_tokens + 64, max_ctx_tokens - mtok)
+                while len(base_msgs) >= 3 and _estimate_messages_tokens(
+                    [*base_msgs, {"role": "user", "content": user_msg}], cpt
+                ) > input_ceiling:
+                    del base_msgs[1:3]
+                    if len(frozen_histories[session_idx]) >= 3:
+                        del frozen_histories[session_idx][1:3]
             messages = [*base_msgs, {"role": "user", "content": user_msg}]
             if nocache and not frozen_histories[session_idx]:
                 frozen_histories[session_idx].append({"role": "system", "content": base_msgs[0]["content"]})
             frozen_histories[session_idx].append({"role": "user", "content": user_msg})
             frozen_histories[session_idx].append({"role": "assistant", "content": synth_reply})
 
-            total_chars = sum(len(m["content"]) for m in messages)
-            est_tokens = max(1, int(round(total_chars / cpt)) + 4 * len(messages))
-            mtok = sample_token_budget(spec.max_tokens, out_ratio, out_rng, minimum=1)
+            est_tokens = _estimate_messages_tokens(messages, cpt)
             user_id = f"coding_session_{session_idx:03d}"
             payload = {
                 "model": spec.model,

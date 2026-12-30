@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
@@ -22,7 +25,31 @@ _PROSE_DEFAULT_PROFILES: frozenset[str] = frozenset(
     {"conversation_replay"}
 )
 
+_CACHE_MAX_ENTRIES = 128
+_CACHE_TTL_SEC = 300.0
+_CACHE_LOCK = threading.Lock()
+_CALIBRATION_CACHE: OrderedDict[tuple[str, str, str, int, str], tuple[float, int | None, str]] = OrderedDict()
+
 TokenizePostFn = Callable[[str, dict[str, Any], dict[str, str], float], tuple[int, str]]
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP 3xx redirects so Authorization headers cannot leak cross-origin."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+_TOKENIZE_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
+
+
+def clear_tokenize_calibration_cache() -> None:
+    """Clear in-memory ``/tokenize`` probe cache (used by tests or forced re-probes)."""
+    with _CACHE_LOCK:
+        _CALIBRATION_CACHE.clear()
 
 
 def infer_profile_corpus_domain(resolved_profile: str, spec: StageSpec) -> str:
@@ -31,6 +58,9 @@ def infer_profile_corpus_domain(resolved_profile: str, spec: StageSpec) -> str:
     explicit = str(extra.get("corpus_domain") or "").strip().lower()
     if explicit in ("code", "prose", "cjk"):
         return explicit
+    lang = str(extra.get("corpus_lang") or extra.get("lang") or "").strip().lower()
+    if lang.startswith(("zh", "cjk", "ja", "ko")):
+        return "cjk"
     if resolved_profile in _PROSE_DEFAULT_PROFILES:
         return "prose"
     return "code"
@@ -66,7 +96,7 @@ def _default_post_tokenize_json(
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=max(0.05, timeout_sec)) as resp:  # noqa: S310
+        with _TOKENIZE_OPENER.open(req, timeout=max(0.05, timeout_sec)) as resp:  # noqa: S310
             status = int(getattr(resp, "status", 200) or 200)
             raw_bytes = resp.read(65_536)
             text = (
@@ -208,15 +238,41 @@ def calibrate_stage_spec(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    post_fn = post_json_fn or _default_post_tokenize_json
-    token_count, err_reason = _probe_server_tokenize(
-        base_url=base_url,
-        model=spec.model,
-        sample_text=sample_text,
-        headers=headers,
-        timeout_sec=timeout_sec,
-        post_fn=post_fn,
-    )
+    use_cache = post_json_fn is None and bool(base_url) and not bool(extra.get("_disable_tokenize_cache"))
+    auth_fp = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16] if api_key else ""
+    cache_key = (base_url, str(spec.model), domain, int(seed), auth_fp)
+    token_count: int | None = None
+    err_reason = ""
+    cache_hit = False
+    if use_cache:
+        now_mono = time.monotonic()
+        with _CACHE_LOCK:
+            cached = _CALIBRATION_CACHE.get(cache_key)
+            if cached is not None:
+                ts_mono, c_tok, c_err = cached
+                if (now_mono - ts_mono) <= _CACHE_TTL_SEC:
+                    _CALIBRATION_CACHE.move_to_end(cache_key)
+                    token_count, err_reason, cache_hit = c_tok, c_err, True
+                else:
+                    _CALIBRATION_CACHE.pop(cache_key, None)
+
+    if not cache_hit:
+        post_fn = post_json_fn or _default_post_tokenize_json
+        token_count, err_reason = _probe_server_tokenize(
+            base_url=base_url,
+            model=spec.model,
+            sample_text=sample_text,
+            headers=headers,
+            timeout_sec=timeout_sec,
+            post_fn=post_fn,
+        )
+        if use_cache:
+            with _CACHE_LOCK:
+                _CALIBRATION_CACHE[cache_key] = (time.monotonic(), token_count, err_reason)
+                _CALIBRATION_CACHE.move_to_end(cache_key)
+                while len(_CALIBRATION_CACHE) > _CACHE_MAX_ENTRIES:
+                    _CALIBRATION_CACHE.popitem(last=False)
+
     if token_count is not None and token_count > 0:
         raw_cpt = len(sample_text) / float(token_count)
         cpt = round(min(12.0, max(0.5, raw_cpt)), 4)
@@ -229,6 +285,8 @@ def calibrate_stage_spec(
             "sample_chars": len(sample_text),
             "sample_tokens": token_count,
         }
+        if cache_hit:
+            meta["cached"] = True
         return replace(spec, extra_params=extra), meta
 
     fallback_cpt = round(
@@ -243,12 +301,15 @@ def calibrate_stage_spec(
         "domain": domain,
         "fallback_reason": err_reason or "tokenize_unavailable",
     }
+    if cache_hit:
+        meta["cached"] = True
     return replace(spec, extra_params=extra), meta
 
 
 __all__ = [
     "TokenizePostFn",
     "calibrate_stage_spec",
+    "clear_tokenize_calibration_cache",
     "extract_tokenize_count",
     "infer_profile_corpus_domain",
 ]

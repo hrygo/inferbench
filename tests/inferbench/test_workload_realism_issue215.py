@@ -1649,6 +1649,139 @@ if (compact.output_range_ratio !== 0.35) throw new Error("out ratio mismatch");
         res_dup = guard.compare(b_dup, c_dup, arm_id="A1")
         self.assertTrue(any(w.code == COMPARABILITY_CALIBRATION_MISMATCH and "stage dup_probe " in w.message for w in res_dup.warnings))
 
+    def test_tokenize_cache_redirect_block_cjk_lang_and_snowball_context_cap(self) -> None:
+        from inferbench.adapters.loadgen.token_calibration import (
+            clear_tokenize_calibration_cache,
+            infer_profile_corpus_domain,
+        )
+
+        # 1) corpus_lang="zh-CN" auto-selects "cjk" domain heuristic
+        zh_spec = StageSpec(
+            seq_no=1,
+            stage_name="zh_cal",
+            node_id="n1",
+            profile="smoke",
+            model="m",
+            target_urls=(_stub_endpoint(),),
+            prompt_tokens=512,
+            extra_params={"prompt_length_calibration": "auto", "corpus_lang": "zh-CN"},
+        )
+        self.assertEqual(infer_profile_corpus_domain("smoke", zh_spec), "cjk")
+        _, zh_meta = calibrate_stage_spec(
+            zh_spec,
+            resolved_profile="smoke",
+            post_json_fn=lambda *_a: (404, "not found"),
+        )
+        assert zh_meta is not None
+        self.assertEqual(zh_meta["domain"], "cjk")
+        self.assertEqual(zh_meta["chars_per_token"], 1.8)
+
+        # 2) In-memory opener check: TTL cache avoids redundant HTTP probes across stages,
+        #    and _NoRedirectHandler blocks HTTP 302 without leaking Authorization headers.
+        import email.message
+        import io
+        import urllib.error
+        import urllib.request
+
+        from inferbench.adapters.loadgen import token_calibration as tc_mod
+
+        self.assertIsNone(
+            tc_mod._NoRedirectHandler().redirect_request(None, None, 302, "Found", {}, "http://evil.invalid")
+        )
+        clear_tokenize_calibration_cache()
+        tok_hits = 0
+
+        class _FakeResp:
+            def __init__(self, status: int, data: bytes) -> None:
+                self.status = status
+                self._fp = io.BytesIO(data)
+
+            def read(self, n: int = -1) -> bytes:
+                return self._fp.read(n)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_e: object) -> None:
+                self._fp.close()
+
+        class _FakeOpener:
+            def open(self, req: urllib.request.Request, timeout: float = 2.0) -> _FakeResp:
+                nonlocal tok_hits
+                _ = timeout
+                if "/redir/" in req.full_url:
+                    hdrs = email.message.Message()
+                    hdrs["Location"] = "http://evil.invalid/steal"
+                    raise urllib.error.HTTPError(req.full_url, 302, "Found", hdrs, io.BytesIO(b""))
+                tok_hits += 1
+                return _FakeResp(200, b'{"count": 240}')
+
+        with patch.object(tc_mod, "_TOKENIZE_OPENER", _FakeOpener()):
+            s_cache = StageSpec(
+                seq_no=1,
+                stage_name="s_c1",
+                node_id="n1",
+                profile="smoke",
+                model="m-cache",
+                target_urls=(_stub_endpoint(),),
+                prompt_tokens=1024,
+                extra_params={"prompt_length_calibration": "auto", "api_key": "sec-k"},
+            )
+            _, m1 = calibrate_stage_spec(s_cache, resolved_profile="smoke")
+            _, m2 = calibrate_stage_spec(s_cache, resolved_profile="smoke")
+            assert m1 is not None and m2 is not None
+            self.assertEqual(tok_hits, 1)
+            self.assertNotIn("cached", m1)
+            self.assertTrue(m2.get("cached"))
+
+            s_redir = StageSpec(
+                seq_no=2,
+                stage_name="s_redir",
+                node_id="n1",
+                profile="smoke",
+                model="m-redir",
+                target_urls=(_stub_endpoint(suffix="/redir"),),
+                prompt_tokens=1024,
+                extra_params={"prompt_length_calibration": "auto", "api_key": "sec-k"},
+            )
+            _, m_redir = calibrate_stage_spec(s_redir, resolved_profile="smoke")
+            assert m_redir is not None
+            self.assertEqual(m_redir["source"], "domain_heuristic")
+            self.assertEqual(m_redir["fallback_reason"], "HTTP_302")
+        clear_tokenize_calibration_cache()
+
+        # 3) Snowball mode safely handles invalid turn_delta_tokens and clamps to max_context_tokens
+        capped_reqs = build_coding_long_horizon_requests(
+            StageSpec(
+                seq_no=1,
+                stage_name="lh_cap",
+                node_id="n1",
+                profile="coding_long_horizon",
+                model="m",
+                target_urls=(_stub_endpoint(),),
+                concurrency=1,
+                num_requests=6,
+                prompt_tokens=512,
+                max_tokens=64,
+                extra_params={
+                    "sessions": 1,
+                    "turns_per_user": 6,
+                    "context_growth_mode": "snowball",
+                    "turn_delta_tokens": "not-a-number",
+                    "max_context_tokens": 900,
+                },
+            )
+        )
+        self.assertEqual(len(capped_reqs), 6)
+        for req in capped_reqs:
+            msgs = req.payload["messages"]
+            self.assertEqual(msgs[0]["role"], "system")
+            self.assertEqual(msgs[-1]["role"], "user")
+            for m_idx in range(1, len(msgs)):
+                expected_role = "user" if m_idx % 2 == 1 else "assistant"
+                self.assertEqual(msgs[m_idx]["role"], expected_role)
+            self.assertLessEqual(req.prompt_tokens_est, 900)
+
 
 if __name__ == "__main__":
     unittest.main()
