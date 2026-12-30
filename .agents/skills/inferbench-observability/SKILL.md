@@ -27,6 +27,7 @@ description: InferBench 全栈可观测性与统一离线镜像：查询实时�
 ## 2. 数据架构与观测口径
 
 - **控制面持久化库**：独立 SQLite WAL 库 `state_dir/telemetry.db`（`auto_vacuum=INCREMENTAL`），含五张表：`node_runtime_snapshot`、`node_telemetry_raw`、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`。
+- **节点双感知自适应采样**：Node Agent 后台采样器默认采用 **`5.0s` 活跃 / `15.0s` 空闲**双感知切频（存在活跃租约、本地压测任务或引擎 `engine_running_requests > 0` / `engine_queue_depth > 0` 时维持 `5s` 高保真采样，连续 3 拍零租约零在途请求后降频至 `15s`，`acquire_lease` / `start_local_bench` 即时唤醒休眠）；`sampler/start` 显式传入 `interval_sec`（未传 `idle_interval_sec`）或 `idle_interval_sec=0` 时锁定 `fixed` 固定频率，`sampler_status` 暴露 `mode`（`active`/`idle`/`fixed`）与 `effective_interval_sec`。
 - **双模式运行进度**：`REMOTE` 与 `LOCAL_AGENT` 双模式下均持久化 15s 滑动窗口指标（`win_rps`、`win_tps`、`win_ttft_p95_ms`、`win_tpot_p95_ms`、`in_flight`），支持 `pad_sec`（`0..3600`）拉取压测前后基线与冷却窗口。
 - **单卡明细与脱敏指纹**：`cards` 暴露单卡 HBM/算力与卡间不均衡；`/processes` 只返回脱敏命令行与推理启动参数，绝不泄露 Token/密码。
 

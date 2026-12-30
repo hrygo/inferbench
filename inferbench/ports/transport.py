@@ -56,6 +56,7 @@ class NodeTelemetryTransportPort(Protocol):
         node: Node,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]: ...
 

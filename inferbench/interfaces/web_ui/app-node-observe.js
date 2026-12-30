@@ -605,7 +605,7 @@ function renderNodeObserveDrawer(obs, tel) {
   if (titleEl) titleEl.textContent = (node.node_id || NODE_OBS_STATE.openNodeId) + " · 节点实时观测";
   if (metaEl) {
     const modeTag = lease ? ("实验中 · " + lease.run_id) : "非实验常驻态";
-    const samplerTag = sampler.running ? ("采样中 " + (sampler.interval_sec || "—") + "s") : "采样未启动";
+    const samplerTag = sampler.running ? ("采样中 " + (sampler.effective_interval_sec || sampler.interval_sec || "—") + "s" + (sampler.mode === "idle" ? " · 空闲降频" : "")) : "采样未启动";
     metaEl.innerHTML = nodeBadge(node.status || "online") +
       '<span class="badge badge--neutral">' + esc(modeTag) + '</span>' +
       '<span class="badge badge--neutral">粒度 ' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span>' +
@@ -783,8 +783,8 @@ function wireNodeObserveEvents() {
       samplerBtn.disabled = true;
       try {
         const path = "/v1/nodes/" + encodeURIComponent(nid) + "/telemetry/sampler/" + (isRunning ? "stop" : "start");
-        await fetchJson(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: isRunning ? "{}" : JSON.stringify({ interval_sec: 5.0 }) });
-        showToast(isRunning ? "已停止节点后台采样" : "已启动节点后台采样 (5s)", "ok");
+        await fetchJson(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        showToast(isRunning ? "已停止节点后台采样" : "已启动节点后台采样 (自适应 5s/15s)", "ok");
         await refreshNodeObserveDialog();
       } catch (err) {
         showToast("采样控制失败：" + friendlyError(err), "error");

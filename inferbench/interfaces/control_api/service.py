@@ -2128,11 +2128,13 @@ class ControlPlaneService:
         node_id: str,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         return self.fleet_observer.start_node_sampler(
             node_id,
             interval_sec=interval_sec,
+            idle_interval_sec=idle_interval_sec,
             metrics_urls=metrics_urls,
         )
 

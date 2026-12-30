@@ -610,16 +610,19 @@ class FleetObservabilityService:
         node_id: str,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         node = self._node_repo.get_node(node_id)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
-        status = dict(
-            self._telemetry_transport.start_telemetry_sampler(
-                node, interval_sec=interval_sec, metrics_urls=metrics_urls
-            )
-        )
+        kwargs: dict[str, Any] = {
+            "interval_sec": interval_sec,
+            "metrics_urls": metrics_urls,
+        }
+        if idle_interval_sec is not None:
+            kwargs["idle_interval_sec"] = idle_interval_sec
+        status = dict(self._telemetry_transport.start_telemetry_sampler(node, **kwargs))
         self._telemetry_repo.upsert_node_snapshot(node_id, sampler_status=status)
         return status
 
