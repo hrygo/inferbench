@@ -57,8 +57,9 @@ curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/ca
    - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。
    - `p0_quality_gates`：可选质量门禁（如 `tag_leak_count_max: 0`、`ufffd_count_max: 0`、`empty_content_count_max: 0`、`dp_accept_spread_max <= 0.8`、`lcb45_delta_vs_quality_anchor_min`）。
    - `p1_slo_targets`：不得放宽默认红黄绿线（默认 `s2b_tpot_p95_ms <= 45/50ms`、`s2b_hot_cache_hit_rate >= 0.90/0.85`、`s3_short_ttft_p95_regression_pct <= 20%`）。
-6. **可比性与帕累托视角**：
+6. **可比性、冷态样本保护与帕累托视角**：
    - `comparability_policy`（`require_same_suite_checksum`、`require_same_hardware_class_fingerprint`、`forbid_mixed_semantic_scope`、`finals_max_window_hours`）。
+   - `common_invariants.cache_cleanup_enabled`（默认 `true`）：当套件含冷态阶段时在多轮复测（`replicates > 1`）中自动映射为 `cache_cleanup_mode="before_cold_stage"` 与 `cache_cleanup_cold_verification="lenient"`（可通过 `cache_cleanup_cold_verification="strict"|"lenient"|"off"` 显式覆写），未获权威冷态证明的冷阶段样本自动从冷态记分卡与 `per_atom_breakdown` 中排除并附 `COLD_STATE_UNVERIFIED_EXCLUDED` 告警。
    - `pareto_axes`（默认 `goodput_tok_s_per_gpu` maximize vs `s2b_tpot_p95_ms` minimize）。
 
 ### 第 3 步：精准多轮追问（Convergence Loop）

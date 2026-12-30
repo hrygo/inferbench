@@ -141,6 +141,12 @@ function applyExecutionPolicyInputs(pol) {
     const w = String(src.worker_processes ?? DEFAULT_EXECUTION_POLICY.worker_processes);
     ui.polWorkers.value = Array.from(ui.polWorkers.options).some((o) => o.value === w) ? w : String(DEFAULT_EXECUTION_POLICY.worker_processes);
   }
+  if (ui.polCacheCleanupMode) ui.polCacheCleanupMode.value = String(src.cache_cleanup_mode || "off");
+  if (ui.polCacheCleanupFailure) ui.polCacheCleanupFailure.value = String(src.cache_cleanup_on_failure || "warn_and_continue");
+  if (ui.polCacheCleanupCooldown) ui.polCacheCleanupCooldown.value = Number(src.cache_cleanup_cooldown_sec || 0);
+  if (ui.polCacheCleanupVerify) ui.polCacheCleanupVerify.checked = src.cache_cleanup_verify_metrics !== false;
+  const coldEl = ui.polCacheCleanupColdVerify || (typeof $ === "function" ? $("pol-cache-cleanup-cold-verify") : null);
+  if (coldEl) coldEl.value = String(src.cache_cleanup_cold_verification || "off");
 }
 
 function readExecutionPolicy() {
@@ -167,12 +173,15 @@ function readExecutionPolicy() {
   const ccMode = ui.polCacheCleanupMode ? String(ui.polCacheCleanupMode.value || "off") : "off";
   const ccFailure = ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue";
   const ccVerify = ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true;
+  const coldEl = ui.polCacheCleanupColdVerify || (typeof $ === "function" ? $("pol-cache-cleanup-cold-verify") : null);
+  const ccColdVerify = coldEl ? String(coldEl.value || "off") : "off";
   const ccCooldown = parseBoundedInt(ui.polCacheCleanupCooldown, 0, 0, 120);
-  if (ccMode !== "off" || ccCooldown > 0 || ccFailure !== "warn_and_continue" || !ccVerify) {
+  if (ccMode !== "off" || ccCooldown > 0 || ccFailure !== "warn_and_continue" || !ccVerify || ccColdVerify !== "off") {
     pol.cache_cleanup_mode = ccMode;
     pol.cache_cleanup_on_failure = ccFailure;
     pol.cache_cleanup_verify_metrics = ccVerify;
     pol.cache_cleanup_cooldown_sec = ccCooldown;
+    if (ccColdVerify !== "off") pol.cache_cleanup_cold_verification = ccColdVerify;
   }
   return pol;
 }
@@ -405,6 +414,8 @@ function syncPolicyUi() {
   }
   if (pol.cache_cleanup_on_failure === "fail_fast") polDiffs.push("清缓存失败即停");
   if (pol.cache_cleanup_verify_metrics === false) polDiffs.push("跳过清缓存指标校验");
+  if (pol.cache_cleanup_cold_verification === "strict") polDiffs.push("冷态严格门禁");
+  else if (pol.cache_cleanup_cold_verification === "lenient") polDiffs.push("冷态宽松排除");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
     const bits = [];

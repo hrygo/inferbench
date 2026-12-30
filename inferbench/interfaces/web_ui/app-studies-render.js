@@ -61,6 +61,8 @@
   };
   const PREFLIGHT_CODE_LABELS = {
     CACHE_CLEANUP_UNSUPPORTED: "已跳过（引擎不支持）",
+    CACHE_COLD_UNVERIFIABLE: "接口已清 · 冷态未验证",
+    CACHE_NOT_FLUSHED: "缓存未清空",
     DISPATCH_ERROR: "派发失败",
   };
   const TRACK_NAME_LABELS = { exploration: "探索轨", finals: "决赛轨" };
@@ -564,8 +566,18 @@
       ? "性能持平（无统计显著差异）"
       : (STUDY_VERDICT_LABELS[card.final_verdict || "PENDING"] || card.final_verdict);
     const ciLabel = STUDY_CI_LABELS[card.ci_status || "not_available"] || card.ci_status;
+    const rawWarns = Array.isArray(card.comparability) ? card.comparability : (Array.isArray(card.warnings) ? card.warnings : ((card.verdict_detail && Array.isArray(card.verdict_detail.warnings)) ? card.verdict_detail.warnings : []));
+    const coldWarns = rawWarns.filter((w) => w && String(w.code || "") === "COLD_STATE_UNVERIFIED_EXCLUDED");
+    const armLabelMap = {};
+    rowsList.forEach((r) => { if (r && r.arm_id) armLabelMap[r.arm_id] = r.label || r.arm_id; });
+    const coldMoreTxt = coldWarns.length > 4 ? ("（另有 " + (coldWarns.length - 4) + " 项未展开）") : "";
+    const coldWarnHtml = coldWarns.length
+      ? ('<div class="study-paused-banner" role="status"><div><strong>冷态样本保护</strong> · 已排除 ' + coldWarns.length + ' 项未获权威冷态证明的冷阶段样本（原始运行与 Trace 已保留）：' +
+        coldWarns.slice(0, 4).map((w) => studyEsc((armLabelMap[w.arm_id] || w.arm_id || "arm") + ": " + String(w.message || ""))).join("；") + coldMoreTxt + '</div></div>')
+      : "";
     return '<div class="study-card-head"><strong>综合裁决：' + studyEsc(finalVLabel) + '</strong>' +
       '<span>置信度：' + studyEsc(ciLabel) + '</span><span>基准方案：' + studyEsc(baseLabel) + '</span></div>' +
+      coldWarnHtml +
       '<div class="study-table-wrap" role="region" tabindex="0" aria-label="多臂记分卡对比表"><table class="study-table"><thead><tr><th>方案臂</th><th>角色</th><th>判定</th><th>单卡吞吐<small>tok/s/GPU</small></th><th>TTFT<small>P95 ms</small></th><th>TPOT<small>P95 ms</small></th><th>Δ%</th><th>95% CI / 波动</th><th>门禁</th></tr></thead><tbody>' +
       (rowsHtml || '<tr><td colspan="9">暂无方案臂数据</td></tr>') + '</tbody></table></div>';
   }

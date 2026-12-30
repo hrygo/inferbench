@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from inferbench.domain.cache_cleanup import is_stage_cold_ab_ineligible
+
 InsightExtractorFn = Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]]
 
 
@@ -68,7 +70,26 @@ def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> d
     cold_by_pair: dict[str, float] = {}
     warm_by_pair: dict[str, float] = {}
     direct_speedups: list[float] = []
-    for sname, m, ex in _iter_stage_metrics(stage_summaries):
+    excluded_stages: list[str] = []
+    excluded_reasons: list[str] = []
+    excluded_details: list[str] = []
+
+    for stage in stage_summaries:
+        if not isinstance(stage, Mapping):
+            continue
+        sname = str(stage.get("stage_name") or "")
+        m = stage.get("metrics")
+        if not isinstance(m, Mapping):
+            continue
+        ex = m.get("extra") if isinstance(m.get("extra"), Mapping) else {}
+        ineligible, cv = is_stage_cold_ab_ineligible(stage)
+        if ineligible:
+            excluded_stages.append(sname or "cold_stage")
+            excluded_reasons.append(str(cv.get("reason") or cv.get("status") or "COLD_STATE_UNVERIFIED"))
+            if cv.get("detail"):
+                excluded_details.append(str(cv["detail"]))
+            continue
+
         evidence = ex.get("cold_warm_evidence") if isinstance(ex.get("cold_warm_evidence"), Mapping) else {}
         parts = sname.split("_", 1)
         norm_name = parts[1] if len(parts) == 2 and parts[0].isdigit() else sname
@@ -82,6 +103,7 @@ def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> d
                 warm_by_pair[pair_key] = float(m["ttft_warm_p95_ms"])
         if ex.get("cold_vs_warm_speedup") is not None:
             direct_speedups.append(float(ex["cold_vs_warm_speedup"]))
+
     pair_speedups = [
         round(cold_by_pair[k] / warm_by_pair[k], 3)
         for k in cold_by_pair
@@ -91,6 +113,13 @@ def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> d
         out["cold_vs_warm_speedup"] = max(pair_speedups)
     elif direct_speedups:
         out["cold_vs_warm_speedup"] = round(max(direct_speedups), 3)
+
+    if excluded_stages:
+        out["cold_vs_warm_excluded_stages"] = excluded_stages
+        if "cold_vs_warm_speedup" not in out and excluded_reasons:
+            out["cold_vs_warm_excluded_reason"] = excluded_reasons[0]
+            if excluded_details:
+                out["cold_vs_warm_excluded_detail"] = excluded_details[0]
     return out
 
 

@@ -29,6 +29,10 @@ from inferbench.domain.cache_cleanup import (
     CacheCleanupFailurePolicy,
     CacheCleanupPolicy,
     CacheCleanupSummary,
+    ColdVerificationPolicy,
+    ColdVerificationStatus,
+    is_cold_stage,
+    is_stage_cold_ab_ineligible,
     should_run_cache_cleanup,
 )
 from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
@@ -1001,6 +1005,8 @@ class AutonomousRunUseCase:
         aborted = False
         run_error: Exception | None = None
         cleanup_error_msg = ""
+        cleanup_error_code = ""
+        last_cleanup_dict: dict[str, Any] | None = None
 
         run_policy = dict(
             plan.execution_policy
@@ -1077,7 +1083,9 @@ class AutonomousRunUseCase:
                         reason=clean_reason,
                         lease_guard=lease_guard,
                     )
-                    cache_cleanup_records.append(cleanup_summary.to_dict())
+                    cleanup_dict = cleanup_summary.to_dict()
+                    cache_cleanup_records.append(cleanup_dict)
+                    last_cleanup_dict = cleanup_dict
                     try:
                         self._artifacts.write_json(
                             run_dir,
@@ -1120,11 +1128,168 @@ class AutonomousRunUseCase:
                         and run_cleanup_policy.on_failure == CacheCleanupFailurePolicy.FAIL_FAST
                     ):
                         overall_ok = False
+                        cleanup_error_code = "CACHE_CLEANUP_FAILED"
                         cleanup_error_msg = (
                             f"Cache cleanup before stage {st_spec.stage_name!r} ended with "
                             f"status={cleanup_summary.status.value} (on_failure=fail_fast)"
                         )
                         break
+
+                cold_verification_meta: dict[str, Any] | None = None
+                if st_spec.profile not in ("env_probe", CACHE_CLEANUP_PROFILE) and is_cold_stage(st_spec):
+                    stage_cold_override = (st_spec.extra_params or {}).get("cache_cleanup_cold_verification")
+                    eff_cold_policy = (
+                        CacheCleanupPolicy.from_mapping(
+                            {**run_policy, "cache_cleanup_cold_verification": stage_cold_override}
+                        ).cold_verification
+                        if stage_cold_override not in (None, "")
+                        else run_cleanup_policy.cold_verification
+                    )
+                    if last_cleanup_dict is None:
+                        cv_status = ColdVerificationStatus.UNVERIFIABLE.value
+                        cv_flush = "skipped"
+                        cv_basis = "none"
+                        cv_reason = "NO_PRECEDING_CACHE_CLEANUP"
+                        cv_detail = (
+                            f"No cache cleanup executed immediately before cold stage {st_spec.stage_name!r}."
+                        )
+                    else:
+                        cv_status = str(
+                            last_cleanup_dict.get("cold_verification_status")
+                            or ColdVerificationStatus.UNVERIFIABLE.value
+                        )
+                        cv_flush = str(
+                            last_cleanup_dict.get("flush_status")
+                            or last_cleanup_dict.get("status")
+                            or "unknown"
+                        )
+                        cv_basis = str(last_cleanup_dict.get("verification_basis") or "none")
+                        cv_reason = str(
+                            last_cleanup_dict.get("verification_reason") or "COLD_STATE_UNVERIFIED"
+                        )
+                        cv_detail = str(last_cleanup_dict.get("verification_detail") or "")
+                    is_verified_cold = cv_status == ColdVerificationStatus.VERIFIED.value
+
+                    if eff_cold_policy == ColdVerificationPolicy.STRICT:
+                        if not is_verified_cold:
+                            block_detail = {
+                                "stage_name": st_spec.stage_name,
+                                "seq_no": st_spec.seq_no,
+                                "policy": "strict",
+                                "status": cv_status,
+                                "flush_status": cv_flush,
+                                "basis": cv_basis,
+                                "reason": cv_reason,
+                                "detail": cv_detail,
+                            }
+                            self._record_lifecycle_event(
+                                severity=ObservabilitySeverity.CRITICAL,
+                                event_type="cold_verification_blocked",
+                                title=f"冷态严格门禁阻断: {st_spec.stage_name} ({cv_reason})",
+                                node_id=primary_nid,
+                                experiment_id=experiment_id,
+                                run_id=run_id,
+                                seq_no=st_spec.seq_no,
+                                detail=block_detail,
+                            )
+                            self._emit(
+                                {
+                                    "type": "cold_verification_blocked",
+                                    "experiment_id": experiment_id,
+                                    "run_id": run_id,
+                                    "node_id": primary_nid,
+                                    "seq_no": st_spec.seq_no,
+                                    "cold_verification": block_detail,
+                                }
+                            )
+                            try:
+                                self._artifacts.write_json(
+                                    run_dir,
+                                    "checkpoint.json",
+                                    {
+                                        "run_id": run_id,
+                                        "experiment_id": experiment_id,
+                                        "completed_stage_count": len(stage_summaries),
+                                        "total_stage_count": len(plan.stages),
+                                        "stages": stage_summaries,
+                                        "cache_cleanups": cache_cleanup_records,
+                                        "cold_verification_blocked": block_detail,
+                                        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                    },
+                                )
+                            except Exception as exc:
+                                logger.warning(
+                                    "Failed to persist cold_verification_blocked checkpoint for run=%s node=%s: %s",
+                                    run_id,
+                                    primary_nid,
+                                    exc,
+                                )
+                                self._report_storage_failure(
+                                    component="run_monitor",
+                                    run_id=run_id,
+                                    experiment_id=experiment_id,
+                                    stage_id="",
+                                    node_id=primary_nid,
+                                    exc=exc,
+                                )
+                            overall_ok = False
+                            cleanup_error_code = "CACHE_COLD_STATE_UNVERIFIED"
+                            cleanup_error_msg = (
+                                f"Cold stage {st_spec.stage_name!r} blocked by strict cold verification: "
+                                f"flush_status={cv_flush}, cold_verification_status={cv_status} ({cv_reason})"
+                            )
+                            break
+                        cold_verification_meta = {
+                            "policy": "strict",
+                            "status": cv_status,
+                            "flush_status": cv_flush,
+                            "cold_ab_eligible": True,
+                            "basis": cv_basis,
+                            "reason": cv_reason,
+                            "detail": cv_detail,
+                        }
+                    elif eff_cold_policy == ColdVerificationPolicy.LENIENT:
+                        cold_verification_meta = {
+                            "policy": "lenient",
+                            "status": cv_status,
+                            "flush_status": cv_flush,
+                            "cold_ab_eligible": is_verified_cold,
+                            "basis": cv_basis,
+                            "reason": cv_reason,
+                            "detail": cv_detail,
+                        }
+                        if not is_verified_cold:
+                            self._record_lifecycle_event(
+                                severity=ObservabilitySeverity.WARN,
+                                event_type="cold_verification_excluded",
+                                title=f"冷态未验证样本已排除冷态对比: {st_spec.stage_name} ({cv_reason})",
+                                node_id=primary_nid,
+                                experiment_id=experiment_id,
+                                run_id=run_id,
+                                seq_no=st_spec.seq_no,
+                                detail=cold_verification_meta,
+                            )
+                            self._emit(
+                                {
+                                    "type": "cold_verification_excluded",
+                                    "experiment_id": experiment_id,
+                                    "run_id": run_id,
+                                    "node_id": primary_nid,
+                                    "seq_no": st_spec.seq_no,
+                                    "stage_name": st_spec.stage_name,
+                                    "cold_verification": cold_verification_meta,
+                                }
+                            )
+                    elif last_cleanup_dict is not None:
+                        cold_verification_meta = {
+                            "policy": "off",
+                            "status": cv_status,
+                            "flush_status": cv_flush,
+                            "cold_ab_eligible": True,
+                            "basis": cv_basis,
+                            "reason": cv_reason,
+                            "detail": cv_detail,
+                        }
 
                 stage_rec = self._execute_stage_with_retry(
                     experiment_id=experiment_id,
@@ -1134,22 +1299,27 @@ class AutonomousRunUseCase:
                     node_id=primary_nid,
                     stage_nodes=stage_nodes,
                     lease_guard=lease_guard,
+                    cold_verification_meta=cold_verification_meta,
                 )
                 stage_summaries.append(stage_rec.to_dict())
                 if st_spec.profile == CACHE_CLEANUP_PROFILE:
                     stage_cc = ((stage_rec.metrics or {}).get("extra") or {}).get("cache_cleanup")
                     if isinstance(stage_cc, dict):
                         cache_cleanup_records.append(stage_cc)
+                        last_cleanup_dict = stage_cc
                         if (
                             not stage_cc.get("overall_ok")
                             and str(stage_cc.get("on_failure") or "")
                             == CacheCleanupFailurePolicy.FAIL_FAST.value
                         ):
                             overall_ok = False
+                            cleanup_error_code = "CACHE_CLEANUP_FAILED"
                             cleanup_error_msg = (
                                 f"Explicit cache_cleanup stage {st_spec.stage_name!r} ended with "
                                 f"status={stage_cc.get('status')} (on_failure=fail_fast)"
                             )
+                elif st_spec.profile != "env_probe":
+                    last_cleanup_dict = None
                 prev_st_spec = st_spec
                 try:
                     self._artifacts.write_json(
@@ -1227,7 +1397,10 @@ class AutonomousRunUseCase:
         elif lease_error:
             summary["error"] = {"type": "LeaseRenewalError", "message": lease_error}
         elif cleanup_error_msg:
-            summary["error"] = {"type": "CacheCleanupError", "message": cleanup_error_msg}
+            err_payload: dict[str, Any] = {"type": "CacheCleanupError", "message": cleanup_error_msg}
+            if cleanup_error_code:
+                err_payload["code"] = cleanup_error_code
+            summary["error"] = err_payload
         self._artifacts.write_json(run_dir, "result_summary.json", summary)
         finished_run = self._repo.finish_run(run_id, status=final_status, summary=summary, ended_at=end_iso)
         try:
@@ -1663,6 +1836,7 @@ class AutonomousRunUseCase:
         node_id: str,
         stage_nodes: list[Any] | None = None,
         lease_guard: _LeaseRenewalGuard | None = None,
+        cold_verification_meta: dict[str, Any] | None = None,
     ) -> RunStage:
         stage_id = generate_id("stg")
         node = self._repo.get_node(node_id) if node_id else None
@@ -2167,10 +2341,12 @@ class AutonomousRunUseCase:
                     hbm_static_reserved_pct=hbm_static_reserved_pct,
                     ram_static_reserved_pct=ram_static_reserved_pct,
                 )
-                stage_extra_meta = {}
+                stage_extra_meta: dict[str, Any] = {}
                 for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
                     if meta_key in spec.extra_params and meta_key not in normalized.extra:
                         stage_extra_meta[meta_key] = spec.extra_params[meta_key]
+                if cold_verification_meta:
+                    stage_extra_meta["cold_verification"] = dict(cold_verification_meta)
                 if stage_extra_meta:
                     normalized = replace(normalized, extra={**normalized.extra, **stage_extra_meta})
                 if traces:
@@ -2560,6 +2736,7 @@ class AutonomousRunUseCase:
             "cache_cleanup_mode",
             "cache_cleanup_on_failure",
             "cache_cleanup_verify_metrics",
+            "cache_cleanup_cold_verification",
             "cache_cleanup_cooldown_sec",
             "cache_cleanup_timeout_sec",
         ):
@@ -2752,6 +2929,26 @@ class AutonomousRunUseCase:
         }
         if cache_cleanup_records:
             summary["cache_cleanups"] = list(cache_cleanup_records)
+        excluded_cold_stages: list[dict[str, Any]] = []
+        for s in stage_summaries:
+            if not isinstance(s, Mapping):
+                continue
+            ineligible, cv = is_stage_cold_ab_ineligible(s)
+            if ineligible:
+                excluded_cold_stages.append(
+                    {
+                        "stage_name": str(s.get("stage_name") or ""),
+                        "seq_no": s.get("seq_no"),
+                        "policy": str(cv.get("policy") or "lenient"),
+                        "status": str(cv.get("status") or "unverifiable"),
+                        "flush_status": str(cv.get("flush_status") or "unknown"),
+                        "basis": str(cv.get("basis") or "none"),
+                        "reason": str(cv.get("reason") or "COLD_STATE_UNVERIFIED"),
+                        "detail": str(cv.get("detail") or ""),
+                    }
+                )
+        if excluded_cold_stages:
+            summary["cold_ab_excluded_stages"] = excluded_cold_stages
         if ignore_acceptance_criteria:
             summary["ignore_acceptance_criteria"] = True
         if has_custom_criteria:
