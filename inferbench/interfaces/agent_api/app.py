@@ -6,6 +6,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -47,6 +48,15 @@ logger = logging.getLogger(__name__)
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _NON_SERVING_ENDPOINT_KINDS = frozenset({"metrics", "health", "router_admin", "bootstrap"})
+
+
+def _is_positive_metric(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(float(value))
+        and float(value) > 0.0
+    )
 
 
 class AgentAuthError(PermissionError):
@@ -259,7 +269,9 @@ class NodeAgentService:
         allow_remote_metrics_urls: bool = False,
         allowed_target_hosts: tuple[str, ...] | str = (),
         telemetry_buffer_capacity: int = 3600,
-        telemetry_sample_interval_sec: float = 1.0,
+        telemetry_sample_interval_sec: float = 5.0,
+        telemetry_idle_interval_sec: float | None = 15.0,
+        telemetry_idle_enter_streak: int = 3,
         auto_start_sampler: bool = False,
         host_ip: str = "",
         agent_port: int = 8810,
@@ -341,6 +353,9 @@ class NodeAgentService:
             buffer=self._telemetry_buffer,
             collect_fn=self._collect_sample,
             interval_sec=telemetry_sample_interval_sec,
+            idle_interval_sec=telemetry_idle_interval_sec,
+            activity_probe_fn=self._is_node_telemetry_active,
+            idle_enter_streak=telemetry_idle_enter_streak,
             metrics_urls_fn=self._discover_local_metrics_urls,
         )
         self._cleanup_orphan_job_dirs_on_startup()
@@ -660,10 +675,15 @@ class NodeAgentService:
         self,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         validated = self._validate_metrics_urls(metrics_urls) if metrics_urls is not None else None
-        status = self._telemetry_sampler.start(interval_sec=interval_sec, metrics_urls=validated)
+        status = self._telemetry_sampler.start(
+            interval_sec=interval_sec,
+            idle_interval_sec=idle_interval_sec,
+            metrics_urls=validated,
+        )
         status["node_id"] = self._node_id
         return status
 
@@ -962,13 +982,15 @@ class NodeAgentService:
                     status_code=409,
                     retryable=True,
                 )
-            return self._watchdog.acquire(
+            lease_dict = self._watchdog.acquire(
                 run_id=run_id,
                 idempotency_key=idempotency_key,
                 holder=holder,
                 ttl_sec=ttl_sec,
                 device_scope=device_scope,
             ).to_dict()
+        self._telemetry_sampler.wake()
+        return lease_dict
 
     def renew_lease(self, *, run_id: str, ttl_sec: int) -> dict[str, Any]:
         return self._watchdog.renew(run_id=run_id, ttl_sec=ttl_sec).to_dict()
@@ -982,6 +1004,25 @@ class NodeAgentService:
     def _has_running_jobs(self) -> bool:
         with self._jobs_lock:
             return any(record.get("status") == "running" for record in self._jobs.values())
+
+    def _is_node_telemetry_active(self, sample: dict[str, Any] | None) -> bool:
+        if self._watchdog.active_leases() or self._has_running_jobs():
+            return True
+        if not isinstance(sample, dict):
+            return False
+        if _is_positive_metric(sample.get("engine_running_requests")):
+            return True
+        if _is_positive_metric(sample.get("engine_queue_depth")):
+            return True
+        per_inst = sample.get("per_instance")
+        if isinstance(per_inst, (list, tuple)):
+            for inst in per_inst:
+                if isinstance(inst, dict) and (
+                    _is_positive_metric(inst.get("running_requests"))
+                    or _is_positive_metric(inst.get("queue_depth"))
+                ):
+                    return True
+        return False
 
     def start_local_bench(self, *, job_id: str, run_id: str, spec_dict: dict[str, Any]) -> dict[str, Any]:
         with self._upgrade_lock:
@@ -1113,6 +1154,7 @@ class NodeAgentService:
         )
         t = threading.Thread(target=_worker, name=f"inferbench-job-{job_id}", daemon=True)
         t.start()
+        self._telemetry_sampler.wake()
         return {"ok": True, "job_id": job_id, "status": "running"}
 
     def start_self_upgrade(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -1182,6 +1224,7 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
 
     class _TelemetrySamplerStartBody(BaseModel):
         interval_sec: float | None = Field(default=None, ge=0.2, le=60.0)
+        idle_interval_sec: float | None = Field(default=None, ge=0.0, le=60.0)
         metrics_urls: list[str] | None = Field(default=None)
 
     class _LeaseAcquireBody(BaseModel):
@@ -1321,7 +1364,11 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
     def post_telemetry_sampler_start(body: _TelemetrySamplerStartBody) -> dict[str, Any]:
         try:
             urls = tuple(body.metrics_urls) if body.metrics_urls is not None else None
-            return service.start_telemetry_sampler(interval_sec=body.interval_sec, metrics_urls=urls)
+            return service.start_telemetry_sampler(
+                interval_sec=body.interval_sec,
+                idle_interval_sec=body.idle_interval_sec,
+                metrics_urls=urls,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

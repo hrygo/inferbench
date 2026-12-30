@@ -41,6 +41,7 @@ if BaseModel is not None:
 
     class NodeSamplerStartRequest(BaseModel):
         interval_sec: float | None = Field(default=None, ge=0.2, le=60.0)
+        idle_interval_sec: float | None = Field(default=None, ge=0.0, le=60.0)
         metrics_urls: list[str] | None = None
 
     class NodeTopologyReportRequest(BaseModel):

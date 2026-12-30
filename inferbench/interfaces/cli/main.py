@@ -156,6 +156,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
         allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
+        telemetry_idle_interval_sec=float(args.telemetry_idle_interval),
         auto_start_sampler=not bool(args.no_auto_sampler),
         control_url=control_url,
         install_root=getattr(args, "install_root", "") or None,
@@ -550,6 +551,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--telemetry-interval",
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_INTERVAL_SEC", "5.0")),
+    )
+    p_agent.add_argument(
+        "--telemetry-idle-interval",
+        type=float,
+        default=float(os.environ.get("INFERBENCH_TELEMETRY_IDLE_INTERVAL_SEC", "15.0")),
+        help="Adaptive telemetry sampling interval (sec) when idle (0 or equal to --telemetry-interval disables throttling)",
     )
     p_agent.add_argument("--no-auto-sampler", action="store_true")
     p_agent.set_defaults(func=_cmd_serve_agent)

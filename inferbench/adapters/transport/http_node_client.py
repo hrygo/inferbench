@@ -289,11 +289,14 @@ class HttpNodeClient:
         node: Node,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if interval_sec is not None:
             payload["interval_sec"] = float(interval_sec)
+        if idle_interval_sec is not None:
+            payload["idle_interval_sec"] = float(idle_interval_sec)
         if metrics_urls is not None:
             payload["metrics_urls"] = list(metrics_urls)
         return self._request_json(node, "POST", "/v1/telemetry/sampler/start", payload)

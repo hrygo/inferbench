@@ -205,6 +205,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "application" / "agent_upgrade.py",
             INFERBENCH_ROOT / "application" / "agent_upgrade_runtime.py",
             INFERBENCH_ROOT / "application" / "agent_upgrade_support.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "ring_buffer.py",
             INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade.py",
             INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_runner.py",
             INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_support.py",

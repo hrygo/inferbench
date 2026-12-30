@@ -894,7 +894,7 @@
       "method": "POST",
       "path": "/v1/nodes/{node_id}/telemetry/sampler/start",
       "skill": "inferbench-observability",
-      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane. Requires the admin token.",
+      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane (defaults to dual-aware 5s active / 15s idle adaptive throttling; explicit interval_sec without idle_interval_sec locks fixed high-rate mode). Requires the admin token.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -902,6 +902,12 @@
             "type": "number",
             "minimum": 0.2,
             "maximum": 60.0
+          },
+          "idle_interval_sec": {
+            "type": "number",
+            "minimum": 0.0,
+            "maximum": 60.0,
+            "description": "Optional adaptive idle sampling interval (sec, safely clamped to [interval_sec, 15.0]; 0 or equal to interval_sec locks fixed mode)."
           },
           "metrics_urls": {
             "type": "array",
