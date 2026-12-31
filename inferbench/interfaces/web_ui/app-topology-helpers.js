@@ -1,5 +1,12 @@
 "use strict";
 // Shared topology filtering, grouping and compact-label helpers.
+// Delegates pure Option B swimlane rendering to InferBenchTopoSwimlane.
+
+function _topoSwimlaneApi() {
+  if (typeof InferBenchTopoSwimlane !== "undefined" && InferBenchTopoSwimlane) return InferBenchTopoSwimlane;
+  if (typeof window !== "undefined" && window.InferBenchTopoSwimlane) return window.InferBenchTopoSwimlane;
+  return null;
+}
 
 function _findMatchingServiceForCluster(clusterId, url) {
   if (typeof SVC_STATE === "undefined" || !Array.isArray(SVC_STATE.items)) return null;
@@ -80,6 +87,8 @@ function _getCleanTopoClusters() {
 }
 
 function _parLabel(par) {
+  const api = _topoSwimlaneApi();
+  if (api) return api.parLabel(par);
   const p = par || {};
   const bits = [];
   if ((p.tp_size || 1) > 1) bits.push("TP" + p.tp_size);
@@ -100,26 +109,22 @@ function _topoInstanceHealth(inst) {
   if (typeof ibEvaluateTopoInstanceHealth === "function") {
     return ibEvaluateTopoInstanceHealth(inst, nodes);
   }
-  const hs = String((inst && inst.health_status) || "unknown").toLowerCase();
-  const isStale = inst && (inst.lifecycle_state === "stale" || inst.freshness === "stale");
-  if (hs === "unhealthy" || hs === "offline" || hs === "failed" || hs === "critical" || hs === "error") {
-    return { level: "danger", dotCls: "is-danger", badgeTone: "failed", reasons: ["实例异常"], nodeHealth: null, summary: null };
-  }
-  if (hs === "degraded" || hs === "warn" || hs === "warning" || isStale || (inst && inst.freshness === "aging")) {
-    return { level: "warn", dotCls: "is-warn", badgeTone: "draft", reasons: [isStale ? "拓扑已过期" : "状态降级"], nodeHealth: null, summary: null };
-  }
-  if (hs === "healthy" || hs === "ok" || hs === "online" || hs === "active") {
-    return { level: "ok", dotCls: "is-ok", badgeTone: "completed", reasons: [], nodeHealth: null, summary: null };
-  }
-  return { level: "neutral", dotCls: "is-idle", badgeTone: "neutral", reasons: [], nodeHealth: null, summary: null };
+  const ph = _topoInstanceProcessHealth(inst);
+  return {
+    level: ph.level,
+    dotCls: ph.dotCls,
+    badgeTone: ph.level === "danger" ? "failed" : (ph.level === "warn" ? "draft" : (ph.level === "ok" ? "completed" : "neutral")),
+    reasons: ph.reasons,
+    nodeHealth: null,
+    summary: null,
+  };
 }
 
 function _topoClusterHealth(cluster, instMap) {
   const rank = { neutral: 0, ok: 1, warn: 2, danger: 3 };
   let level = "neutral";
   const reasons = [];
-  const insts = _clusterInstances(cluster, instMap);
-  insts.forEach((inst) => {
+  _clusterInstances(cluster, instMap).forEach((inst) => {
     const h = _topoInstanceHealth(inst);
     if ((rank[h.level] || 0) > (rank[level] || 0)) level = h.level;
     h.reasons.forEach((r) => reasons.push(r));
@@ -171,4 +176,131 @@ function _topoInstanceMetricTagHtml(health) {
     bits.push('<span class="cap-chip ' + cls + '" title="宿主节点峰值温度">' + esc(Math.round(Number(s.card_temp_max_c))) + '°C</span>');
   }
   return bits.join("");
+}
+
+function _topoInstanceProcessHealth(inst) {
+  const api = _topoSwimlaneApi();
+  if (api) return api.processHealth(inst);
+  return { level: "neutral", dotCls: "is-idle", label: "待探测", reasons: [] };
+}
+
+function _topoDeviceIndices(inst) {
+  const api = _topoSwimlaneApi();
+  if (api) return api.deviceIndices(inst);
+  return [];
+}
+
+function _topoFormatGpuRange(indices) {
+  const api = _topoSwimlaneApi();
+  if (api) return api.formatGpuRange(indices);
+  return "";
+}
+
+function _topoHostGroupInfo(nodeId, insts) {
+  const nid = String(nodeId || "unknown");
+  const nodes = typeof state !== "undefined" && state && Array.isArray(state.nodes) ? state.nodes : [];
+  const node = nodes.find((n) => String(n.node_id || "") === nid) || null;
+  const nh = node && typeof ibEvaluateNodeHealth === "function" ? ibEvaluateNodeHealth(node) : null;
+  const sum = node && node.telemetry_summary && typeof node.telemetry_summary === "object" ? node.telemetry_summary : null;
+  const level = nh ? nh.level : "neutral";
+  const hbmVal = sum && sum.hbm_peak_pct !== null && sum.hbm_peak_pct !== undefined && Number.isFinite(Number(sum.hbm_peak_pct))
+    ? Number(sum.hbm_peak_pct) : null;
+  const tempVal = sum && sum.card_temp_max_c !== null && sum.card_temp_max_c !== undefined && Number.isFinite(Number(sum.card_temp_max_c))
+    ? Number(sum.card_temp_max_c) : null;
+  const rawCards = Number((node && (node.gpu_count || node.card_count || node.device_count)) || (sum && sum.card_count) || 0);
+  const api = _topoSwimlaneApi();
+  const actualCards = api ? api.resolveActualCardCount(rawCards, insts) : (Number.isFinite(rawCards) && rawCards > 0 ? Math.floor(rawCards) : 0);
+  const bits = [];
+  if (hbmVal !== null) bits.push("HBM " + Math.round(hbmVal) + "%");
+  if (tempVal !== null) bits.push(Math.round(tempVal) + "°C");
+  let pillText = "";
+  if (level === "danger") pillText = (bits.length ? bits.join(" · ") + " " : "") + "告警";
+  else if (level === "warn") pillText = (bits.length ? bits.join(" · ") + " " : "") + "预警";
+  else if (bits.length) pillText = bits.join(" · ");
+  else if (level === "ok") pillText = "宿主健康";
+  const hbmTone = nh && nh.metrics && nh.metrics.hbmTone ? nh.metrics.hbmTone : (level === "danger" ? "danger" : (level === "warn" ? "warn" : (hbmVal !== null ? "ok" : "neutral")));
+  const hbmBadgeText = hbmVal !== null ? ("HBM " + Math.round(hbmVal) + "%") : "";
+  const reasons = nh && Array.isArray(nh.reasons) ? nh.reasons : [];
+  return { nodeId: nid, node, level, hbmVal, hbmTone, hbmBadgeText, tempVal, actualCards, totalCards: actualCards, pillText, reasons };
+}
+
+function _topoRenderClusterSwimlaneHtml(cluster, instMap, allEdges, selectedId) {
+  const api = _topoSwimlaneApi();
+  if (!api) return "";
+  const routers = (cluster.router_ids || []).map((id) => instMap.get(id)).filter(Boolean);
+  const prefills = (cluster.prefill_ids || []).map((id) => instMap.get(id)).filter(Boolean);
+  const decodes = (cluster.decode_ids || []).map((id) => instMap.get(id)).filter(Boolean);
+  const unified = (cluster.unified_ids || []).map((id) => instMap.get(id)).filter(Boolean);
+  const memberIds = new Set([].concat(routers, prefills, decodes, unified).map((it) => String(it.instance_id || "")));
+  const hasRdma = (Array.isArray(allEdges) ? allEdges : []).some((e) => {
+    if (!e) return false;
+    const matchCluster = (e.cluster_id && String(e.cluster_id) === String(cluster.cluster_id || "")) ||
+      memberIds.has(String(e.source_id || "")) || memberIds.has(String(e.target_id || ""));
+    return matchCluster && /rdma|kv|mooncake|nixl/i.test(String(e.protocol || e.kind || ""));
+  });
+  const stageHtml = api.renderClusterStageHtml(
+    {
+      title: cluster.name || cluster.cluster_id || "集群",
+      backend: cluster.transfer_backend || "",
+      hasRdma,
+      unifiedTitle: cluster.architecture === "multi_node_dp" ? "多机 DP 工作池" : "推理服务实例",
+      routers,
+      prefills,
+      decodes,
+      unified,
+    },
+    {
+      escFn: esc,
+      selectedId,
+      roleDesc: "交互式拓扑图",
+      stageRole: (cluster.name || "集群") + " 拓扑关系图",
+      processHealthFn: _topoInstanceProcessHealth,
+      hostInfoFn: _topoHostGroupInfo,
+      cardAttrsFn: (inst, _role, meta) => ({
+        attrs: {
+          "data-topo-select": inst.instance_id,
+          tabindex: "0",
+          role: "button",
+          "aria-pressed": meta && meta.selected ? "true" : "false",
+        },
+      }),
+    },
+  );
+  const rec = (cluster.recommended_loadgen_endpoints || []).find((e) => e.recommended);
+  const archLbl = ARCH_LABELS[cluster.architecture] || cluster.architecture;
+  const ch = _topoClusterHealth(cluster, instMap);
+  const hostBadges = typeof renderArrayChips === "function"
+    ? renderArrayChips(cluster.node_ids || [], { maxVisible: 6, chipClass: "topo-host-chip", wrapClass: "card-chip-list card-chip-list--inline", renderItem: (nid) => _topoHostChipItem(nid) })
+    : (cluster.node_ids || []).map((nid) => '<span class="topo-host-chip" title="' + esc(nid) + '">' + esc(nid) + '</span>').join("");
+  const modelsInfo = typeof formatBoundedList === "function"
+    ? formatBoundedList(cluster.models || [], { maxVisible: 3, sep: ", ", empty: "在线推理集群" })
+    : { text: (cluster.models || []).join(", ") || "在线推理集群", fullText: (cluster.models || []).join(", ") || "在线推理集群" };
+
+  return '<article class="topo-cluster-card topo-cluster-card--swim' + ch.cardCls + '" data-cluster-id="' + esc(cluster.cluster_id || "") + '">' +
+    '<header class="topo-cluster-head">' +
+      '<div>' +
+        '<div class="topo-cluster-title-row"><h3 title="' + esc(cluster.name) + '">' + esc(cluster.name) + '</h3><span class="badge badge--running">' + esc(archLbl) + '</span>' +
+        (cluster.transfer_backend ? '<span class="cap-chip">' + esc(cluster.transfer_backend.toUpperCase()) + '</span>' : "") +
+        (cluster.k8s_namespace ? '<span class="cap-chip" title="ns/' + esc(cluster.k8s_namespace) + '">ns/' + esc(cluster.k8s_namespace) + '</span>' : "") +
+        '</div>' +
+        '<p class="topo-cluster-sub" title="' + esc(modelsInfo.fullText) + '">' + esc(modelsInfo.text) + ' · ' + esc((cluster.node_ids || []).length) + ' 节点 · ' + esc((cluster.recommended_loadgen_endpoints || []).length) + ' 接口</p>' +
+      '</div>' +
+      '<div class="topo-cluster-actions">' +
+        (rec ? '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || (cluster.models && cluster.models[0]) || "") + '" data-topo-compose-cluster="' + esc(cluster.cluster_id) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">用推荐入口压测</span></button>' : "") +
+        '<button class="btn btn--secondary btn--small" type="button" data-topo-open-services="1">查看推理服务</button>' +
+      '</div>' +
+    '</header>' +
+    stageHtml +
+    '<footer class="topo-cluster-foot"><div class="topo-foot-hosts"><span>承载节点</span>' + hostBadges + '</div><span class="topo-foot-note">宿主机容器边界隔离进程健康与硬件告警</span></footer>' +
+  '</article>';
+}
+
+function _alignTopoTrunkSvgs(rootEl) {
+  const api = _topoSwimlaneApi();
+  if (api) api.alignTrunkSvgs(rootEl);
+}
+
+function _observeTopoTrunkAlignment(rootEl) {
+  const api = _topoSwimlaneApi();
+  if (api) api.observeTrunkAlignment(rootEl);
 }

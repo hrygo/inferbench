@@ -42,6 +42,7 @@ const files = [
   'app-offline-metrics.js',
   'app-offline-nodes.js',
   'app-offline-services.js',
+  'app-topology-swimlane.js',
   'app-offline-topology.js',
 ];
 
@@ -169,21 +170,24 @@ const tpNeg = ctx._buildThroughputCell(-12, 100);
 const tpPos = ctx._buildThroughputCell(50, 100);
 const pctNeg = ctx._offPercentBar(-3);
 
-// 4, 9, 10. Topology SVG unique markers, edges after nodes, border anchoring, overlap clamp, truncation + title
+// 4, 9, 10. Shared host-grouped swimlane replaces legacy _buildTopologyDiagramSvg dead code
 const topoInstances = [
-  { instance_id: 'inst-1', node_id: 'node-alpha-very-long-identifier-exceeding-limit', host_ip: '10.0.0.1', engine: 'vllm-super-long-engine-name-for-truncation', role: 'prefill', parallelism: { tp_size: 4 } },
-  { instance_id: 'inst-2', node_id: 'node-beta', host_ip: '10.0.0.2', engine: 'sglang', role: 'decode', parallelism: { tp_size: 2 } },
+  { instance_id: 'r-1', node_id: 'node-alpha-very-long-identifier-exceeding-limit', host_ip: '198.51.100.1', engine: 'sglang_router', role: 'router', listen_ports: [29001], health_status: 'healthy' },
+  { instance_id: 'inst-1', node_id: 'node-alpha-very-long-identifier-exceeding-limit', host_ip: '198.51.100.1', engine: 'vllm-super-long-engine-name-for-truncation', role: 'prefill', parallelism: { tp_size: 4 }, physical_device_indices: [0, 1, 2, 3], health_status: 'healthy' },
+  { instance_id: 'inst-2', node_id: 'node-beta', host_ip: '198.51.100.2', engine: 'sglang', role: 'decode', parallelism: { tp_size: 2 }, physical_device_indices: [0, 1], health_status: 'healthy' },
+];
+const topoClusters = [
+  { cluster_id: 'c-pd', name: 'Cluster-PD', architecture: 'pd_disaggregated', router_ids: ['r-1'], prefill_ids: ['inst-1'], decode_ids: ['inst-2'], unified_ids: [] },
 ];
 const topoEdges = [
-  { source_id: 'node-alpha-very-long-identifier-exceeding-limit', target_id: 'node-beta', verified: true },
-  { source_id: 'inst-1', target_id: 'inst-2', verified: false },
+  { source_id: 'inst-1', target_id: 'inst-2', protocol: 'rdma', kind: 'kv_transfer', verified: true },
 ];
-const topoSvg1 = ctx._buildTopologyDiagramSvg(topoInstances, topoEdges);
-const topoSvg2 = ctx._buildTopologyDiagramSvg(topoInstances, topoEdges);
-const overlapAnchor = ctx._offTopoBoxAnchor(
-  { x: 100, y: 100, left: 0, right: 200, top: 50, bottom: 150 },
-  { x: 120, y: 100, left: 80, right: 160, top: 80, bottom: 120 }
-);
+const topoNodes = new Map([
+  ['node-alpha-very-long-identifier-exceeding-limit', { node_id: 'node-alpha-very-long-identifier-exceeding-limit', status: 'online', card_count: 4 }],
+  ['node-beta', { node_id: 'node-beta', status: 'online', card_count: 2 }],
+]);
+const deadSvgRemoved = typeof ctx._buildTopologyDiagramSvg === 'undefined' && typeof ctx._offTopoBoxAnchor === 'undefined';
+const swimHtml = ctx._buildOfflineSwimlaneHtml(topoClusters, topoInstances, topoEdges, topoNodes);
 
 // 3. Topology keyboard delegation (Enter, Space, and nested native button pass-through)
 const mockContainer = {
@@ -269,9 +273,8 @@ const makeBtn = (key, instId) => ({
     tpNeg,
     tpPos,
     pctNeg,
-    topoSvg1,
-    topoSvg2,
-    overlapAnchor,
+    deadSvgRemoved,
+    swimHtml,
     openedNodes,
     prevented,
     expandedOnEmpty,
@@ -325,21 +328,16 @@ const makeBtn = (key, instId) => ({
     assert "width:-" not in res["pctNeg"]
     assert "width:0.0%" in res["pctNeg"]
 
-    # [4], [9], [10] Topology SVG markers, draw order, overlap clamp, truncation tooltips
-    svg1, svg2 = res["topoSvg1"], res["topoSvg2"]
-    m1 = set(re.findall(r'id="(off-topo-arrow-[vi]-\d+)"', svg1))
-    m2 = set(re.findall(r'id="(off-topo-arrow-[vi]-\d+)"', svg2))
-    assert len(m1) == 2 and len(m2) == 2 and m1.isdisjoint(m2)
-    assert 'marker-end="url(#off-topo-arrow-v-' in svg1
-    assert 'marker-end="url(#off-topo-arrow-i-' in svg1
-    last_node_idx = svg1.rfind('class="off-topo-node-group"')
-    first_edge_idx = svg1.find('class="off-topo-edge"')
-    assert last_node_idx != -1 and first_edge_idx > last_node_idx
-    assert "<title>node-alpha-very-long-identifier-exceeding-limit</title>" in svg1
-    assert "…</text>" in svg1
-    assert 'class="off-topo-stage"' in svg1
-    assert re.search(r'<svg width="\d+" height="\d+" viewBox="0 0 \d+ \d+" class="off-topo-svg"', svg1)
-    assert res["overlapAnchor"]["x"] == 120 and res["overlapAnchor"]["y"] == 100
+    # [4], [9], [10] Legacy SVG dead code removed; shared swimlane renders stages, trunks, and jump hooks
+    assert res["deadSvgRemoved"] is True
+    swim_html = res["swimHtml"]
+    assert "topo-swim-stage" in swim_html
+    assert "topo-stage-head" in swim_html and "Cluster-PD" in swim_html
+    assert "RDMA KV 总线" in swim_html
+    assert "sglang_router" in swim_html
+    assert "2× GPU" in swim_html
+    assert 'data-off-jump-node="node-alpha-very-long-identifier-exceeding-limit"' in swim_html
+    assert 'data-off-jump-node="node-beta"' in swim_html
 
 
 def test_offline_dataviz_css_hygiene() -> None:
@@ -496,4 +494,69 @@ vm.runInContext(`(async () => {{
         "expandedKeys": 0,
     }, data
     assert data["afterEmpty"] == {"metricsBatch": "", "itemsLen": 0}, data
+
+
+def test_offline_topology_swimlane_regressions() -> None:
+    """Verify multi-cluster titles, scoped RDMA labels, clickable workers, exact GPU counts, and >16 overflow."""
+    js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const base = path.join(process.cwd(), 'inferbench', 'interfaces', 'web_ui');
+const escFn = (s) => String(s ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const ctx = vm.createContext({
+  console, Math, Number, String, Boolean, Array, Object, Date, Set, Map, RegExp, JSON,
+  esc: escFn, escapeHtml: escFn, _offEsc: escFn,
+  window: {},
+  document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] },
+  $: () => null,
+});
+for (const f of ['app-offline-readonly.js', 'app-topology-swimlane.js', 'app-offline-topology.js']) {
+  vm.runInContext(fs.readFileSync(path.join(base, f), 'utf8'), ctx, { filename: f });
+}
+const clusters = [
+  {
+    cluster_id: 'pd-rdma', name: 'RDMA-PD-Cluster', architecture: 'pd_disaggregated',
+    router_ids: [], prefill_ids: ['p1'], decode_ids: ['d1'], unified_ids: [],
+  },
+  {
+    cluster_id: 'pd-plain', name: 'Plain-PD-Cluster', architecture: 'pd_disaggregated',
+    router_ids: [], prefill_ids: ['p2'], decode_ids: ['d2'], unified_ids: ['u2'],
+  },
+];
+const instances = [
+  { instance_id: 'p1', node_id: 'node-r1', engine: 'sglang', role: 'prefill', health_status: 'healthy', physical_device_indices: [0, 1] },
+  { instance_id: 'd1', node_id: 'node-r2', engine: 'sglang', role: 'decode', health_status: 'healthy', physical_device_indices: [0, 1, 2, 3, 4, 5] },
+  { instance_id: 'p2', node_id: 'node-p1', engine: 'vllm', role: 'prefill', health_status: 'healthy', physical_device_indices: [0, 17] },
+  { instance_id: 'd2', node_id: 'node-p2', engine: 'vllm', role: 'decode', health_status: 'healthy', physical_device_indices: [0] },
+  { instance_id: 'u2', node_id: 'node-p3', engine: 'vllm', role: 'unified', health_status: 'healthy', physical_device_indices: [0, 1] },
+];
+const edges = [
+  { source_id: 'p1', target_id: 'd1', protocol: 'rdma', kind: 'kv_transfer', verified: true },
+];
+const nodes = new Map([
+  ['node-r1', { node_id: 'node-r1', status: 'online', card_count: 2 }],
+  ['node-r2', { node_id: 'node-r2', status: 'online', card_count: 6 }],
+  ['node-p1', { node_id: 'node-p1', status: 'online', card_count: 18 }],
+  ['node-p2', { node_id: 'node-p2', status: 'online', card_count: 2 }],
+  ['node-p3', { node_id: 'node-p3', status: 'online', card_count: 2 }],
+]);
+const html = ctx._buildOfflineSwimlaneHtml(clusters, instances, edges, nodes);
+const rdmaPart = html.slice(html.indexOf('RDMA-PD-Cluster'), html.indexOf('Plain-PD-Cluster'));
+const plainPart = html.slice(html.indexOf('Plain-PD-Cluster'));
+console.log(JSON.stringify({
+  hasBothTitles: html.includes('RDMA-PD-Cluster') && html.includes('Plain-PD-Cluster'),
+  rdmaLabeled: rdmaPart.includes('RDMA KV 总线'),
+  plainNoRdmaLeak: !plainPart.includes('RDMA KV 总线') && plainPart.includes('KV 总线'),
+  exact2And6: rdmaPart.includes('2× GPU') && rdmaPart.includes('6× GPU') && !rdmaPart.includes('4× GPU') && !rdmaPart.includes('8× GPU'),
+  overflowShown: plainPart.includes('18× GPU') && plainPart.includes('topo-gpu-overflow is-active') && plainPart.includes('+2'),
+  hybridUnifiedKept: plainPart.includes('topo-swim-hybrid-unified') && plainPart.includes('统一推理补充池 (1)'),
+  workersClickable: (plainPart.match(/topo-worker-card[^>]*data-off-jump-node=/g) || []).length === 3,
+  noRouterGrid: rdmaPart.includes('topo-swim-grid--pd is-no-router'),
+}));
+"""
+    res = _run_node(js)
+    for k, v in res.items():
+        assert v is True, f"Offline swimlane regression failed: {k}={v!r} in {res}"
 
