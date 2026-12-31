@@ -315,6 +315,153 @@ class TestKubernetesWorkloadDiscovery(unittest.TestCase):
         self.assertTrue(any(url.startswith("http://10.244.0.142:30000") for url in probed_urls))
         self.assertTrue(any(url.startswith("http://10.244.0.143:30000") for url in probed_urls))
 
+    def test_nodeport_mapping_is_written_for_unambiguous_service_port(self) -> None:
+        pod = _mock_pod("mock-llm-abc", uid="11111111-1111-1111-1111-111111111111", pod_ip="10.244.0.142")
+        pod["spec"]["containers"][0]["ports"][0]["name"] = "http"
+        payloads = _discovery_payloads([pod])
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [
+                    {"name": "http", "port": 80, "targetPort": "http", "nodePort": 31000}
+                ]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        getter, _calls = self._getter(payloads)
+        result = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        self.assertEqual(len(result.workloads), 1)
+        container = result.workloads[0].container
+        self.assertEqual(container.ext["k8s"]["node_ports"], {"30000": 31000})
+
+    def test_nodeport_mapping_is_skipped_when_shared_or_conflicting(self) -> None:
+        pods = [
+            _mock_pod("mock-llm-a", uid="11111111-1111-1111-1111-111111111111", pod_ip="10.244.0.142"),
+            _mock_pod("mock-llm-b", uid="22222222-2222-2222-2222-222222222222", pod_ip="10.244.0.143"),
+        ]
+        payloads = _discovery_payloads(pods)
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        endpoints = json.loads(payloads["/api/v1/namespaces/inferbench-lab/endpoints"])
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [{"port": 30000, "targetPort": 30000, "nodePort": 31000}]
+        for item in endpoints["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["subsets"][0]["addresses"] = [{"ip": "10.244.0.142"}, {"ip": "10.244.0.143"}]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        payloads["/api/v1/namespaces/inferbench-lab/endpoints"] = json.dumps(endpoints)
+        getter, _calls = self._getter(payloads)
+        shared = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        self.assertEqual(len(shared.workloads), 2)
+        for workload in shared.workloads:
+            self.assertNotIn("node_ports", workload.container.ext["k8s"])
+
+        # One pod, one container port, two services exposing different NodePorts:
+        # attribution is ambiguous and must not be written.
+        single = [_mock_pod("mock-llm-abc", uid="11111111-1111-1111-1111-111111111111", pod_ip="10.244.0.142")]
+        payloads = _discovery_payloads(single)
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        services["items"] = [
+            {
+                "metadata": {"name": "mock-llm-a", "namespace": "inferbench-lab"},
+                "spec": {
+                    "selector": {"app": "mock-llm"},
+                    "ports": [{"port": 30000, "targetPort": 30000, "nodePort": 31000}],
+                },
+            },
+            {
+                "metadata": {"name": "mock-llm-b", "namespace": "inferbench-lab"},
+                "spec": {
+                    "selector": {"app": "mock-llm"},
+                    "ports": [{"port": 30000, "targetPort": 30000, "nodePort": 31001}],
+                },
+            },
+        ]
+        endpoints = json.loads(payloads["/api/v1/namespaces/inferbench-lab/endpoints"])
+        endpoints["items"] = [
+            {
+                "metadata": {"name": name, "namespace": "inferbench-lab"},
+                "subsets": [{"addresses": [{"ip": "10.244.0.142"}], "ports": [{"port": 30000}]}],
+            }
+            for name in ("mock-llm-a", "mock-llm-b")
+        ]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        payloads["/api/v1/namespaces/inferbench-lab/endpoints"] = json.dumps(endpoints)
+        getter, _calls = self._getter(payloads)
+        conflicting = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        self.assertEqual(len(conflicting.workloads), 1)
+        self.assertNotIn("node_ports", conflicting.workloads[0].container.ext["k8s"])
+
+    def test_collect_node_topology_falls_back_to_nodeport_when_pod_ip_unreachable(self) -> None:
+        pods = [_mock_pod("mock-llm-abc", uid="11111111-1111-1111-1111-111111111111", pod_ip="10.244.0.142")]
+        payloads = _discovery_payloads(pods)
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [{"port": 30000, "targetPort": 30000, "nodePort": 31000}]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        probed_urls: list[str] = []
+
+        def _api_get(path: str, timeout_sec: float) -> tuple[int, str]:
+            return 200, payloads[path]
+
+        def _http_get(url: str, timeout_sec: float) -> tuple[int, str]:
+            probed_urls.append(url)
+            if ":31000/" in url:
+                if url.endswith("/v1/models"):
+                    return 200, json.dumps({"data": [{"id": "mock-model"}]})
+                if url.endswith("/health"):
+                    return 200, "{}"
+                if url.endswith("/metrics"):
+                    return 200, "sglang:num_running_reqs 0\nsglang:num_queue_reqs 0\n"
+            raise ConnectionRefusedError(url)
+
+        with tempfile.TemporaryDirectory() as td:
+            snap = collect_node_topology(
+                node_id="NODE-0",
+                host_ip="10.244.0.134",
+                process_entries=[],
+                k8s_api_get=_api_get,
+                http_get=_http_get,
+                fs_root=Path(td),
+                env={
+                    "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+                    "KUBERNETES_SERVICE_PORT": "443",
+                    "NODE_NAME": "desktop-control-plane",
+                    "POD_NAMESPACE": "inferbench-lab",
+                },
+            )
+
+        self.assertEqual(len(snap.services), 1)
+        svc = snap.services[0]
+        self.assertEqual(svc.container_id, snap.containers[0].container_id)
+        self.assertEqual(snap.containers[0].ext["k8s"]["node_ports"], {"30000": 31000})
+        api_eps = [ep for ep in svc.endpoints if ep.kind == "openai_api"]
+        self.assertEqual(len(api_eps), 1)
+        self.assertEqual(api_eps[0].url, "http://10.244.0.134:31000")
+        metrics_eps = [ep for ep in svc.endpoints if ep.is_metrics_target]
+        self.assertEqual(len(metrics_eps), 1)
+        self.assertEqual(metrics_eps[0].url, "http://10.244.0.134:31000/metrics")
+        pod_probe = probed_urls.index("http://10.244.0.142:30000/v1/models")
+        nodeport_probe = probed_urls.index("http://10.244.0.134:31000/v1/models")
+        self.assertLess(pod_probe, nodeport_probe)
+
     def test_sgl_router_container_is_discovered_without_sglang_args(self) -> None:
         pod = {
             "metadata": {

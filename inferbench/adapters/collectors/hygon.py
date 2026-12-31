@@ -639,6 +639,7 @@ class HygonCollector:
         node_id: str,
         metrics_urls: tuple[str, ...] = (),
         netns_pid_by_url: Mapping[str, int] | None = None,
+        endpoint_identities: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> TelemetrySample:
         driver = self._driver_bin()
         readings, status, err_msg, raw_output = self._collect_once(driver)
@@ -667,6 +668,7 @@ class HygonCollector:
             error=err_msg,
             metrics_urls=metrics_urls,
             netns_pid_by_url=netns_pid_by_url,
+            endpoint_identities=endpoint_identities,
         )
 
     def preflight(self, *, node_id: str, output_dir: Path) -> Path:

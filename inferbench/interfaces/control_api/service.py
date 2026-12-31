@@ -63,6 +63,7 @@ from inferbench.application.study_service import StudyService
 from inferbench.application.study_validator import StudyValidator
 from inferbench.application.topology_service import TopologyService
 from inferbench.application.wave_promoter import WavePromoter
+from inferbench.domain.engine_scope import resolve_service_engine_usage
 from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy, TargetKind
 from inferbench.domain.models import (
     ActorKind,
@@ -522,6 +523,7 @@ class ControlPlaneService:
         members = list(svc.get("members") or [])
         dev_indices: list[int] = []
         cli_params: dict[str, Any] = {}
+        member_engine_scopes: dict[str, dict[str, list[str]]] = {}
         for m in members:
             if isinstance(m, Mapping):
                 for d in m.get("physical_device_indices") or ():
@@ -532,6 +534,18 @@ class ControlPlaneService:
                 raw_cli = m.get("cli_params") or m.get("runtime_params")
                 if isinstance(raw_cli, Mapping):
                     cli_params.update(raw_cli)
+                member_node = str(m.get("node_id") or "").strip()
+                if member_node:
+                    scope = member_engine_scopes.setdefault(
+                        member_node, {"metrics_urls": [], "instance_ids": []}
+                    )
+                    instance_id = str(m.get("instance_id") or "").strip()
+                    if instance_id and instance_id not in scope["instance_ids"]:
+                        scope["instance_ids"].append(instance_id)
+                    for raw_url in m.get("metrics_urls") or ():
+                        url = str(raw_url or "").strip()
+                        if url and url not in scope["metrics_urls"]:
+                            scope["metrics_urls"].append(url)
         return {
             "service_id": service_id,
             "engine": str(svc.get("engine") or "mock").lower(),
@@ -540,10 +554,26 @@ class ControlPlaneService:
             "entry_urls": list(svc.get("effective_entry_urls") or svc.get("entry_urls") or []),
             "health_status": str(svc.get("health_status") or svc.get("status") or "healthy"),
             "device_indices": sorted(set(dev_indices)),
+            "member_engine_scopes": {
+                nid: scope
+                for nid, scope in member_engine_scopes.items()
+                if scope["metrics_urls"] or scope["instance_ids"]
+            },
             "cli_params": cli_params,
         }
 
-    def _check_study_node_idle(self, node_id: str, device_indices: Any = ()) -> dict[str, Any]:
+    def _study_node_topology_snapshot(self, node_id: str) -> Mapping[str, Any] | None:
+        try:
+            topo = self.topology.get_node_topology(node_id)
+        except Exception:
+            logger.debug("Study topology lookup failed for %s", node_id, exc_info=True)
+            return None
+        snapshot = topo.get("snapshot") if isinstance(topo, Mapping) else None
+        return snapshot if isinstance(snapshot, Mapping) else None
+
+    def _check_study_node_idle(
+        self, node_id: str, device_indices: Any = (), service_scope: Any = None
+    ) -> dict[str, Any]:
         from inferbench.application.service_telemetry import slice_sample_for_devices
         from inferbench.domain.models import TelemetrySample
 
@@ -583,8 +613,28 @@ class ControlPlaneService:
             latest = None
 
         if latest is not None:
-            running = int(latest.get("engine_running_requests") or 0)
-            queued = int(latest.get("engine_queue_depth") or 0)
+            usage = resolve_service_engine_usage(
+                latest,
+                node={"host_ip": node.host_ip, "hostname": node.hostname},
+                scope=service_scope,
+                topology_snapshot=(
+                    self._study_node_topology_snapshot(node_id) if service_scope else None
+                ),
+            )
+            engine_scope = "service" if usage.scoped else "node"
+            if usage.scoped:
+                running = int(usage.running_requests or 0)
+                queued = int(usage.queue_depth or 0)
+            else:
+                running = int(latest.get("engine_running_requests") or 0)
+                queued = int(latest.get("engine_queue_depth") or 0)
+            engine_diag = {
+                "engine_scope": engine_scope,
+                "engine_fallback_reason": usage.fallback_reason,
+                "matched_metrics_urls": list(usage.matched_metrics_urls),
+                "matched_instance_ids": list(usage.matched_instance_ids),
+                "unmatched_targets": list(usage.unmatched_targets),
+            }
             dev_list: list[int] = []
             for raw_dev in device_indices or ():
                 try:
@@ -617,6 +667,7 @@ class ControlPlaneService:
                             "device_indices": list(dev_tuple),
                             "engine_running_requests": running,
                             "engine_queue_depth": queued,
+                            **engine_diag,
                             "hbm_peak_pct": None,
                             "reason": "engine_busy",
                         }
@@ -629,6 +680,7 @@ class ControlPlaneService:
                         "device_indices": list(dev_tuple),
                         "engine_running_requests": running,
                         "engine_queue_depth": queued,
+                        **engine_diag,
                         "hbm_peak_pct": None,
                         "reason": "device_telemetry_missing",
                     }
@@ -642,6 +694,7 @@ class ControlPlaneService:
                 "node_id": node_id,
                 "engine_running_requests": running,
                 "engine_queue_depth": queued,
+                **engine_diag,
                 "hbm_peak_pct": hbm_pct,
                 "reason": "" if idle else ("hbm_high" if hbm_pct >= 95.0 else "engine_busy"),
             }

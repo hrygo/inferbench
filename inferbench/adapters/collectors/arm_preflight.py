@@ -92,7 +92,7 @@ class ArmPreflight:
         command_runner: Callable[[list[str]], Any] | None = None,
         warmup_fn: Callable[[str, str, int], Any] | None = None,
         atom_routing_sensitivities: Mapping[str, str] | None = None,
-        service_idle_checker: Callable[[str, Sequence[int]], Mapping[str, Any] | None] | None = None,
+        service_idle_checker: Callable[[str, Sequence[int], Mapping[str, Any] | None], Mapping[str, Any] | None] | None = None,
         service_topology_lookup: Callable[[str], Mapping[str, Any] | None] | None = None,
         cache_cleanup_service: Any | None = None,
     ) -> None:
@@ -124,6 +124,7 @@ class ArmPreflight:
         *,
         device_indices: Sequence[int] = (),
         hbm_limit_pct: float = 95.0,
+        service_scopes_by_node: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> PreflightCheck:
         if not node_ids:
             return PreflightCheck("cooldown", False, "COOLDOWN_UNKNOWN", "at least one target node is required")
@@ -131,8 +132,10 @@ class ArmPreflight:
             return self.check_cooldown(node_ids)
         violations: list[str] = []
         unknown: list[str] = []
+        scopes = service_scopes_by_node or {}
         for node_id in node_ids:
-            snap = self.service_idle_checker(str(node_id), device_indices)
+            node_scope = scopes.get(str(node_id))
+            snap = self.service_idle_checker(str(node_id), device_indices, node_scope)
             if not isinstance(snap, Mapping):
                 unknown.append(str(node_id))
                 continue
@@ -142,10 +145,16 @@ class ArmPreflight:
             if snap.get("lease_busy") or snap.get("reason") in ("lease_conflict", "node_draining"):
                 violations.append(f"{node_id}({snap.get('reason') or 'lease_busy'})")
                 continue
+            engine_scope = str(snap.get("engine_scope") or "")
             if snap.get("idle") is False:
                 reason = str(snap.get("reason") or "busy")
                 if reason in ("node_missing", "node_offline", "stale"):
                     unknown.append(f"{node_id}({reason})")
+                elif reason == "engine_busy":
+                    running = int(snap.get("engine_running_requests") or 0)
+                    queued = int(snap.get("engine_queue_depth") or 0)
+                    detail = f"engine_busy,scope={engine_scope or 'node'},running={running},queue={queued}"
+                    violations.append(f"{node_id}({detail})")
                 else:
                     violations.append(f"{node_id}({reason})")
                 continue
@@ -153,7 +162,9 @@ class ArmPreflight:
             queued = int(snap.get("engine_queue_depth") or 0)
             hbm_pct = snap.get("hbm_peak_pct")
             if running > 0 or queued > 0:
-                violations.append(f"{node_id}(running={running},queue={queued})")
+                violations.append(
+                    f"{node_id}(running={running},queue={queued},scope={engine_scope or 'node'})"
+                )
             elif hbm_pct is not None and float(hbm_pct) >= hbm_limit_pct:
                 violations.append(f"{node_id}(hbm={float(hbm_pct):.1f}%)")
         if violations:
@@ -343,7 +354,13 @@ class ArmPreflight:
         checks: list[PreflightCheck] = []
         if service_id and self.service_idle_checker is not None:
             dev_idx = list(topo_info.get("device_indices") or ())
-            checks.append(self.check_online_idle(node_ids, device_indices=dev_idx))
+            checks.append(
+                self.check_online_idle(
+                    node_ids,
+                    device_indices=dev_idx,
+                    service_scopes_by_node=topo_info.get("member_engine_scopes") or {},
+                )
+            )
         checks.append(
             PreflightCheck(
                 "reachability",
@@ -411,7 +428,11 @@ class ArmPreflight:
         )
         checks: list[PreflightCheck] = []
         if service_id and self.service_idle_checker is not None:
-            cooldown = self.check_online_idle(node_ids, device_indices=list(topo_info.get("device_indices") or ()))
+            cooldown = self.check_online_idle(
+                node_ids,
+                device_indices=list(topo_info.get("device_indices") or ()),
+                service_scopes_by_node=topo_info.get("member_engine_scopes") or {},
+            )
         else:
             cooldown = self.check_cooldown(node_ids)
         checks.append(cooldown)
