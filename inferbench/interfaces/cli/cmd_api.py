@@ -180,6 +180,13 @@ def cmd_api(args: argparse.Namespace) -> int:
             payload["topology_auto"] = bool(args.topology_auto)
             if args.isolation_policy:
                 payload["isolation_policy"] = args.isolation_policy
+            if getattr(args, "session_id_header", ""):
+                payload["routing_overrides"] = {"session_id_header": str(args.session_id_header).strip()}
+            if getattr(args, "overrides_json", ""):
+                raw_overrides = json.loads(str(args.overrides_json))
+                if not isinstance(raw_overrides, dict):
+                    raise ValueError("--overrides-json must be a JSON object")
+                payload["overrides"] = raw_overrides
             _print_json(client.compose_experiment(payload))
         elif action == "plan":
             spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
@@ -389,6 +396,16 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_comp.add_argument("--target-port", type=int, default=8000)
     p_api_comp.add_argument("--target-url", action="append", default=[])
     p_api_comp.add_argument("--name", default="")
+    p_api_comp.add_argument(
+        "--session-id-header",
+        default="",
+        help="Custom HTTP session header for session-aware routers (e.g. x-deepseek-harness-session-id)",
+    )
+    p_api_comp.add_argument(
+        "--overrides-json",
+        default="",
+        help="Optional JSON object of per-atom overrides",
+    )
     p_api_comp.add_argument("--preview-only", action="store_true", help="Compose spec preview without creating DRAFT")
     p_api_comp.set_defaults(func=cmd_api)
 

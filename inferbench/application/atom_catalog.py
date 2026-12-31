@@ -24,7 +24,7 @@ from inferbench.application.engine_capabilities import (
     evaluate_atom_engine_capability as evaluate_atom_engine_capability,
 )
 from inferbench.application.engine_capabilities import resolve_atom_engine_decision
-from inferbench.domain.models import AtomSpec, LoadGenEngine, LoadMode, ScenarioRecipe
+from inferbench.domain.models import AtomSpec, AtomStageTemplate, LoadGenEngine, LoadMode, ScenarioRecipe
 from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
 
 SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
@@ -182,6 +182,83 @@ def _normalize_execution_policy(
     return policy
 
 
+def _parse_optional_bool(val: Any) -> bool | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    norm = str(val).strip().lower()
+    if norm in ("1", "true", "yes", "on"):
+        return True
+    if norm in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _expand_atom_stage_templates(
+    atom: AtomSpec,
+    *,
+    recipe_id: str | None,
+    atom_ov: dict[str, Any],
+    atom_extra_ov: dict[str, Any],
+) -> tuple[AtomStageTemplate, ...]:
+    templates = list(atom.stage_templates)
+    if atom.atom_id != "router_session_affinity_kv" or not templates:
+        return tuple(templates)
+    raw_flag = atom_ov.pop("include_unpinned_control", None)
+    if raw_flag is None:
+        raw_flag = atom_extra_ov.pop("include_unpinned_control", None)
+    parsed = _parse_optional_bool(raw_flag)
+    include_control = (recipe_id == "router_session_kv_ablation") if parsed is None else parsed
+    if not include_control:
+        return tuple(templates)
+    base = templates[0]
+    unpinned_mode = str(atom_extra_ov.get("unpinned_mode") or "omit_header").strip().lower()
+    if unpinned_mode not in ("omit_header", "random_session"):
+        raise ValueError(
+            f"Unsupported unpinned_mode {unpinned_mode!r}; supported=['omit_header', 'random_session']"
+        )
+    ctrl_extra = dict(base.extra_params)
+    ctrl_extra.update(
+        {
+            "affinity_mode": "unpinned",
+            "unpinned_mode": unpinned_mode,
+            "routing_sensitivity": "stateless_load",
+            "seed": 271,
+        }
+    )
+    if unpinned_mode == "omit_header":
+        ctrl_extra.update(
+            {
+                "dp_routing_owner": "external_router",
+                "routing_mode": "disabled",
+                "wire_mode": "none",
+                "session_id_header": "",
+            }
+        )
+    else:
+        ctrl_extra.update(
+            {
+                "dp_routing_owner": "external_router",
+                "routing_mode": "session_header_only",
+                "wire_mode": "session_header",
+            }
+        )
+    templates.append(
+        AtomStageTemplate(
+            stage_suffix="router_session_unpinned",
+            profile=base.profile,
+            concurrency=base.concurrency,
+            num_requests=base.num_requests,
+            prompt_tokens=base.prompt_tokens,
+            max_tokens=base.max_tokens,
+            estimated_duration_sec=base.estimated_duration_sec,
+            extra_params=ctrl_extra,
+        )
+    )
+    return tuple(templates)
+
+
 def compose_experiment_spec(
     *,
     node_id: str,
@@ -255,10 +332,30 @@ def compose_experiment_spec(
         engine_decisions[atom.atom_id] = decision.to_dict()
         atom_ov = dict(ov_map.get(atom.atom_id) or {})
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
+        stage_templates = _expand_atom_stage_templates(
+            atom,
+            recipe_id=recipe_id,
+            atom_ov=atom_ov,
+            atom_extra_ov=atom_extra_ov,
+        )
 
-        for tmpl in atom.stage_templates:
+        for tmpl in stage_templates:
+            is_unpinned_omit = (
+                tmpl.profile == "router_session_affinity"
+                and str(tmpl.extra_params.get("affinity_mode", "")).strip().lower() == "unpinned"
+                and str(tmpl.extra_params.get("unpinned_mode", "omit_header")).strip().lower() == "omit_header"
+            )
             extra = dict(tmpl.extra_params)
-            extra.update(atom_extra_ov)
+            if is_unpinned_omit:
+                extra.update(
+                    {
+                        k: v
+                        for k, v in atom_extra_ov.items()
+                        if k not in ("affinity_mode", "session_id_header", "routing_mode", "wire_mode", "seed")
+                    }
+                )
+            else:
+                extra.update(atom_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
             extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
@@ -288,13 +385,23 @@ def compose_experiment_spec(
                     extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
-            extra["routing_sensitivity"] = atom.routing_sensitivity
+            extra.setdefault("routing_sensitivity", atom.routing_sensitivity)
             for _rk, _rv in resolved_routing_overrides.items():
+                if is_unpinned_omit and _rk in ("session_id_header", "routing_mode", "wire_mode"):
+                    continue
                 extra.setdefault(_rk, _rv)
 
             is_probe = tmpl.profile == "env_probe"
             def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
             def_reqs = tmpl.num_requests if is_probe else max(1, int(round(tmpl.num_requests * scale)))
+            if (
+                tmpl.profile == "router_session_affinity"
+                and "num_requests" not in atom_ov
+                and ("sessions" in atom_extra_ov or "turns_per_session" in atom_extra_ov)
+            ):
+                eff_sessions = max(1, int(extra.get("sessions") or atom_ov.get("concurrency", def_conc)))
+                eff_turns = max(1, int(extra.get("turns_per_session") or 4))
+                def_reqs = eff_sessions * eff_turns
             est_dur = int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
             if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
                 est_dur = max(est_dur, int(extra["duration_sec"]))

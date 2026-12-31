@@ -22,6 +22,7 @@ ATOM_ROUTING_SENSITIVITY: dict[str, str] = {
     "poisson_burst_arrival": "stateless_load",
     "structured_json_constrained": "functional_only",
     "soak_endurance_stability": "stateless_load",
+    "router_session_affinity_kv": "session_affinity_required",
 }
 
 PROFILE_TO_ATOM_ID: dict[str, str] = {
@@ -44,4 +45,5 @@ PROFILE_TO_ATOM_ID: dict[str, str] = {
     "poisson_burst_arrival": "poisson_burst_arrival",
     "structured_json_constrained": "structured_json_constrained",
     "soak_endurance": "soak_endurance_stability",
+    "router_session_affinity": "router_session_affinity_kv",
 }

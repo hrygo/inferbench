@@ -133,6 +133,24 @@ def _partition_requests(planned: list[PlannedRequest], shards: int) -> list[list
     return [c for c in chunks if c]
 
 
+def _group_requests_by_session(planned: list[PlannedRequest]) -> list[list[PlannedRequest]]:
+    """Group requests by logical session preserving turn order within each session."""
+    buckets: dict[str, list[tuple[int, PlannedRequest]]] = {}
+    order: list[str] = []
+    for idx, req in enumerate(planned):
+        raw_group = req.extra.get("session_group") if isinstance(req.extra, Mapping) else None
+        key = str(raw_group or req.user_id or req.req_id or f"req_{idx}").strip()
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append((idx, req))
+    grouped: list[list[PlannedRequest]] = []
+    for key in order:
+        items = sorted(buckets[key], key=lambda pair: (int(pair[1].turn_idx), pair[0]))
+        grouped.append([req for _idx, req in items])
+    return grouped
+
+
 def _execute_shard_worker(
     args: tuple[list[PlannedRequest], int, float, str]
     | tuple[list[PlannedRequest], int, float, str, bool],
@@ -223,6 +241,31 @@ def _usage_completion_tokens(usage: dict[str, Any] | None) -> int | None:
     if val is not None:
         return val
     return _as_int(usage.get("output_tokens"))
+
+
+def _usage_prompt_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    val = _as_int(usage.get("prompt_tokens"))
+    if val is not None:
+        return val
+    return _as_int(usage.get("input_tokens"))
+
+
+def _usage_cached_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            val = _as_int(details.get("cached_tokens"))
+            if val is not None:
+                return max(0, val)
+    for flat_key in ("cached_tokens", "prompt_cache_hit_tokens"):
+        val = _as_int(usage.get(flat_key))
+        if val is not None:
+            return max(0, val)
+    return None
 
 
 def _usage_reasoning_tokens(usage: dict[str, Any] | None) -> int | None:
@@ -705,6 +748,7 @@ class HttpxAsyncLoadGen:
             and duration_sec <= 0
             and request_rate <= 0
             and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
+            and not bool(spec.extra_params.get("ordered_by_session", False))
         )
         if can_mp:
             chunks = _partition_requests(planned, workers)
@@ -1054,9 +1098,72 @@ class HttpxAsyncLoadGen:
                     )
                     acc.t0 = time.monotonic()
 
-                async def _worker() -> None:
+                ordered_by_session = bool(extra.get("ordered_by_session", False)) and duration_sec <= 0
+                session_groups = _group_requests_by_session(planned) if ordered_by_session else []
+                group_idx_box = [0]
+
+                async def _dispatch_one(req: PlannedRequest, seq_no: int) -> bool:
                     nonlocal reasoning_toks, total_comp_toks
+                    if pacer is not None:
+                        delay = pacer.reserve_delay()
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                    if stop_ev.is_set() or local_stop.is_set():
+                        return False
+                    pause_ms = int(req.extra.get("tool_pause_ms", req.extra.get("turn_pause_ms", 0)) or 0)
+                    if pause_ms > 0 and req.turn_idx > 0:
+                        await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
+                    with acc.lock:
+                        acc.in_flight += 1
+                    try:
+                        tr, r_tok = await self._send_one_httpx(
+                            client,
+                            req,
+                            headers,
+                            stop_ev=stop_ev,
+                            captured_responses=captured_responses,
+                            max_retry=max_retry,
+                            extra_params=extra,
+                            stream_options_state=stream_options_state,
+                            executor=executor,
+                        )
+                    finally:
+                        with acc.lock:
+                            acc.in_flight = max(0, acc.in_flight - 1)
+                    with token_lock:
+                        reasoning_toks += r_tok
+                        total_comp_toks += tr.completion_tokens
+                    acc.record(tr, req.is_cold)
+                    _mark_seq_done(seq_no)
+                    if trace_writer is not None:
+                        trace_writer.append(tr)
+                    else:
+                        collected.append(tr)
+                    await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
+                    if cb is not None:
+                        if not tr.error_code and 200 <= tr.http_status < 300:
+                            cb.record_success()
+                        elif tr.error_code != "ABORTED" and cb.record_failure():
+                            local_stop.set()
+                            stop_ev.set()
+                            return False
+                    return True
+
+                async def _worker() -> None:
                     while not stop_ev.is_set() and not local_stop.is_set():
+                        if ordered_by_session:
+                            g_idx = group_idx_box[0]
+                            if g_idx >= len(session_groups):
+                                break
+                            group_idx_box[0] += 1
+                            for req in session_groups[g_idx]:
+                                if stop_ev.is_set() or local_stop.is_set():
+                                    break
+                                seq = idx_box[0]
+                                idx_box[0] += 1
+                                if not await _dispatch_one(req, seq):
+                                    break
+                            continue
                         if duration_sec > 0:
                             if time.monotonic() >= deadline or not planned:
                                 break
@@ -1069,50 +1176,8 @@ class HttpxAsyncLoadGen:
                                 break
                             idx_box[0] += 1
                             req = planned[seq]
-
-                        if pacer is not None:
-                            delay = pacer.reserve_delay()
-                            if delay > 0:
-                                await asyncio.sleep(delay)
-                        if stop_ev.is_set() or local_stop.is_set():
+                        if not await _dispatch_one(req, seq):
                             break
-                        pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
-                        if pause_ms > 0 and req.turn_idx > 0:
-                            await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
-                        with acc.lock:
-                            acc.in_flight += 1
-                        try:
-                            tr, r_tok = await self._send_one_httpx(
-                                client,
-                                req,
-                                headers,
-                                stop_ev=stop_ev,
-                                captured_responses=captured_responses,
-                                max_retry=max_retry,
-                                extra_params=extra,
-                                stream_options_state=stream_options_state,
-                                executor=executor,
-                            )
-                        finally:
-                            with acc.lock:
-                                acc.in_flight = max(0, acc.in_flight - 1)
-                        with token_lock:
-                            reasoning_toks += r_tok
-                            total_comp_toks += tr.completion_tokens
-                        acc.record(tr, req.is_cold)
-                        _mark_seq_done(seq)
-                        if trace_writer is not None:
-                            trace_writer.append(tr)
-                        else:
-                            collected.append(tr)
-                        await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
-                        if cb is not None:
-                            if not tr.error_code and 200 <= tr.http_status < 300:
-                                cb.record_success()
-                            elif tr.error_code != "ABORTED" and cb.record_failure():
-                                local_stop.set()
-                                stop_ev.set()
-                                break
 
                 lag_monitor = (
                     EventLoopLagMonitor(interval_sec=float(extra.get("event_loop_lag_interval_sec", 0.02) or 0.02))
@@ -1122,7 +1187,10 @@ class HttpxAsyncLoadGen:
                 if lag_monitor is not None:
                     lag_monitor.start()
                 try:
-                    worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
+                    if ordered_by_session:
+                        worker_n = max(1, min(conc, len(session_groups)))
+                    else:
+                        worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
                     await asyncio.gather(*(_worker() for _ in range(worker_n)))
                 finally:
                     if lag_monitor is not None:
@@ -1410,7 +1478,7 @@ class HttpxAsyncLoadGen:
                 delay = pacer.reserve_delay()
                 if delay > 0:
                     time.sleep(delay)
-            pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
+            pause_ms = int(req.extra.get("tool_pause_ms", req.extra.get("turn_pause_ms", 0)) or 0)
             if pause_ms > 0 and req.turn_idx > 0:
                 time.sleep(min(pause_ms, 5000) / 1000.0)
             psha = _prompt_sha256(req.payload)
@@ -1638,6 +1706,21 @@ class HttpxAsyncLoadGen:
                     for fut in futs:
                         fut.result()
                 _maybe_save_urllib_cp(force=True)
+            elif bool(extra.get("ordered_by_session", False)):
+                session_groups = _group_requests_by_session(planned)
+
+                def _run_session_group(group: list[PlannedRequest]) -> list[RequestTraceRecord]:
+                    out_rows: list[RequestTraceRecord] = []
+                    for req in group:
+                        if stop_ev.is_set():
+                            out_rows.append(self._aborted_trace(req))
+                            continue
+                        out_rows.append(_send_one(req))
+                    return out_rows
+
+                with ThreadPoolExecutor(max_workers=max(1, min(spec.concurrency, len(session_groups) or 1))) as pool:
+                    for group_traces in pool.map(_run_session_group, session_groups):
+                        traces.extend(group_traces)
             else:
                 with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
                     traces = list(pool.map(_send_one, planned))
@@ -1762,7 +1845,12 @@ class HttpxAsyncLoadGen:
         ttft_ms = round((first_token_t - t_start) * 1000.0, 2) if first_token_t is not None else None
         ok = not err_code and 200 <= http_status < 300
         usage_tokens = _usage_completion_tokens(usage)
+        usage_prompt_tokens = _usage_prompt_tokens(usage)
+        usage_cached_tokens = _usage_cached_tokens(usage)
         reasoning_tokens = _usage_reasoning_tokens(usage)
+        prompt_tokens_final = (
+            usage_prompt_tokens if (usage_prompt_tokens is not None and usage_prompt_tokens > 0) else req.prompt_tokens_est
+        )
         if usage_tokens is not None:
             comp_tokens = usage_tokens
             token_count_source = "usage"
@@ -1802,13 +1890,14 @@ class HttpxAsyncLoadGen:
         return RequestTraceRecord(
             req_id=req.req_id, ts_start_ns=ts_start, ts_end_ns=ts_end,
             template_id=req.template_id, prompt_sha256=prompt_sha,
-            prompt_tokens=req.prompt_tokens_est, completion_tokens=comp_tokens,
+            prompt_tokens=prompt_tokens_final, completion_tokens=comp_tokens,
             ttft_ms=ttft_ms, tpot_ms=tpot_ms, itl_ms=itl_ms, e2e_ms=e2e_ms,
             finish_reason=finish_reason, http_status=http_status, error_code=err_code,
             worker_url=req.worker_url, user_id=req.user_id, turn_idx=req.turn_idx,
             content_empty=(not err_code and not full_text.strip()), tag_leak_flag=tag_leak,
             token_count_source=token_count_source, tpot_basis=tpot_basis,
             itl_basis=itl_basis, reasoning_tokens=reasoning_tokens,
+            cached_tokens=usage_cached_tokens,
         )
 
     @staticmethod
@@ -1927,6 +2016,49 @@ class HttpxAsyncLoadGen:
                 "slo_ttft_ms": slo_ttft, "slo_tpot_ms": slo_tpot,
             }
 
+        usage_cache_hit_rate: float | None = None
+        if stream_stats is None:
+            ok_with_cache = [
+                t
+                for t in traces
+                if not t.error_code and 200 <= t.http_status < 300 and t.cached_tokens is not None and t.prompt_tokens > 0
+            ]
+            if ok_with_cache:
+                total_prompt = sum(t.prompt_tokens for t in ok_with_cache)
+                total_cached = sum(min(t.prompt_tokens, max(0, int(t.cached_tokens or 0))) for t in ok_with_cache)
+                if total_prompt > 0:
+                    usage_cache_hit_rate = round(max(0.0, min(1.0, total_cached / total_prompt)), 4)
+                cold_map_cache = {r.req_id: r.is_cold for r in planned} if planned else {}
+                warm_cache_rows = [t for t in ok_with_cache if not cold_map_cache.get(t.req_id, t.turn_idx == 0)]
+                warm_hit_rate: float | None = None
+                warm_hit_consistency: float | None = None
+                hit_threshold = max(0.05, min(0.95, float(spec.extra_params.get("warm_hit_threshold", 0.5) or 0.5)))
+                if warm_cache_rows:
+                    w_prompt = sum(t.prompt_tokens for t in warm_cache_rows)
+                    w_cached = sum(min(t.prompt_tokens, max(0, int(t.cached_tokens or 0))) for t in warm_cache_rows)
+                    if w_prompt > 0:
+                        warm_hit_rate = round(max(0.0, min(1.0, w_cached / w_prompt)), 4)
+                    consistent_hits = sum(
+                        1
+                        for t in warm_cache_rows
+                        if (min(t.prompt_tokens, max(0, int(t.cached_tokens or 0))) / t.prompt_tokens) >= hit_threshold
+                    )
+                    warm_hit_consistency = round(consistent_hits / len(warm_cache_rows), 4)
+                extra_out["kv_cache_usage"] = {
+                    "reported_requests": len(ok_with_cache),
+                    "prompt_tokens_total": total_prompt,
+                    "cached_tokens_total": total_cached,
+                    "usage_cache_hit_rate": usage_cache_hit_rate,
+                    "warm_reported_requests": len(warm_cache_rows),
+                    "warm_cache_hit_rate": warm_hit_rate,
+                    "warm_hit_consistency": warm_hit_consistency,
+                    "warm_hit_threshold": hit_threshold,
+                }
+                if warm_hit_rate is not None:
+                    extra_out["warm_cache_hit_rate"] = warm_hit_rate
+                if warm_hit_consistency is not None:
+                    extra_out["warm_hit_consistency"] = warm_hit_consistency
+
         if stream_stats is None:
             tmpl_buckets: dict[str, list[RequestTraceRecord]] = {}
             for t in traces:
@@ -1938,13 +2070,23 @@ class HttpxAsyncLoadGen:
                     r_ttft = [r.ttft_ms for r in ok_r if r.ttft_ms is not None]
                     r_tpot = [r.tpot_ms for r in ok_r if r.tpot_ms is not None]
                     r_itl = [r.itl_ms for r in ok_r if r.itl_ms is not None]
-                    breakdown[tid] = {
+                    r_cache_rows = [r for r in ok_r if r.cached_tokens is not None and r.prompt_tokens > 0]
+                    r_cache_rate: float | None = None
+                    if r_cache_rows:
+                        rp = sum(r.prompt_tokens for r in r_cache_rows)
+                        rc = sum(min(r.prompt_tokens, max(0, int(r.cached_tokens or 0))) for r in r_cache_rows)
+                        if rp > 0:
+                            r_cache_rate = round(max(0.0, min(1.0, rc / rp)), 4)
+                    entry: dict[str, Any] = {
                         "count": len(rows), "ok_count": len(ok_r),
                         "ttft_p50_ms": round(percentile(r_ttft, 50.0), 2) if r_ttft else None,
                         "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
                         "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
                         "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
                     }
+                    if r_cache_rate is not None:
+                        entry["cache_hit_rate"] = r_cache_rate
+                    breakdown[tid] = entry
                 extra_out["template_breakdown"] = breakdown
 
         if spec.profile == "tool_call_gate" and captured_responses is not None:
@@ -1968,6 +2110,7 @@ class HttpxAsyncLoadGen:
             e2e_p95_ms=round(percentile(e2es, 95.0), 2) if e2es else None,
             agg_output_tps=round(total_out_tokens / wall_sec, 2) if total_out_tokens else 0.0,
             single_stream_tps=single_stream_tps,
+            cache_hit_rate=usage_cache_hit_rate,
             ttft_gt_120s_count=ttft_gt_120s, finish_length_count=finish_len,
             empty_content_count=empty_cnt, tag_leak_count=tag_leak, extra=extra_out,
         )

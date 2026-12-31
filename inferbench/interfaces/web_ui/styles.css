@@ -2463,6 +2463,13 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .insight-chip.is-good .insight-chip-tag {
   color: var(--success); border-color: var(--success-border);
 }
+.insight-chip.is-bad {
+  background: var(--danger-soft); border-color: var(--danger-border);
+}
+.insight-chip.is-bad strong,
+.insight-chip.is-bad .insight-chip-tag {
+  color: var(--danger); border-color: var(--danger-border);
+}
 .insight-empty { font-size: var(--text-xs); color: var(--ink-tertiary); }
 
 .goodput-table-wrap { overflow-x: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); }
@@ -2625,6 +2632,30 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .meta-chip--accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
 
 .soak-duration-bar { display: grid; gap: var(--space-1-5); }
+.router-session-bar {
+  display: grid; gap: var(--space-2); padding: var(--space-3);
+  border-radius: var(--radius-lg); border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+.router-session-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3);
+}
+.router-session-grid input,
+.router-session-grid select { min-height: var(--control-h-sm); font-size: var(--text-xs); }
+.router-session-grid input[type="text"] { font-family: var(--font-mono); }
+.router-unpinned-row {
+  display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1-5);
+}
+.router-unpinned-row label { flex: none; font-size: var(--text-2xs); color: var(--ink-secondary); }
+.router-unpinned-row select { flex: 1; min-width: 0; }
+.bp-route-tag {
+  display: inline-block; margin-top: 3px; padding: 1px 6px; border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default); background: var(--surface-card);
+  color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-2xs);
+}
+@media (max-width: 640px) {
+  .router-session-grid { grid-template-columns: 1fr; }
+}
 .duration-chips { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .dur-chip {
   min-height: var(--control-h-xs); padding: 0 var(--space-2-5); border-radius: var(--radius-pill);

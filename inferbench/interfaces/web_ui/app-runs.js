@@ -227,6 +227,26 @@ function classifyInsight(key, rawValue) {
     if (n < 0.98) return { tone: "warn", tag: "未见加速" };
     if (n >= 1.05) return { tone: "good", tag: "加速有效" };
   }
+  if (key === "router_session_warm_cache_hit_rate") {
+    if (n >= 0.7) return { tone: "good", tag: "达标" };
+    if (n >= 0.4) return { tone: "warn", tag: "偏低" };
+    return { tone: "bad", tag: "异常" };
+  }
+  if (key === "router_session_warm_hit_consistency") {
+    if (n >= 0.9) return { tone: "good", tag: "稳定" };
+    if (n >= 0.5) return { tone: "warn", tag: "疑似漂移" };
+    return { tone: "bad", tag: "未命中" };
+  }
+  if (key === "router_affinity_ttft_speedup") {
+    if (n >= 1.5) return { tone: "good", tag: "粘性有效" };
+    if (n >= 1.1) return { tone: "warn", tag: "增益偏弱" };
+    return { tone: "bad", tag: "未见加速" };
+  }
+  if (key === "router_affinity_cache_hit_gain") {
+    if (n >= 0.3) return { tone: "good", tag: "显著" };
+    if (n >= 0.1) return { tone: "warn", tag: "一般" };
+    return { tone: "bad", tag: "Header 未生效" };
+  }
   if (key === "tool_call_valid_rate") {
     if (n >= 0.99) return { tone: "good", tag: "达标" };
     if (n < 0.95) return { tone: "warn", tag: "偏低" };

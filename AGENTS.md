@@ -36,7 +36,7 @@
 | 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 主控编排 |
 | Day-0 初始化、`.tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` | `inferbench-init` | Day-0 初始化 |
 | 节点注册/删除、包上传、SSH 预检与一键部署、自举命令、心跳/时钟漂移、S0 预检与租约 | `inferbench-fleet` | 舰队与租约 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
+| `remote`/`local_agent` × 四引擎选型、25 Profile（+ `env_probe`）/20 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图 | `inferbench-topology` | 拓扑发现 |
 | 回归门禁、`build-kit --emit-run`、全量离线包完整性校验、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |

@@ -207,19 +207,50 @@ def _legacy_policy(
     raw_mode = str(extra.get("dp_rank_mode") or "").strip().lower()
     if str(getattr(spec, "profile", "")) == "env_probe":
         return DPRoutingPolicy(), "service_topology", warnings, None
+    if "session_id_header" in extra:
+        raw_sh = extra.get("session_id_header")
+        session_header = "" if (raw_sh is None or raw_sh is False) else str(raw_sh).strip()
+    else:
+        session_header = str(overrides.get("session_id_header") or "X-Session-Id").strip()
     has_session_key = any(
         str((r.get("user_id") if isinstance(r, Mapping) else getattr(r, "user_id", "")) or "").strip()
         for r in planned
     )
     explicit_keys = any(
         k in extra and extra.get(k) not in (None, "")
-        for k in ("dp_size", "dp_rank_mode", "is_gateway", "dp_rank_wire_mode", "routing_mode", "wire_mode")
+        for k in (
+            "dp_size",
+            "dp_rank_mode",
+            "is_gateway",
+            "dp_rank_wire_mode",
+            "routing_mode",
+            "wire_mode",
+            "dp_routing_owner",
+            "session_id_header",
+        )
     )
     if not has_session_key and not explicit_keys:
-        return DPRoutingPolicy(), "service_topology", warnings, None
+        return DPRoutingPolicy(session_id_header=session_header), "service_topology", warnings, None
     owner_override = str(overrides.get("dp_routing_owner") or "").strip().lower()
-    if raw_mode in _LEGACY_OFF or overrides.get("routing_mode") == "disabled" and not owner_override:
-        return DPRoutingPolicy(), "user_override", warnings, None
+    explicit_disabled = (
+        raw_mode in _LEGACY_OFF
+        or (overrides.get("routing_mode") == "disabled" and overrides.get("wire_mode") == "none")
+        or (overrides.get("routing_mode") == "disabled" and not owner_override)
+    )
+    if explicit_disabled:
+        return (
+            DPRoutingPolicy(
+                dp_routing_owner=owner_override or "unknown",
+                effective_dp_size=1,
+                routing_mode="disabled",
+                wire_mode="none",
+                session_id_header=session_header,
+                routing_fallback_mode="best_effort",
+            ),
+            "user_override",
+            warnings,
+            None,
+        )
     if owner_override == "external_router" or raw_mode == "gateway" or bool(overrides.get("topology_auto", True)) and str(extra.get("is_gateway") or "").strip().lower() in ("1", "true", "yes", "on"):
         return (
             DPRoutingPolicy(
@@ -227,6 +258,7 @@ def _legacy_policy(
                 effective_dp_size=1,
                 routing_mode="session_header_only",
                 wire_mode="session_header",
+                session_id_header=session_header,
                 routing_fallback_mode="best_effort",
             ),
             "user_override",
@@ -253,16 +285,17 @@ def _legacy_policy(
             routing_mode="hash_modulo",
             wire_mode=wire_override or "json_body",
             url_routing_mode="single",
+            session_id_header=session_header,
             routing_fallback_mode="best_effort",
         )
         return policy, "user_override", warnings, None
     if explicit_dp == 1:
-        return DPRoutingPolicy(), "user_override", warnings, None
+        return DPRoutingPolicy(session_id_header=session_header), "user_override", warnings, None
     if not allow_gate0:
-        return DPRoutingPolicy(), "service_topology", warnings, None
+        return DPRoutingPolicy(session_id_header=session_header), "service_topology", warnings, None
     urls = _spec_urls(spec, planned)
     if not urls:
-        return DPRoutingPolicy(), "safe_default", warnings, None
+        return DPRoutingPolicy(session_id_header=session_header), "safe_default", warnings, None
     try:
         result = probe.probe(
             urls[0],
@@ -292,6 +325,7 @@ def _legacy_policy(
                     effective_dp_size=1,
                     routing_mode="disabled",
                     wire_mode="none",
+                    session_id_header=session_header,
                     routing_fallback_mode="best_effort",
                 ),
                 "gate0_probe",
@@ -306,6 +340,7 @@ def _legacy_policy(
                     routing_mode="hash_modulo",
                     wire_mode=wire_override or "json_body",
                     url_routing_mode="single",
+                    session_id_header=session_header,
                     routing_fallback_mode="best_effort",
                 ),
                 "gate0_probe",
@@ -319,6 +354,7 @@ def _legacy_policy(
                 effective_dp_size=1,
                 routing_mode="disabled",
                 wire_mode="session_header",
+                session_id_header=session_header,
                 routing_fallback_mode="best_effort",
             ),
             "gate0_probe",
@@ -332,6 +368,7 @@ def _legacy_policy(
             effective_dp_size=1,
             routing_mode="session_header_only",
             wire_mode="session_header",
+            session_id_header=session_header,
             routing_fallback_mode="best_effort",
         ),
         "safe_default",
@@ -394,11 +431,20 @@ def prepare_runtime_executor(
             spec, planned, extra, probe=probe_impl, allow_gate0=allow_gate0
         )
     urls = normalize_entry_urls(list(getattr(spec, "target_urls", ()) or ()))
+    legacy_passthrough = (
+        legacy
+        and bool(str(policy.session_id_header or "").strip())
+        and not (
+            source == "user_override"
+            and policy.routing_mode == "disabled"
+            and policy.wire_mode == "none"
+        )
+    )
     executor = RoutingExecutor(
         policy,
         urls=urls if (len(urls) > 1 and not legacy) else None,
         routing_sensitivity=routing_sensitivity,
-        passthrough_session_header=legacy,
+        passthrough_session_header=legacy_passthrough,
     )
     executor.validate_planned(planned)
     base_warnings = list(extra.get("routing_warnings") or ())

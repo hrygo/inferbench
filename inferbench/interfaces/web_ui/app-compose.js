@@ -46,6 +46,12 @@ function initComposeUi() {
   ui.intensityGroup = $("intensity-group");
   ui.soakDurationBar = $("soak-duration-bar");
   ui.soakDurationChips = $("soak-duration-chips");
+  ui.routerSessionBar = $("router-session-bar");
+  ui.rsaSessionHeader = $("rsa-session-header");
+  ui.rsaHeaderPresets = $("rsa-header-presets");
+  ui.rsaStageModeGroup = $("rsa-stage-mode-group");
+  ui.rsaUnpinnedModeWrap = $("rsa-unpinned-mode-wrap");
+  ui.rsaUnpinnedMode = $("rsa-unpinned-mode");
   ui.policyDisclosure = $("policy-disclosure");
   ui.policySummaryChip = $("policy-summary-chip");
   ui.failurePolicyGroup = $("failure-policy-group");
@@ -280,9 +286,64 @@ function hasSoakAtomSelected() {
   return getCheckedAtomIds().includes("soak_endurance_stability");
 }
 
+function hasRouterSessionAtomSelected() {
+  return getCheckedAtomIds().includes("router_session_affinity_kv");
+}
+
+function getRouterSessionConfig() {
+  const ov = (state.atomOverrides && state.atomOverrides.router_session_affinity_kv) || {};
+  const ex = (ov && ov.extra_params) || {};
+  const isAblationRecipe = Boolean(ui.qpRecipe && ui.qpRecipe.value === "router_session_kv_ablation");
+  const includeControl = typeof ov.include_unpinned_control === "boolean"
+    ? ov.include_unpinned_control
+    : (typeof ex.include_unpinned_control === "boolean" ? ex.include_unpinned_control : isAblationRecipe);
+  const scale = INTENSITY_SCALES[composeIntensity] || 1.0;
+  const header = String(ex.session_id_header !== undefined ? ex.session_id_header : (state.routerSessionHeader || "")).trim();
+  const unpinnedMode = String(ex.unpinned_mode || "omit_header").trim().toLowerCase() === "random_session" ? "random_session" : "omit_header";
+  const sessions = Number(ex.sessions || ov.concurrency || Math.max(1, Math.round(16 * scale)));
+  const turns = Math.max(1, Number(ex.turns_per_session || 4));
+  return {
+    header,
+    includeControl,
+    unpinnedMode,
+    sessions,
+    turns,
+    ratio: ex.shared_prefix_ratio !== undefined ? Number(ex.shared_prefix_ratio) : 0.85,
+    growth: ex.turn_growth_tokens !== undefined ? Number(ex.turn_growth_tokens) : 256,
+    pauseMs: ex.turn_pause_ms !== undefined ? Number(ex.turn_pause_ms) : 0
+  };
+}
+
+function patchRouterSessionOverride(patch) {
+  const cur = (state.atomOverrides && state.atomOverrides.router_session_affinity_kv) || {};
+  const nextExtra = Object.assign({}, cur.extra_params || {}, patch.extra_params || {});
+  const next = Object.assign({}, cur, patch, { extra_params: nextExtra });
+  state.atomOverrides.router_session_affinity_kv = next;
+  if (patch.extra_params && patch.extra_params.session_id_header !== undefined) {
+    state.routerSessionHeader = String(patch.extra_params.session_id_header || "").trim();
+  }
+}
+
 function syncPolicyUi() {
   const hasSoak = hasSoakAtomSelected();
   if (ui.soakDurationBar) ui.soakDurationBar.hidden = !hasSoak;
+  const hasRsa = hasRouterSessionAtomSelected();
+  if (ui.routerSessionBar) ui.routerSessionBar.hidden = !hasRsa;
+  if (hasRsa) {
+    const rsa = getRouterSessionConfig();
+    if (ui.rsaSessionHeader && document.activeElement !== ui.rsaSessionHeader) ui.rsaSessionHeader.value = rsa.header;
+    if (ui.rsaHeaderPresets) {
+      ui.rsaHeaderPresets.querySelectorAll("[data-rsa-header]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-rsa-header") === (rsa.header || "X-Session-Id") ? "true" : "false");
+      });
+    }
+    if (ui.rsaStageModeGroup) {
+      const targetMode = rsa.includeControl ? "ablation" : "single";
+      ui.rsaStageModeGroup.querySelectorAll('input[name="rsa_stage_mode"]').forEach((r) => { r.checked = r.value === targetMode; });
+    }
+    if (ui.rsaUnpinnedModeWrap) ui.rsaUnpinnedModeWrap.hidden = !rsa.includeControl;
+    if (ui.rsaUnpinnedMode) ui.rsaUnpinnedMode.value = rsa.unpinnedMode;
+  }
   const soakOv = state.atomOverrides.soak_endurance_stability || {};
   const activeDur = Number((soakOv.extra_params && soakOv.extra_params.duration_sec) || (ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended" ? 86400 : 300));
   if (ui.soakDurationChips) {
@@ -319,9 +380,21 @@ function renderAtomOverridePanel() {
   const ov = state.atomOverrides[editingOverrideAtomId] || {};
   const ex = ov.extra_params || {};
   const isSoak = atom.atom_id === "soak_endurance_stability";
+  const isRsa = atom.atom_id === "router_session_affinity_kv";
+  const rsaCfg = isRsa ? getRouterSessionConfig() : null;
   const recipeDefaultDur = (isSoak && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : 0;
   const defDur = Number(ex.duration_sec || recipeDefaultDur || (tmpl.extra_params && tmpl.extra_params.duration_sec) || (isSoak ? 300 : 0));
   const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmpl.extra_params && tmpl.extra_params.request_rate !== undefined ? tmpl.extra_params.request_rate : "");
+  const extraFields = isSoak
+    ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>'
+    : (isRsa
+      ? '<label><span>自定义 Header</span><input id="ov-rsa-header" type="text" placeholder="X-Session-Id" value="' + esc(rsaCfg.header) + '" /></label>' +
+        '<label><span>会话数 (sessions)</span><input id="ov-rsa-sessions" type="number" min="1" max="256" value="' + esc(rsaCfg.sessions) + '" /></label>' +
+        '<label><span>每会话轮数 (turns)</span><input id="ov-rsa-turns" type="number" min="1" max="16" value="' + esc(rsaCfg.turns) + '" /></label>' +
+        '<label><span>共享前缀比例</span><input id="ov-rsa-ratio" type="number" min="0.3" max="0.95" step="0.05" value="' + esc(rsaCfg.ratio) + '" /></label>' +
+        '<label><span>每轮增量 Tokens</span><input id="ov-rsa-growth" type="number" min="0" max="4096" step="64" value="' + esc(rsaCfg.growth) + '" /></label>' +
+        '<label><span>轮间停顿 (ms)</span><input id="ov-rsa-pause" type="number" min="0" max="5000" step="50" value="' + esc(rsaCfg.pauseMs) + '" /></label>'
+      : '<div></div>');
   ui.atomOverridePanel.hidden = false;
   ui.atomOverridePanel.innerHTML =
     '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
@@ -332,24 +405,43 @@ function renderAtomOverridePanel() {
       '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
       '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
       '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
-      (isSoak ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>' : '<div></div>') +
+      extraFields +
     '</div>' +
     '<div class="override-actions"><button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
     '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
   $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
-  $("btn-ov-reset").addEventListener("click", () => { delete state.atomOverrides[editingOverrideAtomId]; editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint(); });
+  $("btn-ov-reset").addEventListener("click", () => {
+    delete state.atomOverrides[editingOverrideAtomId];
+    if (isRsa) state.routerSessionHeader = "";
+    editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint();
+  });
   $("btn-ov-apply").addEventListener("click", () => {
     const next = {
       concurrency: Math.max(1, Number($("ov-conc").value) || 1),
       num_requests: Math.max(1, Number($("ov-reqs").value) || 1),
       prompt_tokens: Math.max(0, Number($("ov-ptok").value) || 0),
       max_tokens: Math.max(0, Number($("ov-mtok").value) || 0),
-      extra_params: {}
+      extra_params: Object.assign({}, ex)
     };
     const rVal = $("ov-rate").value.trim();
     if (rVal && Number(rVal) > 0) next.extra_params.request_rate = Number(rVal);
+    else delete next.extra_params.request_rate;
     const dEl = $("ov-dur");
     if (dEl && Number(dEl.value) >= 60) next.extra_params.duration_sec = Math.min(86400, Number(dEl.value));
+    if (isRsa) {
+      const hdr = $("ov-rsa-header").value.trim();
+      const sess = Math.max(1, Number($("ov-rsa-sessions").value) || next.concurrency);
+      const turns = Math.max(1, Number($("ov-rsa-turns").value) || 4);
+      next.extra_params.sessions = sess;
+      next.extra_params.turns_per_session = turns;
+      next.extra_params.shared_prefix_ratio = Math.min(0.95, Math.max(0.3, Number($("ov-rsa-ratio").value) || 0.85));
+      next.extra_params.turn_growth_tokens = Math.max(0, Number($("ov-rsa-growth").value) || 0);
+      next.extra_params.turn_pause_ms = Math.max(0, Number($("ov-rsa-pause").value) || 0);
+      if (hdr) next.extra_params.session_id_header = hdr; else delete next.extra_params.session_id_header;
+      state.routerSessionHeader = hdr;
+      if (ov.include_unpinned_control !== undefined) next.include_unpinned_control = ov.include_unpinned_control;
+      if (Number($("ov-reqs").value) === Number(ov.num_requests ?? tmpl.num_requests ?? 64)) next.num_requests = sess * turns;
+    }
     state.atomOverrides[editingOverrideAtomId] = next;
     editingOverrideAtomId = null;
     resetFlowForChoiceChange();
@@ -376,10 +468,15 @@ function renderBlueprintList(stages, node, editable) {
       '</span>'
     ) : "";
     const tuned = aid && state.atomOverrides && state.atomOverrides[aid] ? ' <span class="bp-tuned-tag">已调参</span>' : "";
+    const routeTag = st.route_tag || (st.extra_params && st.extra_params.affinity_mode === "sticky"
+      ? ("Header: " + (st.extra_params.session_id_header || "X-Session-Id"))
+      : (st.extra_params && st.extra_params.affinity_mode === "unpinned"
+        ? ("对照: " + (st.extra_params.unpinned_mode || "omit_header")) : ""));
     return '<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
       '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
       '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
       '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
+      (routeTag ? '<div class="bp-route-tag">' + esc(routeTag) + '</div>' : "") +
       '<div class="bp-meta">' + esc(urls) + '</div></div></li>';
   }).join("");
 }
@@ -412,13 +509,21 @@ function renderExecutionBlueprint() {
     const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
     for (const tmpl of tmpls) {
       const isProbe = tmpl.profile === "env_probe";
+      const isRsa = aid === "router_session_affinity_kv";
+      const rsa = isRsa ? getRouterSessionConfig() : null;
       const c = ov.concurrency ?? (isProbe ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale)));
-      const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
+      const n = ov.num_requests ?? (isRsa && (ov.extra_params && (ov.extra_params.sessions || ov.extra_params.turns_per_session)) ? (rsa.sessions * rsa.turns) : (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale))));
       const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
       const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
       totalSec += dur;
-      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur });
+      const routeTag = isRsa ? ("Header: " + (rsa.header || "X-Session-Id")) : "";
+      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur, route_tag: routeTag });
+      if (isRsa && rsa.includeControl) {
+        totalSec += dur;
+        const ctrlTag = rsa.unpinnedMode === "omit_header" ? "对照: omit_header (不发 Header)" : "对照: random_session (每轮随机)";
+        stages.push({ seq_no: seq++, atom_id: aid, name: "router_session_unpinned", profile: tmpl.profile, engine: eng, c, n, dur, route_tag: ctrlTag });
+      }
     }
   }
   if (!stages.length) {
@@ -535,6 +640,9 @@ function applyRecipe(recipeId) {
       const cont = ui.failurePolicyGroup.querySelector('input[name="failure_policy"][value="continue_on_failure"]');
       if (cont) cont.checked = true;
     }
+    if (rid === "router_session_kv_ablation" && state.atomOverrides.router_session_affinity_kv) {
+      delete state.atomOverrides.router_session_affinity_kv.include_unpinned_control;
+    }
     setScenarioMode("recipe");
   } else {
     setScenarioMode("atoms");
@@ -613,6 +721,10 @@ function buildComposePayload(createDraft) {
     create_draft: Boolean(createDraft)
   };
   if (serviceId) payload.service_id = serviceId;
+  if (hasRouterSessionAtomSelected()) {
+    const rsa = getRouterSessionConfig();
+    if (rsa.header) payload.routing_overrides = { session_id_header: rsa.header };
+  }
   return payload;
 }
 
@@ -692,6 +804,18 @@ function cloneExperimentToCompose(data) {
   if (first.engine) state.engine = first.engine;
   const atomIds = Array.from(new Set(stages.map((s) => s && s.extra_params && s.extra_params.atom_id).filter(Boolean).map(String)));
   if (atomIds.length) { ui.qpRecipe.value = ""; state.selectedAtoms = atomIds; setScenarioMode("atoms"); }
+  const rsaSticky = stages.find((s) => s && s.profile === "router_session_affinity" && s.extra_params && s.extra_params.affinity_mode !== "unpinned");
+  const rsaCtrl = stages.find((s) => s && s.profile === "router_session_affinity" && s.extra_params && s.extra_params.affinity_mode === "unpinned");
+  if (rsaSticky) {
+    const hdr = String((rsaSticky.extra_params && rsaSticky.extra_params.session_id_header) || "").trim();
+    patchRouterSessionOverride({
+      include_unpinned_control: Boolean(rsaCtrl),
+      extra_params: {
+        session_id_header: hdr,
+        unpinned_mode: (rsaCtrl && rsaCtrl.extra_params && rsaCtrl.extra_params.unpinned_mode) || "omit_header"
+      }
+    });
+  }
   renderNodeSelect(); renderRecipeCards(); renderAtomCards(); updateAtomSummary(); syncStrategyControls(); syncJourney();
   if (ui.detailPanel && ui.detailPanel.open) void closeDialogSmooth(ui.detailPanel);
   setView("compose");
@@ -754,6 +878,27 @@ function wireComposeEvents() {
     if (!btn) return;
     const dur = Number(btn.getAttribute("data-soak-dur"));
     state.atomOverrides.soak_endurance_stability = Object.assign({}, state.atomOverrides.soak_endurance_stability, { extra_params: Object.assign({}, (state.atomOverrides.soak_endurance_stability || {}).extra_params, { duration_sec: dur }) });
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
+  });
+  if (ui.rsaSessionHeader) ui.rsaSessionHeader.addEventListener("input", () => {
+    patchRouterSessionOverride({ extra_params: { session_id_header: ui.rsaSessionHeader.value.trim() } });
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
+  });
+  if (ui.rsaHeaderPresets) ui.rsaHeaderPresets.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-rsa-header]") : null;
+    if (!btn) return;
+    const hdr = String(btn.getAttribute("data-rsa-header") || "").trim();
+    if (ui.rsaSessionHeader) ui.rsaSessionHeader.value = hdr;
+    patchRouterSessionOverride({ extra_params: { session_id_header: hdr } });
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
+  });
+  if (ui.rsaStageModeGroup) ui.rsaStageModeGroup.addEventListener("change", (ev) => {
+    if (!ev.target || ev.target.name !== "rsa_stage_mode") return;
+    patchRouterSessionOverride({ include_unpinned_control: ev.target.value === "ablation" });
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
+  });
+  if (ui.rsaUnpinnedMode) ui.rsaUnpinnedMode.addEventListener("change", () => {
+    patchRouterSessionOverride({ extra_params: { unpinned_mode: ui.rsaUnpinnedMode.value } });
     resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
   });
   if (ui.policyDisclosure) ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); });

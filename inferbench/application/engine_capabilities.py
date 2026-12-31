@@ -112,6 +112,7 @@ ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = {
     "poisson_burst_arrival": ("poisson_burst_multiplier",),
     "structured_json_constrained": ("structured_json_schema_gate", "response_capture"),
     "soak_endurance_stability": ("soak_duration_rolling_windows", "circuit_breaker_retry"),
+    "router_session_affinity_kv": ("router_session_affinity", "session_ordered_multiturn", "per_request_traces"),
 }
 
 _ALL_HTTPX_PATTERNS: tuple[str, ...] = tuple(

@@ -707,6 +707,7 @@ class RequestTraceRecord:
     tpot_basis: str = ""
     itl_basis: str = ""
     reasoning_tokens: int | None = None
+    cached_tokens: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -63,6 +63,10 @@ const STAGE_METRICS = [
 
 const INSIGHT_DEFS = [
   ["cold_vs_warm_speedup", "冷热缓存加速", "x", "Warm 相对 Cold 加速比"],
+  ["router_session_warm_cache_hit_rate", "热轮次 KV 命中率", "rate", "Sticky Turn≥1 缓存命中率"],
+  ["router_session_warm_hit_consistency", "粘性命中一致性", "rate", "未发生漂移的 Warm 轮占比"],
+  ["router_affinity_ttft_speedup", "粘性路由 TTFT 加速", "x", "Unpinned / Sticky Warm TTFT 比值"],
+  ["router_affinity_cache_hit_gain", "粘性命中率净增益", "signed_rate", "Sticky 相对对照命中率提升"],
   ["best_goodput_rps", "最佳有效吞吐", "rps", "达标 Goodput"],
   ["single_stream_tps_max", "单流峰值速度", "tps", "单并发生成速率"],
   ["bg_decode_itl_p95_ms", "后台解码 ITL P95", "ms", "并发干扰下字间延迟"],
@@ -465,6 +469,10 @@ function formatInsightValue(value, kind) {
   if (kind === "rate") {
     const n = Number(value);
     if (Number.isFinite(n)) return (n * 100).toFixed(1) + "%";
+  }
+  if (kind === "signed_rate") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return (n >= 0 ? "+" : "") + (n * 100).toFixed(1) + "%";
   }
   if (kind === "x") {
     const n = Number(value);

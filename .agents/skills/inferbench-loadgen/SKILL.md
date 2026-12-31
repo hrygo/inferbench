@@ -1,6 +1,6 @@
 ---
 name: inferbench-loadgen
-description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、19 个原子实验、7 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；不负责节点扩容或离线判分。
+description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、25 个内置 Profile（+ env_probe）、20 个原子实验、8 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；不负责节点扩容或离线判分。
 ---
 
 # InferBench 双模 × 四引擎发压路由指南
@@ -18,20 +18,20 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
-| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、19 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
+| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 25 Profile、20 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡与 `sgl-router` 会话粘性；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）、`timing_basis` 与 `usage.cached_tokens` 命中统计 |
 | `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
 | `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
 | `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto` 严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- `--engine auto` 严格按 20 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 17 个语义特化原子（如冷热前缀、网关 Session 粘性、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
 - 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
-- **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
+- **25 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、网关 Session-Aware 粘性 `router_session_affinity`、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
+- **20 个原子实验（10 大类）+ 8 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
 # 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）

@@ -298,7 +298,7 @@
       "query_params": {
         "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak)"
       },
-      "description": "List all 19 built-in atomic experiments across 10 categories, 7 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "description": "List all 20 built-in atomic experiments across 10 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
@@ -325,7 +325,7 @@
           },
           "routing_overrides": {
             "type": "object",
-            "description": "Explicit Tier-1 routing overrides (routing_mode, wire_mode, routing_fallback_mode, url_routing_mode)."
+            "description": "Explicit routing overrides (routing_mode, wire_mode, routing_fallback_mode, url_routing_mode, session_id_header, dp_routing_owner)."
           },
           "recipe_id": {
             "type": "string",
@@ -336,7 +336,8 @@
               "long_ctx_chunked_tuning",
               "production_goodput_sizing",
               "reasoning_model_eval",
-              "soak_24h_unattended"
+              "soak_24h_unattended",
+              "router_session_kv_ablation"
             ]
           },
           "atom_ids": {
@@ -456,7 +457,8 @@
                     "rag_shared_knowledge_qa",
                     "poisson_burst_arrival",
                     "structured_json_constrained",
-                    "soak_endurance"
+                    "soak_endurance",
+                    "router_session_affinity"
                   ]
                 },
                 "load_mode": {

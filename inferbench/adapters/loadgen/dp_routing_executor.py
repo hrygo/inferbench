@@ -303,7 +303,14 @@ class RoutingExecutor:
                         num_shards=self.num_shards,
                         effective_dp_size=policy.effective_dp_size,
                     )
-            inject_session_header = bool(policy.injects_session_header or self.passthrough_session_header)
+            session_header_name = (
+                "X-Session-Id"
+                if policy.session_id_header is None
+                else str(policy.session_id_header).strip()
+            )
+            inject_session_header = bool(
+                (policy.injects_session_header or self.passthrough_session_header) and session_header_name
+            )
             if inject_session_header and not key and self.routing_sensitivity == "session_affinity_required":
                 raise MissingSessionKeyError(
                     "session_affinity_required with session header injection requires a session_key"
@@ -315,7 +322,7 @@ class RoutingExecutor:
                 rank=rank,
                 session_key=key,
                 inject_session=inject_session_header,
-                session_id_header=str(policy.session_id_header or "X-Session-Id"),
+                session_id_header=session_header_name,
                 dp_rank_body_key=str(policy.dp_rank_body_key or "routed_dp_rank"),
                 dp_rank_header=str(policy.dp_rank_header or "X-Data-Parallel-Rank"),
             )

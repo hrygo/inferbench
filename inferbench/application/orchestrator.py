@@ -1662,6 +1662,8 @@ class AutonomousRunUseCase:
                     wall_sec=float(r.get("wall_sec", 0.0)),
                     ttft_p50_ms=r.get("ttft_p50_ms"),
                     ttft_p95_ms=r.get("ttft_p95_ms"),
+                    ttft_cold_p95_ms=r.get("ttft_cold_p95_ms"),
+                    ttft_warm_p95_ms=r.get("ttft_warm_p95_ms"),
                     tpot_p95_ms=r.get("tpot_p95_ms"),
                     agg_output_tps=r.get("agg_output_tps"),
                     hbm_peak_pct=r.get("hbm_peak_pct"),
@@ -1669,6 +1671,7 @@ class AutonomousRunUseCase:
                     cache_hit_rate=r.get("cache_hit_rate"),
                     retracted_delta=int(r.get("retracted_delta", 0)),
                     ttft_gt_120s_count=int(r.get("ttft_gt_120s_count", 0)),
+                    extra=dict(r.get("extra") or {}) if isinstance(r.get("extra"), dict) else {},
                 )
                 raw_traces = st.get("traces") or ()
                 parsed_traces = tuple(
@@ -1692,6 +1695,7 @@ class AutonomousRunUseCase:
                         turn_idx=int(t.get("turn_idx", 0)),
                         content_empty=bool(t.get("content_empty", False)),
                         tag_leak_flag=bool(t.get("tag_leak_flag", False)),
+                        cached_tokens=t.get("cached_tokens"),
                     )
                     for t in raw_traces
                     if isinstance(t, dict)
@@ -1803,6 +1807,10 @@ class AutonomousRunUseCase:
 
             cold_stage_ttft: float | None = None
             warm_stage_ttft: float | None = None
+            sticky_warm_ttft: float | None = None
+            unpinned_warm_ttft: float | None = None
+            sticky_warm_hit: float | None = None
+            unpinned_warm_hit: float | None = None
             goodput_stages: list[dict[str, Any]] = []
             for s in stage_summaries:
                 if not isinstance(s, dict):
@@ -1814,6 +1822,23 @@ class AutonomousRunUseCase:
                     cold_stage_ttft = float(m["ttft_p95_ms"])
                 elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
                     warm_stage_ttft = float(m["ttft_p95_ms"])
+                if "router_session_sticky" in sname:
+                    val_ttft = m.get("ttft_warm_p95_ms") if m.get("ttft_warm_p95_ms") is not None else m.get("ttft_p95_ms")
+                    if val_ttft is not None:
+                        sticky_warm_ttft = float(val_ttft)
+                    val_hit = ex.get("warm_cache_hit_rate") if ex.get("warm_cache_hit_rate") is not None else m.get("cache_hit_rate")
+                    if val_hit is not None:
+                        sticky_warm_hit = float(val_hit)
+                        atomic_insights["router_session_warm_cache_hit_rate"] = round(sticky_warm_hit, 4)
+                    if ex.get("warm_hit_consistency") is not None:
+                        atomic_insights["router_session_warm_hit_consistency"] = round(float(ex["warm_hit_consistency"]), 4)
+                elif "router_session_unpinned" in sname:
+                    val_ttft = m.get("ttft_warm_p95_ms") if m.get("ttft_warm_p95_ms") is not None else m.get("ttft_p95_ms")
+                    if val_ttft is not None:
+                        unpinned_warm_ttft = float(val_ttft)
+                    val_hit = ex.get("warm_cache_hit_rate") if ex.get("warm_cache_hit_rate") is not None else m.get("cache_hit_rate")
+                    if val_hit is not None:
+                        unpinned_warm_hit = float(val_hit)
                 if ex.get("cold_vs_warm_speedup") is not None:
                     atomic_insights["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
                 if isinstance(ex.get("goodput"), dict):
@@ -1836,6 +1861,10 @@ class AutonomousRunUseCase:
                     atomic_insights["soak_windows"] = ex["soak_windows"]
             if cold_stage_ttft is not None and warm_stage_ttft is not None and warm_stage_ttft > 0:
                 atomic_insights["cold_vs_warm_speedup"] = round(cold_stage_ttft / warm_stage_ttft, 3)
+            if sticky_warm_ttft is not None and unpinned_warm_ttft is not None and sticky_warm_ttft > 0:
+                atomic_insights["router_affinity_ttft_speedup"] = round(unpinned_warm_ttft / sticky_warm_ttft, 3)
+            if sticky_warm_hit is not None and unpinned_warm_hit is not None:
+                atomic_insights["router_affinity_cache_hit_gain"] = round(sticky_warm_hit - unpinned_warm_hit, 4)
             if goodput_stages:
                 atomic_insights["goodput_stages"] = goodput_stages
                 atomic_insights["best_goodput_rps"] = max(float(g.get("goodput_rps", 0.0)) for g in goodput_stages)
@@ -1869,5 +1898,7 @@ class AutonomousRunUseCase:
             updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), engine_delta)
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
         if cache_hit is not None:
-            updates["cache_hit_rate"] = float(cache_hit)
+            updates["extra"] = {**normalized.extra, "engine_cache_hit_rate": float(cache_hit)}
+            if normalized.cache_hit_rate is None:
+                updates["cache_hit_rate"] = float(cache_hit)
         return replace(normalized, **updates) if updates else normalized

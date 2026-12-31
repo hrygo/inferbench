@@ -23,6 +23,9 @@ from inferbench.adapters.loadgen.profiles.extended_profiles import (
 )
 from inferbench.adapters.loadgen.profiles.intel import build_intel_requests
 from inferbench.adapters.loadgen.profiles.parity import build_parity_requests
+from inferbench.adapters.loadgen.profiles.router_session_affinity import (
+    build_router_session_affinity_requests,
+)
 from inferbench.adapters.loadgen.profiles.standard import build_standard_requests
 from inferbench.adapters.loadgen.profiles.zipf_multiturn import build_zipf_multiturn_requests
 
@@ -53,6 +56,7 @@ BUILTIN_PROFILES: dict[str, ProfileBuilder] = {
     "poisson_burst_arrival": build_poisson_burst_arrival_requests,
     "structured_json_constrained": build_structured_json_constrained_requests,
     "soak_endurance": build_soak_endurance_requests,
+    "router_session_affinity": build_router_session_affinity_requests,
 }
 
 __all__ = ["BUILTIN_PROFILES"]
