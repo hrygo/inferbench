@@ -8,7 +8,14 @@
 
 ## Unreleased
 
+## 2.6.0 — 2026-12-31
+
+### 新增
+- **SGLang Router 会话粘性 KV Cache 原子实验与 Web UI（#239、#234）**：新增 `router_session_affinity` Profile 与配套原子实验定义、路由执行与 SSE 聚合支持（`dp_routing_executor.py`、`runtime_routing.py`、`sse_aggregation.py`）、洞察提取器、CLI 展示、`tool_contract.json` 与 `inferbench-loadgen` Skill 同步，并在 Web UI 新增 `app-compose-router.js` 交互配置面板及完整回归测试。
+- **对照实验服务下拉框显示优化与过期服务过滤（#261、#260）**：Web UI 对照实验目标服务下拉框改为「模型名 · IP:端口」展示顺序，并自动隐藏已过期服务，提升多服务选择可读性。
+
 ### 修复
+- **Study 预检空闲判定按服务实例隔离引擎负载（#244、#240、#242、#243）**：新增纯领域模块 `inferbench/domain/engine_scope.py` 构建节点端点索引（支持 Pod IP 直连、`hostPort`、NodePort 与 `hostNetwork` 别名去重，归属歧义/不完整时失败关闭回退节点总计）；控制面 `_lookup_study_service_topology` 与 `ArmPreflight` 透传 `member_engine_scopes` 与诊断字段；Node Agent 补齐 `per_instance` 身份标注与别名指标去重（#243）；K8s 拓扑发现解析 NodePort 映射并支持 NodePort 探测回退（#242）。
 - **多实例单端口采集超时恢复与重启引发的累计计数器虚假跳变修复（#235）**：新增按实例端点键（`metrics_url` / `instance_id`）对齐的增量计算与跨丢帧基线追踪机制（`compute_aligned_instance_counter_delta`、`merge_telemetry_counter_baseline`、`RetractionDeltaTracker`），统一接入 `evaluate_telemetry_alerts`、`FleetObservabilityService` 与 `AutonomousRunUseCase` 单节点/多节点实时监控及阶段后置合并，避免单端口采集超时恢复或单容器重启归零时跨实例错减产生虚假的 `engine_retracted_spike` 告警、误熔断或漏报跨拍真实回退；去重 `aggregate_engine_metrics` 中的重复 `metrics_urls`；重构 `telemetry_maintenance.py` 的 `1m` / `15m` Rollup SQL，对多实例数组样本按 `(node_id, inst_key)` 去重并做独立窗口单调差分与活跃生成时间跨度速率归并（完整保留 `WITHOUT ROWID` 主键范围索引与标量回退），消除采集恢复拍的百万级虚假 `tok/s` 与回退毛刺。
 - **SGLang Worker URL 端口与 `@<dp_rank>` 后缀误脱敏修复（#236）**：收紧 `inferbench/domain/policies.py` 中 `redact_text` 与 `scan_text_for_secrets` 共享的 `_DSN_PASSWORD_RE` 匹配边界，对合法主机与 `<0..999>` DP Rank 的 `<http|https>://<host>:<1..65535>@<dp_rank>` 路由地址（含尾部 `/` 路径与前导连字符场景）精确豁免，完整保留 SGLang Router `--worker-urls` 端口号并通过离线镜像密钥扫描，同时确保纯数字密码、空用户名凭据、十进制/简写 IPv4 Basic Auth 及前导连字符凭据地址 100% 脱敏。
 - **EvalScope 1.x SQLite `benchmark_data.db` 逐请求轨迹解析支持（#237）**：在 `EvalScopeAdapter.parse_traces` 中新增零外部依赖标准库 `sqlite3` 只读解析 `benchmark_data.db` 回退路径（锚定主 `benchmark_summary.json` 同目录避免 `--sla-auto-tune` 多轮拼接，支持只读目录下无 `-wal` 残留文件的 `?mode=ro&immutable=1` 回退），动态探测结果表与安全标量列（跳过 `request`/`response_messages` 原始负载列并对错误文本先执行 `redact_text` 脱敏），将秒级延迟归一化为毫秒级 `RequestTraceRecord`（逐请求 `itl_ms` 对齐 P95 口径，`ttft_gt_120s_count` 对齐 2xx 成功请求口径，`trace_source="evalscope_sqlite_db"`），消除 `evalscope` 与 `httpx` 混合引擎实验因退化为 `generic` 聚合级引发的误判 `WARN`。
