@@ -172,7 +172,7 @@ function setCurrentPrincipal(me) {
     const lbl = usersBtn.querySelector(".btn-label");
     if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与远程接入";
   }
-  if (platBtn) platBtn.hidden = !state.isAdmin;
+  if (platBtn) platBtn.hidden = !state.isAdmin || String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
 }
 
 function getLastTargetsText() {

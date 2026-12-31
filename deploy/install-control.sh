@@ -1556,10 +1556,29 @@ except Exception as exc:
 if data.get("ready") is True:
     raise SystemExit(0)
 parts = []
-for key in ("running_experiments", "active_rollouts", "active_deployments", "active_exports"):
+for key in ("running_experiments", "active_rollouts", "active_deployments", "active_exports", "active_studies"):
     items = data.get(key) or []
     if items:
         parts.append(f"{key}={len(items)}")
+if data.get("incomplete_study_rollbacks"):
+    parts.append("incomplete_study_rollbacks=1")
+for key, val in data.items():
+    if key in {
+        "ready",
+        "platform_upgrade_active",
+        "active_platform_upgrade_id",
+        "running_experiments",
+        "active_rollouts",
+        "active_deployments",
+        "active_exports",
+        "active_studies",
+        "incomplete_study_rollbacks",
+    }:
+        continue
+    if isinstance(val, (list, tuple, set)) and val:
+        parts.append(f"{key}={len(val)}")
+    elif isinstance(val, bool) and val and ("block" in key or "incomplete" in key or "active" in key):
+        parts.append(f"{key}=1")
 if (
     not parts
     and self_upgrade_id

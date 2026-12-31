@@ -53,6 +53,7 @@
     "get_upgrade_readiness",
     "list_installer_packages",
     "upload_installer_package",
+    "delete_installer_package",
     "start_platform_upgrade",
     "get_platform_upgrade_status",
     "cancel_node_agent_deploy",
@@ -103,6 +104,7 @@
         "get_upgrade_readiness",
         "list_installer_packages",
         "upload_installer_package",
+        "delete_installer_package",
         "start_platform_upgrade",
         "get_platform_upgrade_status"
       ]
@@ -2180,6 +2182,16 @@
       "description": "Stream-upload an All-in-One canonical installer tarball for Control Plane in-place upgrade. Requires an admin token."
     },
     {
+      "name": "delete_installer_package",
+      "method": "DELETE",
+      "path": "/v1/system/installer-packages/{filename}",
+      "skill": "inferbench-init",
+      "headers": [
+        "X-Actor"
+      ],
+      "description": "Delete a stored All-in-One installer package unless referenced by an active platform upgrade. Requires an admin token."
+    },
+    {
       "name": "start_platform_upgrade",
       "method": "POST",
       "path": "/v1/system/platform-upgrade",
@@ -2197,9 +2209,43 @@
           "package_filename": {
             "type": "string"
           },
-          "force_restart_running": {
+          "allow_downgrade": {
             "type": "boolean",
             "default": false
+          },
+          "auto_upgrade_agents": {
+            "type": "boolean",
+            "default": false
+          },
+          "canary_first": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "default": 2
+          },
+          "busy_policy": {
+            "type": "string",
+            "enum": [
+              "drain_wait",
+              "skip"
+            ],
+            "default": "drain_wait"
+          },
+          "drain_timeout_sec": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 7200,
+            "default": 600
+          },
+          "failure_threshold": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 2
           }
         }
       }

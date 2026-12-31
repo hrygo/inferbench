@@ -133,6 +133,7 @@ class TestCliAndSkills(unittest.TestCase):
                 "get_upgrade_readiness",
                 "list_installer_packages",
                 "upload_installer_package",
+                "delete_installer_package",
                 "start_platform_upgrade",
                 "get_platform_upgrade_status",
             },

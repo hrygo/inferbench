@@ -231,13 +231,13 @@ function setHealthIdle(text) {
   if (ui.overviewHeroMeta) ui.overviewHeroMeta.hidden = true;
 }
 
-function setHealthFailure(message) {
-  ui.healthPill.className = "status-pill status-pill--fail";
-  setHealthStatusText("连接异常");
+function setHealthFailure(message, maintenance) {
+  const lbl = maintenance ? "升级重启中" : "连接异常";
+  ui.healthPill.className = "status-pill " + (maintenance ? "status-pill--warn" : "status-pill--fail");
+  setHealthStatusText(lbl);
   ui.healthPill.title = message;
-  syncSidebarRuntime("degraded", "连接异常", message || "控制面不可达");
-
-  ui.diagnosticsStatus.textContent = "连接异常";
+  syncSidebarRuntime(maintenance ? "idle" : "degraded", lbl, message || "控制面不可达");
+  ui.diagnosticsStatus.textContent = lbl;
 }
 
 function renderOverview() {
@@ -597,6 +597,10 @@ async function refreshAll() {
       }
       return true;
     } catch (err) {
+      if (typeof isPlatformUpgradeActive === "function" && isPlatformUpgradeActive()) {
+        setHealthFailure("平台升级重启中，自动重连…", true);
+        return false;
+      }
       setHealthFailure(friendlyError(err));
       if (!state.lastRefreshErrorAt || Date.now() - state.lastRefreshErrorAt > 15000) {
         state.lastRefreshErrorAt = Date.now();

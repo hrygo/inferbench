@@ -11,12 +11,13 @@ import platform
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import threading
 import time
-from collections.abc import AsyncIterable, Callable, Mapping
+from collections.abc import AsyncIterable, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,48 @@ MAX_INSTALLER_SIZE_BYTES = 1024 * 1024 * 1024  # 1 GiB
 MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 ACTIVE_PLATFORM_UPGRADE_STATUSES = frozenset({"launching", "running", "restarting"})
 TERMINAL_PLATFORM_UPGRADE_STATUSES = frozenset({"succeeded", "failed", "rolled_back"})
+
+_INSTALLER_PHASE_MILESTONES: tuple[tuple[str, str, str], ...] = (
+    ("All-in-One installation did not complete", "rolling_back", "安装中断，正在协同回滚控制面与本机 Agent"),
+    ("Control plane installation did not complete", "rolling_back", "控制面安装未完成，正在恢复旧版本快照"),
+    ("rolling back", "rolling_back", "升级未完成，正在自动回滚控制面与配置"),
+    ("Extracting installer support files", "extracting", "正在解压安装脚本与辅助工具"),
+    ("Extracting runtime and application files", "extracting", "正在解压运行时与应用文件"),
+    ("Checking disk headroom", "preflight", "正在检查磁盘余量与在途任务门禁"),
+    ("Verifying Python runtime", "preflight", "正在校验便携 Python 运行时与依赖"),
+    ("Stopping the existing control plane", "backing_up", "正在停止旧控制面以采集静态快照"),
+    ("Capturing static SQLite", "backing_up", "正在备份 SQLite、配置与运行态文件"),
+    ("Publishing release and writing environment files", "installing", "正在切换新版本目录并写入环境配置"),
+    ("Starting control plane service", "restarting", "正在启动新版控制面服务"),
+    ("Waiting up to 60s for control plane health", "verifying", "正在等待新版控制面健康检查（≤ 60s）"),
+    ("[2/3] Installing local agent", "local_agent", "正在同步更新同宿本机 Agent"),
+    ("[3/3] Verifying node registration", "verifying_node", "正在验收本机 Agent 注册与就绪状态"),
+    ("[finalize] Seeding versioned Agent bank", "seeding", "正在预置双架构 Agent 种子包并清理旧版本"),
+)
+
+_PHASE_ORDER: dict[str, int] = {
+    "launching": 0,
+    "extracting": 1,
+    "preflight": 2,
+    "backing_up": 3,
+    "installing": 4,
+    "restarting": 5,
+    "control_restarted_awaiting_finalize": 6,
+    "verifying": 7,
+    "local_agent": 8,
+    "verifying_node": 9,
+    "seeding": 10,
+    "rolling_back": 11,
+}
+
+
+def _detect_installer_phase(line: str) -> tuple[str, str] | None:
+    """Map an installer stdout/stderr milestone line to ``(phase, detail_zh)``."""
+    text = str(line or "")
+    for needle, phase, detail in _INSTALLER_PHASE_MILESTONES:
+        if needle in text:
+            return phase, detail
+    return None
 
 
 class PlatformUpgradeError(Exception):
@@ -223,6 +266,7 @@ class PlatformUpgradeService:
         upgrade_readiness_fn: Callable[[], Mapping[str, Any]],
         trigger_agent_ota_fn: Callable[[Mapping[str, Any], str, str], tuple[dict[str, Any], bool]],
         get_rollout_fn: Callable[[str], dict[str, Any]] | None = None,
+        agent_packages_fn: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
         host_arch: str | None = None,
         max_package_bytes: int = MAX_INSTALLER_SIZE_BYTES,
@@ -235,11 +279,13 @@ class PlatformUpgradeService:
         self.state_dir = Path(state_dir)
         self.installer_dir = self.state_dir / "installers"
         self.installer_dir.mkdir(parents=True, exist_ok=True)
+        self._prune_stale_part_files()
         self._state_path = self.state_dir / "platform_upgrade_state.json"
         self._cluster_token = str(cluster_token or "")
         self._upgrade_readiness_fn = upgrade_readiness_fn
         self._trigger_agent_ota_fn = trigger_agent_ota_fn
         self._get_rollout_fn = get_rollout_fn
+        self._agent_packages_fn = agent_packages_fn
         self._event_callback = event_callback
         self._host_arch = _normalize_host_arch(host_arch)
         self._max_package_bytes = max(1024, int(max_package_bytes))
@@ -281,9 +327,36 @@ class PlatformUpgradeService:
             pass
         os.replace(tmp, self._state_path)
 
+    def _prune_stale_part_files(self, *, max_age_sec: float = 3600.0) -> None:
+        cutoff = time.time() - max_age_sec
+        try:
+            for entry in self.installer_dir.iterdir():
+                if not entry.name.startswith(".") or not entry.name.endswith(".part"):
+                    continue
+                try:
+                    if not entry.is_symlink() and entry.is_file() and entry.stat().st_mtime < cutoff:
+                        entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _load_reconciled_state_locked(self) -> dict[str, Any] | None:
+        state = self._load_state()
+        if state and str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+            now_dt = datetime.now(timezone.utc)
+            now_iso = now_dt.isoformat(timespec="seconds")
+            applied = self._apply_fallback_if_present(state, now_iso=now_iso)
+            if applied is not None:
+                return applied
+            timed_out = self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
+            if timed_out is not None:
+                return timed_out
+        return state
+
     def active_upgrade_id(self) -> str:
         with self._lock:
-            state = self._load_state()
+            state = self._load_reconciled_state_locked()
             if not state:
                 return ""
             if str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
@@ -331,14 +404,34 @@ class PlatformUpgradeService:
                 "mtime": float(st.st_mtime),
             }
             try:
-                tmp = meta_path.with_suffix(".tmp")
+                tmp = meta_path.with_name(f".{package_path.name}.{generate_id('meta')}.meta.tmp")
                 tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 os.replace(tmp, meta_path)
             except OSError:
-                pass
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
         rec = dict(meta)
         rec["matches_host_arch"] = rec.get("arch") == self._host_arch
         return rec
+
+    def _preflight_snapshot(self) -> dict[str, Any]:
+        disk_free_bytes: int | None = None
+        disk_ok = True
+        try:
+            usage = self._disk_usage_fn(self.state_dir)
+            disk_free_bytes = int(getattr(usage, "free", 0))
+            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
+        except OSError:
+            disk_free_bytes = None
+            disk_ok = True
+        return {
+            "disk_free_bytes": disk_free_bytes,
+            "disk_required_bytes": self._min_free_disk_bytes,
+            "disk_ok": disk_ok,
+            "privilege_ok": self._check_privilege_cached(),
+        }
 
     def list_installer_packages(self) -> dict[str, Any]:
         packages: list[dict[str, Any]] = []
@@ -350,27 +443,64 @@ class PlatformUpgradeService:
                 if rec is not None:
                     packages.append(rec)
         packages.sort(key=lambda item: float(item.get("mtime") or 0.0), reverse=True)
-        disk_free_bytes: int | None = None
-        disk_ok = True
-        try:
-            usage = self._disk_usage_fn(self.state_dir)
-            disk_free_bytes = int(getattr(usage, "free", 0))
-            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
-        except OSError:
-            disk_free_bytes = None
-            disk_ok = True
-        privilege_ok = self._check_privilege_cached()
         return {
             "packages": packages,
             "host_arch": self._host_arch,
             "current_version": __version__,
             "installer_dir": str(self.installer_dir),
-            "preflight": {
-                "disk_free_bytes": disk_free_bytes,
-                "disk_required_bytes": self._min_free_disk_bytes,
-                "disk_ok": disk_ok,
-                "privilege_ok": privilege_ok,
-            },
+            "preflight": self._preflight_snapshot(),
+        }
+
+    def delete_installer_package(self, filename: str, *, actor_name: str = "human") -> dict[str, Any]:
+        """Delete a stored All-in-One installer package unless actively used by an upgrade."""
+        raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
+        if not raw_name or raw_name != str(filename or "").strip() or INSTALLER_FILENAME_RE.fullmatch(raw_name) is None:
+            raise PlatformUpgradeError(
+                "INVALID_INSTALLER_FILENAME",
+                "Filename must match inferbench-installer-(x86_64|aarch64)-<version>.tar.gz",
+                status_code=422,
+            )
+        with self._lock:
+            cur_state = self._load_reconciled_state_locked()
+            if (
+                cur_state
+                and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                and str(cur_state.get("package_filename") or "") == raw_name
+            ):
+                raise PlatformUpgradeError(
+                    "INSTALLER_IN_USE",
+                    f"Installer package is currently used by active platform upgrade {cur_state.get('upgrade_id')}",
+                    status_code=409,
+                    hint="请等待当前平台升级完成后再删除该安装包。",
+                )
+            raw_path = self.installer_dir / raw_name
+            if raw_path.is_symlink():
+                raise PlatformUpgradeError(
+                    "UNSAFE_INSTALLER_PATH",
+                    f"Refusing to delete symlink installer path: {raw_name}",
+                    status_code=422,
+                )
+            package_path = raw_path.resolve()
+            if not package_path.is_file() or package_path.parent != self.installer_dir.resolve():
+                raise PlatformUpgradeError(
+                    "INSTALLER_NOT_FOUND",
+                    f"Installer package not found: {raw_name}",
+                    status_code=404,
+                )
+            size_bytes = int(package_path.stat().st_size)
+            package_path.unlink()
+            self._metadata_path(package_path).unlink(missing_ok=True)
+        self._emit(
+            "installer_package_deleted",
+            filename=raw_name,
+            freed_bytes=size_bytes,
+            actor=actor_name,
+        )
+        return {
+            "deleted": True,
+            "filename": raw_name,
+            "freed_bytes": size_bytes,
+            "preflight": self._preflight_snapshot(),
         }
 
     async def save_installer_package_stream(
@@ -380,6 +510,7 @@ class PlatformUpgradeService:
         *,
         actor_name: str = "human",
         content_length: int | None = None,
+        is_disconnected_fn: Callable[[], Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
         match = INSTALLER_FILENAME_RE.fullmatch(raw_name)
@@ -398,10 +529,28 @@ class PlatformUpgradeService:
             )
         expected_arch = match.group(1)
         self.installer_dir.mkdir(parents=True, exist_ok=True)
-        required_free = max(
-            self._min_free_disk_bytes,
-            int(content_length) if (content_length is not None and content_length > 0) else 0,
-        )
+        raw_path = self.installer_dir / raw_name
+        if raw_path.is_symlink():
+            raise PlatformUpgradeError(
+                "UNSAFE_INSTALLER_PATH",
+                f"Refusing to overwrite symlink installer path: {raw_name}",
+                status_code=422,
+            )
+        with self._lock:
+            cur_state = self._load_reconciled_state_locked()
+            if (
+                cur_state
+                and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                and str(cur_state.get("package_filename") or "") == raw_name
+            ):
+                raise PlatformUpgradeError(
+                    "INSTALLER_IN_USE",
+                    f"Installer package is currently used by active platform upgrade {cur_state.get('upgrade_id')}",
+                    status_code=409,
+                    hint="请等待当前平台升级完成后再覆盖该安装包。",
+                )
+        extra_size = int(content_length) if (content_length is not None and content_length > 0) else 0
+        required_free = self._min_free_disk_bytes + extra_size
         if required_free > 0:
             usage = self._disk_usage_fn(self.installer_dir)
             free_bytes = int(getattr(usage, "free", 0))
@@ -411,8 +560,14 @@ class PlatformUpgradeService:
                     f"Insufficient free disk space ({free_bytes} bytes available, {required_free} required)",
                     status_code=507,
                 )
-        dest = (self.installer_dir / raw_name).resolve()
-        tmp = dest.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.part")
+        dest = raw_path.resolve()
+        if dest.parent != self.installer_dir.resolve():
+            raise PlatformUpgradeError(
+                "UNSAFE_INSTALLER_PATH",
+                f"Installer destination escapes installer directory: {raw_name}",
+                status_code=422,
+            )
+        tmp = dest.with_name(f".{raw_name}.{generate_id('part')}.part")
         hasher = hashlib.sha256()
         total_bytes = 0
         try:
@@ -440,33 +595,60 @@ class PlatformUpgradeService:
             inspected = await asyncio.to_thread(
                 _inspect_installer_tarball, tmp, expected_arch=expected_arch
             )
+            if is_disconnected_fn is not None and await is_disconnected_fn():
+                raise PlatformUpgradeError(
+                    "UPLOAD_CANCELLED",
+                    "Client disconnected before committing installer package",
+                    status_code=499,
+                )
             os.chmod(tmp, 0o644)
-            os.replace(tmp, dest)
+            with self._lock:
+                cur_state = self._load_reconciled_state_locked()
+                if (
+                    cur_state
+                    and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                    and str(cur_state.get("package_filename") or "") == raw_name
+                ):
+                    raise PlatformUpgradeError(
+                        "INSTALLER_IN_USE",
+                        f"Installer package is currently used by active platform upgrade {cur_state.get('upgrade_id')}",
+                        status_code=409,
+                    )
+                if raw_path.is_symlink():
+                    raise PlatformUpgradeError(
+                        "UNSAFE_INSTALLER_PATH",
+                        f"Refusing to overwrite symlink installer path: {raw_name}",
+                        status_code=422,
+                    )
+                os.replace(tmp, raw_path)
+                st = raw_path.stat()
+                rec = {
+                    "filename": raw_path.name,
+                    "path": str(dest),
+                    "arch": inspected["arch"],
+                    "inferbench_version": inspected["inferbench_version"],
+                    "protocol_version": inspected["protocol_version"],
+                    "role": inspected["role"],
+                    "sha256": hasher.hexdigest(),
+                    "size_bytes": int(st.st_size),
+                    "mtime": float(st.st_mtime),
+                    "matches_host_arch": inspected["arch"] == self._host_arch,
+                }
+                meta_path = self._metadata_path(raw_path)
+                meta_tmp = meta_path.with_name(f".{raw_name}.{generate_id('meta')}.meta.tmp")
+                try:
+                    meta_tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    os.replace(meta_tmp, meta_path)
+                except OSError:
+                    try:
+                        meta_tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except Exception:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
             raise
 
-        st = dest.stat()
-        rec = {
-            "filename": dest.name,
-            "path": str(dest),
-            "arch": inspected["arch"],
-            "inferbench_version": inspected["inferbench_version"],
-            "protocol_version": inspected["protocol_version"],
-            "role": inspected["role"],
-            "sha256": hasher.hexdigest(),
-            "size_bytes": int(st.st_size),
-            "mtime": float(st.st_mtime),
-            "matches_host_arch": inspected["arch"] == self._host_arch,
-        }
-        meta_path = self._metadata_path(dest)
-        try:
-            meta_tmp = meta_path.with_suffix(".tmp")
-            meta_tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            os.replace(meta_tmp, meta_path)
-        except OSError:
-            pass
         self._emit(
             "installer_package_uploaded",
             filename=dest.name,
@@ -479,6 +661,8 @@ class PlatformUpgradeService:
 
     @staticmethod
     def _default_privilege_check() -> bool:
+        if Path("/run/systemd/system").is_dir() and not shutil.which("systemd-run"):
+            return False
         geteuid = getattr(os, "geteuid", None)
         if callable(geteuid) and geteuid() == 0:
             return True
@@ -553,13 +737,8 @@ class PlatformUpgradeService:
             )
 
         with self._lock:
-            cur_state = self._load_state()
+            cur_state = self._load_reconciled_state_locked()
             if cur_state and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
-                now_dt = datetime.now(timezone.utc)
-                now_iso = now_dt.isoformat(timespec="seconds")
-                if self._apply_fallback_if_present(cur_state, now_iso=now_iso) is None:
-                    self._reconcile_dead_timed_out_state(cur_state, now_dt=now_dt)
-            if self.is_active():
                 raise PlatformUpgradeError(
                     "PLATFORM_UPGRADE_IN_PROGRESS",
                     "A Control Plane platform upgrade is already in progress",
@@ -613,7 +792,7 @@ class PlatformUpgradeService:
             ):
                 raise PlatformUpgradeError(
                     "CLUSTER_BUSY",
-                    "Control Plane has active experiments, deployments, or exports; wait until idle before upgrading",
+                    "Control Plane has active experiments, studies, rollback journals, deployments, or exports; wait until idle before upgrading",
                     status_code=409,
                 )
 
@@ -661,10 +840,20 @@ class PlatformUpgradeService:
                 "error_message": "",
                 "output_tail": "",
             }
+            prev_state = self._load_state()
             self._save_state(state)
 
         try:
             self._launcher_fn(dict(state), package_path)
+        except PlatformUpgradeError:
+            with self._lock:
+                current = self._load_state()
+                if current and str(current.get("upgrade_id") or "") == upgrade_id:
+                    if prev_state is not None:
+                        self._save_state(prev_state)
+                    else:
+                        self._state_path.unlink(missing_ok=True)
+            raise
         except Exception as exc:
             with self._lock:
                 current = self._load_state()
@@ -702,6 +891,12 @@ class PlatformUpgradeService:
 
     def _worker_fallback_path(self, upgrade_id: str) -> Path:
         return (self.state_dir / f".plat_worker_{upgrade_id}.fallback.json").resolve()
+
+    def _worker_progress_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f".plat_worker_{upgrade_id}.progress.json").resolve()
+
+    def _worker_log_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()
 
     def _is_worker_lock_held(self, upgrade_id: str) -> bool:
         lock_path = self._worker_lock_path(upgrade_id)
@@ -782,9 +977,12 @@ class PlatformUpgradeService:
             "package_path": str(package_path.resolve()),
             "finalize_url": finalize_url,
             "token_file": str((self.state_dir / f".plat_token_{upgrade_id}").resolve()),
-            "log_file": str((self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()),
+            "log_file": str(self._worker_log_path(upgrade_id)),
             "lock_file": str(self._worker_lock_path(upgrade_id)),
             "fallback_file": str(self._worker_fallback_path(upgrade_id)),
+            "progress_file": str(self._worker_progress_path(upgrade_id)),
+            "phase_milestones": [list(item) for item in _INSTALLER_PHASE_MILESTONES],
+            "phase_order": dict(_PHASE_ORDER),
             "tmp_base": str(tmp_base),
             "owner_uid": owner_uid,
             "owner_gid": owner_gid,
@@ -833,12 +1031,13 @@ class PlatformUpgradeService:
             "        out = out.replace(token, '***')\n"
             "    out = re.sub(r'(?i)(Authorization\\s*:\\s*Bearer\\s+)\\S+', r'\\1***', out)\n"
             "    out = re.sub(\n"
-            "        r'(?i)([\"\\']?(?:X-Cluster-Token|INFERBENCH_(?:CLUSTER_|INSTALL_)?TOKEN|cluster_token|password|secret|api[_-]?key|\\btoken\\b)[\"\\']?\\s*[:=]\\s*[\"\\']?)[^\\s\"\\',}]+',\n"
+            "        r'(?i)([\"\\']?(?:X-Cluster-Token|INFERBENCH_(?:CLUSTER_|INSTALL_|ADMIN_)?TOKEN|cluster_token|password|secret|api[_-]?key|\\btoken\\b)[\"\\']?\\s*[:=]\\s*[\"\\']?)[^\\s\"\\',}]+',\n"
             "        r'\\1***',\n"
             "        out,\n"
             "    )\n"
+            "    out = re.sub(r'(?i)(--(?:token|enroll-code)\\s+)\\S+', r'\\1***', out)\n"
             "    out = re.sub(r'(?i)([?&](?:token|key|secret)=)[^&\\s]+', r'\\1***', out)\n"
-            "    out = re.sub(r'\\b(?:ib|ibnode)_[A-Za-z0-9._-]{8,}\\b', '***', out)\n"
+            "    out = re.sub(r'\\b(?:ib|ibnode|ibjoin)_[A-Za-z0-9._-]{8,}\\b', '***', out)\n"
             "    return out\n\n"
             "def _open_private_log(log_file: Path):\n"
             "    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)\n"
@@ -851,7 +1050,7 @@ class PlatformUpgradeService:
             "    return os.fdopen(fd, 'a', encoding='utf-8')\n\n"
             "def _extract_unified_installer(package_path: Path, workdir: Path) -> Path | None:\n"
             "    with tarfile.open(package_path, 'r:gz') as tf:\n"
-            "        for member in tf.getmembers():\n"
+            "        for member in tf:\n"
             "            if not member.isfile():\n"
             "                continue\n"
             "            parts = [p for p in Path(member.name).parts if p not in ('', '.')]\n"
@@ -873,6 +1072,19 @@ class PlatformUpgradeService:
             "    _chown_to_control_owner(tmp)\n"
             "    os.replace(tmp, fallback_file)\n"
             "    _chown_to_control_owner(fallback_file)\n\n"
+            "def _detect_phase(line: str) -> tuple[str, str] | None:\n"
+            "    for needle, phase, detail in CFG.get('phase_milestones') or ():\n"
+            "        if needle in line:\n"
+            "            return str(phase), str(detail)\n"
+            "    return None\n\n"
+            "def _write_progress(progress_file: Path, upgrade_id: str, phase: str, detail: str, last_phase: str = '') -> None:\n"
+            "    try:\n"
+            "        data = {'upgrade_id': upgrade_id, 'phase': phase, 'phase_detail': detail, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+            "        if last_phase and last_phase != 'rolling_back':\n"
+            "            data['last_phase'] = last_phase\n"
+            "        _write_fallback(progress_file, data)\n"
+            "    except OSError:\n"
+            "        pass\n\n"
             "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
             "    return (\n"
             "        'OK: coordinated rollback completed' in output_tail\n"
@@ -886,6 +1098,7 @@ class PlatformUpgradeService:
             "    log_file = Path(str(CFG['log_file']))\n"
             "    lock_file = Path(str(CFG['lock_file']))\n"
             "    fallback_file = Path(str(CFG['fallback_file']))\n"
+            "    progress_file = Path(str(CFG['progress_file']))\n"
             "    tmp_base = Path(str(CFG['tmp_base']))\n"
             "    tmp_base.mkdir(parents=True, exist_ok=True)\n"
             "    try:\n"
@@ -895,7 +1108,7 @@ class PlatformUpgradeService:
             "    _chown_to_control_owner(tmp_base)\n"
             "    lock_fd = None\n"
             "    try:\n"
-            "        lock_fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "        lock_fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)\n"
             "        _chown_to_control_owner(lock_file)\n"
             "        if fcntl is not None:\n"
             "            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
@@ -910,7 +1123,11 @@ class PlatformUpgradeService:
             "    error_code = ''\n"
             "    error_message = ''\n"
             "    installer_rc = 0\n"
+            "    phase_order = CFG.get('phase_order') or {}\n"
+            "    last_rank = int(phase_order.get('extracting', 1))\n"
+            "    last_forward_phase = 'extracting'\n"
             "    try:\n"
+            "        _write_progress(progress_file, upgrade_id, 'extracting', '正在解压安装脚本与辅助工具', last_forward_phase)\n"
             "        installer = _extract_unified_installer(package_path, workdir)\n"
             "        if installer is None:\n"
             "            status = 'failed'\n"
@@ -919,6 +1136,7 @@ class PlatformUpgradeService:
             "            with _open_private_log(log_file) as lf:\n"
             "                lf.write(error_message + '\\n')\n"
             "        else:\n"
+            "            last_phase = ('extracting', '正在解压安装脚本与辅助工具')\n"
             "            cmd: list[str] = []\n"
             "            if bool(CFG.get('use_sudo')):\n"
             "                cmd.extend(['sudo', '-n'])\n"
@@ -936,6 +1154,19 @@ class PlatformUpgradeService:
             "                for line in proc.stdout:\n"
             "                    lf.write(_redact(line, token))\n"
             "                    lf.flush()\n"
+            "                    detected = _detect_phase(line)\n"
+            "                    if detected is not None:\n"
+            "                        det_phase, det_detail = detected\n"
+            "                        det_rank = int(phase_order.get(det_phase, -1))\n"
+            "                        if det_phase == 'rolling_back':\n"
+            "                            if last_phase[0] != 'rolling_back':\n"
+            "                                last_phase = detected\n"
+            "                                _write_progress(progress_file, upgrade_id, det_phase, det_detail, last_forward_phase)\n"
+            "                        elif det_rank >= last_rank and detected != last_phase and last_phase[0] != 'rolling_back':\n"
+            "                            last_rank = det_rank\n"
+            "                            last_forward_phase = det_phase\n"
+            "                            last_phase = detected\n"
+            "                            _write_progress(progress_file, upgrade_id, det_phase, det_detail, last_forward_phase)\n"
             "            installer_rc = proc.wait()\n"
             "            if installer_rc != 0:\n"
             "                status = 'failed'\n"
@@ -970,6 +1201,7 @@ class PlatformUpgradeService:
             "    result_obj = {\n"
             "        'upgrade_id': upgrade_id,\n"
             "        'status': status,\n"
+            "        'last_phase': last_forward_phase,\n"
             "        'error_code': error_code,\n"
             "        'error_message': error_message,\n"
             "        'output_tail': output_tail,\n"
@@ -1020,6 +1252,10 @@ class PlatformUpgradeService:
             "    except OSError:\n"
             "        pass\n"
             "    try:\n"
+            "        progress_file.unlink(missing_ok=True)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    try:\n"
             "        Path(__file__).unlink(missing_ok=True)\n"
             "    except OSError:\n"
             "        pass\n"
@@ -1041,7 +1277,13 @@ class PlatformUpgradeService:
     ) -> tuple[list[str], bool]:
         """Return ``(launch_cmd, detached_as_root)`` ensuring cgroup isolation under systemd."""
         unit_name = f"inferbench-plat-{upgrade_id}"
-        if has_systemd and systemd_run_bin:
+        if has_systemd:
+            if not systemd_run_bin:
+                raise PlatformUpgradeError(
+                    "SYSTEMD_RUN_REQUIRED",
+                    "systemd-run is required on systemd hosts to isolate the upgrade worker from control-plane cgroup",
+                    status_code=403,
+                )
             if is_root:
                 return (
                     [
@@ -1070,6 +1312,11 @@ class PlatformUpgradeService:
                     ],
                     True,
                 )
+            raise PlatformUpgradeError(
+                "SYSTEMD_RUN_REQUIRED",
+                "sudo is required for non-root systemd hosts to launch the detached upgrade worker",
+                status_code=403,
+            )
         return ([py_exec, str(helper_path)], is_root)
 
     def _default_launch_upgrade(self, state: dict[str, Any], package_path: Path) -> None:
@@ -1095,52 +1342,80 @@ class PlatformUpgradeService:
         config = self._build_worker_config(state, package_path, detached_as_root=detached_as_root)
         private_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         token_file = Path(str(config["token_file"]))
-        tok_fd = os.open(str(token_file), private_flags, 0o600)
-        try:
-            os.fchmod(tok_fd, 0o600)
-        except OSError:
-            pass
-        with os.fdopen(tok_fd, "w", encoding="utf-8") as tfh:
-            tfh.write(self._cluster_token)
-
-        # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
         lock_path = Path(str(config["lock_file"]))
+        launched = False
         try:
-            lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            os.close(lock_fd)
-        except OSError:
-            pass
+            tok_fd = os.open(str(token_file), private_flags, 0o600)
+            try:
+                os.fchmod(tok_fd, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(tok_fd, "w", encoding="utf-8") as tfh:
+                tfh.write(self._cluster_token)
 
-        helper_fd = os.open(str(helper_path), private_flags, 0o700)
-        try:
-            os.fchmod(helper_fd, 0o700)
-        except OSError:
-            pass
-        with os.fdopen(helper_fd, "w", encoding="utf-8") as hfh:
-            hfh.write(self._render_worker_script(config))
+            # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
+            try:
+                lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                os.close(lock_fd)
+            except OSError:
+                pass
 
-        if has_systemd and systemd_run_bin and shutil.which("systemctl"):
-            unit_name = f"inferbench-plat-{upgrade_id}.service"
-            reset_cmd = (
-                ["systemctl", "reset-failed", unit_name]
-                if is_root
-                else ([sudo_bin, "-n", "systemctl", "reset-failed", unit_name] if sudo_bin else None)
-            )
-            if reset_cmd:
-                subprocess.run(
-                    reset_cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+            helper_fd = os.open(str(helper_path), private_flags, 0o700)
+            try:
+                os.fchmod(helper_fd, 0o700)
+            except OSError:
+                pass
+            with os.fdopen(helper_fd, "w", encoding="utf-8") as hfh:
+                hfh.write(self._render_worker_script(config))
+
+            if has_systemd and systemd_run_bin and shutil.which("systemctl"):
+                unit_name = f"inferbench-plat-{upgrade_id}.service"
+                reset_cmd = (
+                    ["systemctl", "reset-failed", unit_name]
+                    if is_root
+                    else ([sudo_bin, "-n", "systemctl", "reset-failed", unit_name] if sudo_bin else None)
+                )
+                if reset_cmd:
+                    subprocess.run(
+                        reset_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+
+            if "--no-block" in cmd:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=15.0,
                     check=False,
                 )
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout or "").strip()[:300]
+                    raise RuntimeError(
+                        f"systemd-run failed with exit code {proc.returncode}"
+                        + (f": {detail}" if detail else "")
+                    )
+                launched = True
+                return
 
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+            launched = True
+        finally:
+            if not launched:
+                for artifact in (token_file, helper_path, lock_path):
+                    try:
+                        artifact.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def _maybe_trigger_agent_ota(self, state: dict[str, Any]) -> None:
         if not state.get("auto_upgrade_agents") or state.get("rollout_id"):
@@ -1173,6 +1448,29 @@ class PlatformUpgradeService:
                 state["agent_ota_note"] = f"agent_ota_error:{code or type(exc).__name__}"
                 logger.warning("Auto Agent OTA after platform upgrade failed: %s", exc)
 
+    def _resolve_last_phase(
+        self,
+        state: Mapping[str, Any],
+        payload: Mapping[str, Any] | None = None,
+    ) -> str:
+        if payload is not None:
+            raw = str(payload.get("last_phase") or "").strip()
+            if raw and raw != "rolling_back":
+                return raw
+        upgrade_id = str(state.get("upgrade_id") or "").strip()
+        if upgrade_id:
+            prog = self._read_progress_overlay(upgrade_id)
+            if prog is not None:
+                if prog["phase"] and prog["phase"] != "rolling_back":
+                    return prog["phase"]
+                if prog.get("last_phase") and prog["last_phase"] != "rolling_back":
+                    return prog["last_phase"]
+        prior_last = str(state.get("last_phase") or "").strip()
+        if prior_last and prior_last != "rolling_back":
+            return prior_last
+        cur_phase = str(state.get("phase") or "").strip()
+        return cur_phase if cur_phase != "rolling_back" else ""
+
     def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         upgrade_id = str(payload.get("upgrade_id") or "").strip()
         if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
@@ -1201,7 +1499,9 @@ class PlatformUpgradeService:
                 return dict(state)
 
             now = _now_iso()
+            last_phase = self._resolve_last_phase(state, payload)
             state["status"] = status
+            state["last_phase"] = last_phase
             state["phase"] = "completed" if status == "succeeded" else status
             state["new_version"] = str(payload.get("new_version") or __version__)
             state["error_code"] = str(payload.get("error_code") or "")
@@ -1232,8 +1532,15 @@ class PlatformUpgradeService:
             return None
         try:
             fb = json.loads(fb_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            fb = None
+        except OSError as exc:
+            logger.warning("Failed to read fallback report %s (retaining file): %s", fb_path, exc)
+            return None
+        except ValueError:
+            try:
+                fb_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
         if not isinstance(fb, dict):
             try:
                 fb_path.unlink(missing_ok=True)
@@ -1247,7 +1554,9 @@ class PlatformUpgradeService:
             except OSError:
                 pass
             return None
+        last_phase = self._resolve_last_phase(state, fb)
         state["status"] = status
+        state["last_phase"] = last_phase
         state["phase"] = "completed_fallback" if status == "succeeded" else status
         state["new_version"] = __version__
         state["error_code"] = str(fb.get("error_code") or "")
@@ -1297,6 +1606,7 @@ class PlatformUpgradeService:
             return None
         now_iso = now_dt.isoformat(timespec="seconds")
         target_version = str(state.get("target_version") or "")
+        state["last_phase"] = self._resolve_last_phase(state)
         state["status"] = "failed"
         state["phase"] = "reconciled_timeout"
         state["error_code"] = "UPGRADE_TIMEOUT"
@@ -1339,7 +1649,12 @@ class PlatformUpgradeService:
                 return dict(state)
 
             target_version = str(state.get("target_version") or "")
-            if target_version and target_version == __version__:
+            from_version = str(state.get("from_version") or "").strip()
+            if (
+                target_version
+                and target_version == __version__
+                and (not from_version or from_version != target_version)
+            ):
                 state["status"] = "succeeded"
                 state["phase"] = "completed_reconciled"
                 state["new_version"] = __version__
@@ -1357,30 +1672,113 @@ class PlatformUpgradeService:
 
             return self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
 
+    def _read_live_log_tail(self, upgrade_id: str, *, max_chars: int = 4000) -> str:
+        if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
+            return ""
+        log_path = self._worker_log_path(upgrade_id)
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(str(log_path), flags)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    return ""
+                size = st.st_size
+                if size > 16384:
+                    os.lseek(fd, size - 16384, os.SEEK_SET)
+                raw = os.read(fd, 16384)
+            finally:
+                os.close(fd)
+            text = raw.decode("utf-8", errors="replace")[-max_chars:]
+            text = re.sub(r"(?i)(Authorization\s*:\s*Bearer\s+)\S+", r"\1***", text)
+            text = re.sub(r"(?i)(--(?:token|enroll-code)\s+)\S+", r"\1***", text)
+            text = re.sub(r"\b(?:ib|ibnode|ibjoin)_[A-Za-z0-9._-]{8,}\b", "***", text)
+            return text
+        except OSError:
+            return ""
+
+    def _read_progress_overlay(self, upgrade_id: str) -> dict[str, str] | None:
+        if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
+            return None
+        prog_path = self._worker_progress_path(upgrade_id)
+        if not prog_path.is_file():
+            return None
+        try:
+            raw = json.loads(prog_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, dict) or str(raw.get("upgrade_id") or "") != upgrade_id:
+            return None
+        phase = str(raw.get("phase") or "").strip()
+        detail = str(raw.get("phase_detail") or "").strip()
+        if not phase:
+            return None
+        return {
+            "phase": phase,
+            "phase_detail": detail,
+            "last_phase": str(raw.get("last_phase") or "").strip(),
+        }
+
+    def _current_agent_seed_arches(self, expected_version: str) -> list[str]:
+        if self._agent_packages_fn is None:
+            return []
+        try:
+            packages = list(self._agent_packages_fn() or ())
+        except Exception:
+            return []
+        target = str(expected_version or __version__).strip().lstrip("v")
+        arches: set[str] = set()
+        for pkg in packages:
+            if not isinstance(pkg, Mapping):
+                continue
+            pkg_ver = str(pkg.get("inferbench_version") or pkg.get("version") or "").strip().lstrip("v")
+            arch = _normalize_host_arch(str(pkg.get("arch") or ""))
+            if arch and (not target or pkg_ver == target):
+                arches.add(arch)
+        return sorted(arches)
+
     def get_platform_upgrade_status(self) -> dict[str, Any]:
         with self._lock:
-            state = self._load_state()
-            if state and str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
-                now_dt = datetime.now(timezone.utc)
-                now_iso = now_dt.isoformat(timespec="seconds")
-                applied = self._apply_fallback_if_present(state, now_iso=now_iso)
-                if applied is not None:
-                    state = applied
-                else:
-                    timed_out = self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
-                    if timed_out is not None:
-                        state = timed_out
+            state = self._load_reconciled_state_locked()
         if not state:
-            return {
+            idle_res: dict[str, Any] = {
                 "status": "idle",
                 "active": False,
                 "current_version": __version__,
                 "host_arch": self._host_arch,
+                "live_output_tail": "",
             }
+            if self._agent_packages_fn is not None:
+                idle_res["agent_seed_arches"] = self._current_agent_seed_arches(__version__)
+            return idle_res
         result = dict(state)
-        result["active"] = str(result.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+        is_active = str(result.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+        result["active"] = is_active
         result["current_version"] = __version__
         result["host_arch"] = self._host_arch
+        upgrade_id = str(result.get("upgrade_id") or "").strip()
+        if is_active and upgrade_id:
+            prog = self._read_progress_overlay(upgrade_id)
+            if prog is not None:
+                prog_last = str(prog.get("last_phase") or "").strip()
+                cur_phase = str(result.get("phase") or "launching")
+                prog_phase = prog["phase"]
+                if cur_phase == "control_restarted_awaiting_finalize":
+                    if _PHASE_ORDER.get(prog_phase, -1) > _PHASE_ORDER["control_restarted_awaiting_finalize"]:
+                        result["phase"] = prog_phase
+                        result["phase_detail"] = prog["phase_detail"]
+                        if prog_last and prog_last != "rolling_back":
+                            result["last_phase"] = prog_last
+                else:
+                    result["phase"] = prog_phase
+                    result["phase_detail"] = prog["phase_detail"]
+                    if prog_last and prog_last != "rolling_back":
+                        result["last_phase"] = prog_last
+        live_tail = self._read_live_log_tail(upgrade_id)
+        result["live_output_tail"] = live_tail or str(result.get("output_tail") or "")[-4000:]
+        if self._agent_packages_fn is not None:
+            seed_ver = str(result.get("new_version") or result.get("target_version") or __version__)
+            result["agent_seed_arches"] = self._current_agent_seed_arches(seed_ver)
         rollout_id = str(result.get("rollout_id") or "").strip()
         if rollout_id and self._get_rollout_fn is not None:
             try:

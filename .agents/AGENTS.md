@@ -103,12 +103,12 @@ flowchart LR
     OTA --> Verify["GET /v1/nodes + inferbench-observability<br/>全量 online 且版本一致"]
 ```
 
-- **控制面原地升级与维护**：先查 `GET /v1/system/installer-packages`（按需 `POST /v1/system/installer-packages/upload`）与 `GET /v1/system/upgrade-readiness`（确认无在途实验/升级/部署/导出阻塞），获确认后触发 `POST /v1/system/platform-upgrade`（或宿主机重跑 `deploy/install-inferbench.sh --kit-tar <archive>`），轮询 `GET /v1/system/platform-upgrade/status` 并核验 `GET /v1/health`；日常巡检用 `inferbench-service control status|logs|restart` 与 `inferbench doctor --strict`。
+- **控制面原地升级与维护**：先查 `GET /v1/system/installer-packages`（按需 `POST /v1/system/installer-packages/upload` 或 `DELETE /v1/system/installer-packages/{filename}` 清理旧包）与 `GET /v1/system/upgrade-readiness`（确认无在途实验/升级/部署/导出阻塞），获确认后触发 `POST /v1/system/platform-upgrade`（或宿主机重跑 `deploy/install-inferbench.sh --kit-tar <archive>`），轮询 `GET /v1/system/platform-upgrade/status` 并核验 `GET /v1/health`；日常巡检用 `inferbench-service control status|logs|restart` 与 `inferbench doctor --strict`。
 - **算力节点 Agent 批量 OTA 与维护**：通过 `GET /v1/nodes/upgrade-plan` 盘点后，向管理员展示金丝雀（`canary_first`）、并发度、忙节点策略（`skip` / `drain_wait`）与熔断阈值，获确认后带 `X-Actor` + `Idempotency-Key` 发起 `POST /v1/nodes/upgrade-rollouts`，短轮询 `<= 95s`，异常用 `pause` / `resume` / `cancel` / `retry-failed` 干预；`co_located` 同宿节点随控制面升级，`offline` 节点恢复后重试或走 `deploy-agent` / `bootstrap-command`；日常巡检关注心跳（超 90s 离线）、时钟漂移（`< 100ms`）、S0 预检（`POST /v1/nodes/{node_id}/preflight`）及受租约保护的节点下线（`DELETE /v1/nodes/{node_id}`）。
 
 ## 3. 项目背景与运行时架构
 
-**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（116 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
+**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（117 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
 
 - **Control Plane（控制面）**：HTTP/SSE Control API、Web UI（含生产视图与物理隔离离线镜像视图）、SQLite WAL 存储、租约互斥与作业编排。
 - **Node Agent（节点执行面）**：心跳上报、硬件互连/NUMA/K8s 与推理服务（SGLang/vLLM/MindIE 等）拓扑发现、遥测采集，以及 `remote` / `local_agent` 多引擎发压。

@@ -196,6 +196,9 @@ inferbench-service control restart
 ```bash
 # 远程 HTTP 原地升级（获人工确认且 upgrade-readiness 无阻塞后执行）
 curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+# 清理误传或过期安装包（在途升级引用中的包返回 409 INSTALLER_IN_USE）
+curl -fsS -X DELETE -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/system/installer-packages/inferbench-installer-x86_64-<old>.tar.gz"
 curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
