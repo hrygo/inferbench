@@ -460,9 +460,10 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     with TestClient(create_control_fastapi_app(svc)) as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert f"app-platform-upgrade-render.js?v={__version__}-20261230r1" in resp.text
-        assert f"app-platform-upgrade.js?v={__version__}-20261230r1" in resp.text
-        assert f"app-upgrade.js?v={__version__}-20261230r1" in resp.text
+        assert f"app-platform-upgrade-render.js?v={__version__}-20261231r1" in resp.text
+        assert f"app-platform-upgrade-center.js?v={__version__}-20261231r1" in resp.text
+        assert f"app-platform-upgrade.js?v={__version__}-20261231r1" in resp.text
+        assert f"app-upgrade.js?v={__version__}-20261231r1" in resp.text
         assert f"app-core.js?v={__version__}-20261224r35" in resp.text
 
 
@@ -596,7 +597,7 @@ def test_p0_p1_closed_loop_worker_port_gate_webui_and_cli(tmp_path: Path, monkey
     assert 'xhr.setRequestHeader("X-Actor", _puSafeActorHeader())' in pu_js
     assert '"X-Actor": _puSafeActorHeader()' in pu_js
     assert "openUpgradeProgressModal" not in pu_js
-    assert "openUpgradeProgressById(rolloutId)" in pu_js
+    assert 'puSetCenterTab("agents")' in pu_js
     assert "async function openUpgradeProgressById(rolloutId)" in upg_js
 
     # P0-2: Shell scripts pass syntax check and wire --platform-upgrade-id
@@ -1723,7 +1724,7 @@ assert.strictEqual(puState.pollTimer, null);
 // F. Mis-uploaded agent tarball triggers smart redirect notice without firing XHR
 sandbox.handlePlatformInstallerUpload({ name: "inferbench-agent-x86_64-2.5.0.tar.gz", size: 1024 });
 assert.strictEqual(makeEl("pu-upload-notice").hidden, false);
-assert.ok(makeEl("pu-upload-notice").innerHTML.includes("前往算力节点部署"));
+assert.ok(makeEl("pu-upload-notice").innerHTML.includes("前往上传独立 Agent 包"));
 
 // G. Close buttons are guarded while uploading
 sandbox.wirePlatformUpgradeEvents();
@@ -1791,6 +1792,350 @@ console.log("OK");
             harness,
             str(REPO_ROOT / "inferbench/interfaces/web_ui/app-upgrade.js"),
             str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-render.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-center.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-activity.js"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert res.stdout.strip() == "OK"
+
+
+def test_issue_265_backend_phases_live_log_delete_api_and_seed_arches(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import os
+    import subprocess
+    import sys
+
+    from inferbench.application.platform_upgrade import _detect_installer_phase
+
+    # 1. Milestone phase detection covers real installer stdout lines
+    assert _detect_installer_phase("==> Extracting installer support files...")[0] == "extracting"
+    assert _detect_installer_phase("==> [control] Checking disk headroom and in-flight work")[0] == "preflight"
+    assert _detect_installer_phase("==> [control] Capturing static SQLite")[0] == "backing_up"
+    assert _detect_installer_phase("==> [control] Publishing release and writing environment files")[0] == "installing"
+    assert _detect_installer_phase("==> [control] Starting control plane service (systemd)...")[0] == "restarting"
+    assert _detect_installer_phase("==> [control] Waiting up to 60s for control plane health")[0] == "verifying"
+    assert _detect_installer_phase("==> [finalize] Seeding versioned Agent bank")[0] == "seeding"
+    assert _detect_installer_phase("WARN: All-in-One installation did not complete; rolling back")[0] == "rolling_back"
+    assert _detect_installer_phase("ordinary output line") is None
+
+    # 2. Progress overlay merge prevents backward regression after control_restarted_awaiting_finalize
+    svc = _make_service(tmp_path / "prog_case")
+    svc.platform_upgrade._agent_packages_fn = lambda: [
+        {"arch": "x86_64", "inferbench_version": __version__},
+        {"arch": "aarch64", "inferbench_version": __version__},
+    ]
+    state_file = svc.platform_upgrade._state_path
+    uid = "plat_prog_265"
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": uid,
+                "status": "running",
+                "phase": "launching",
+                "target_version": __version__,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    prog_path = svc.platform_upgrade._worker_progress_path(uid)
+    prog_path.write_text(
+        json.dumps(
+            {
+                "upgrade_id": uid,
+                "phase": "backing_up",
+                "phase_detail": "正在备份 SQLite、配置与运行态文件",
+            }
+        ),
+        encoding="utf-8",
+    )
+    log_path = svc.platform_upgrade._worker_log_path(uid)
+    log_path.write_text("==> [control] Capturing static SQLite\nline ok\n", encoding="utf-8")
+    st_live = svc.get_platform_upgrade_status()
+    assert st_live["phase"] == "backing_up"
+    assert "备份" in st_live["phase_detail"]
+    assert "Capturing static SQLite" in st_live["live_output_tail"]
+    assert st_live["agent_seed_arches"] == ["aarch64", "x86_64"]
+
+    # After restart awaits finalize, stale earlier progress must NOT regress phase backward
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": uid,
+                "status": "running",
+                "phase": "control_restarted_awaiting_finalize",
+                "target_version": __version__,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    st_no_regress = svc.get_platform_upgrade_status()
+    assert st_no_regress["phase"] == "control_restarted_awaiting_finalize"
+
+    # Forward phase (seeding) IS allowed to advance
+    prog_path.write_text(
+        json.dumps({"upgrade_id": uid, "phase": "seeding", "phase_detail": "正在预置双架构 Agent 种子包"}),
+        encoding="utf-8",
+    )
+    st_adv = svc.get_platform_upgrade_status()
+    assert st_adv["phase"] == "seeding"
+
+    # 3. Worker script writes progress_file during execution and cleans it up on exit
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18809")
+    prog_seen = tmp_path / "prog_seen.txt"
+    fake_installer = (
+        f"#!/usr/bin/env bash\n"
+        f"echo '==> [control] Capturing static SQLite'\n"
+        f"sleep 0.1\n"
+        f"if [ -f '{svc.platform_upgrade._worker_progress_path('plat_wk_265')}' ]; then echo seen > '{prog_seen}'; fi\n"
+        f"exit 0\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-2.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="2.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_installer},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_wk_265"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("tok", encoding="utf-8")
+    worker_path = tmp_path / "worker_prog.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+    site_dir = tmp_path / "site_prog"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import urllib.request\n"
+        "class _R:\n"
+        "    status = 200\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def read(self): return b'{}'\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0): return _R()\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run([sys.executable, str(worker_path)], env={**os.environ, "PYTHONPATH": str(site_dir)}, check=False, timeout=15)
+    assert proc.returncode == 0
+    assert prog_seen.is_file()
+    assert not Path(str(cfg["progress_file"])).exists()
+
+    # 4. DELETE /v1/system/installer-packages/{filename}: 403/422/404/409/200
+    from fastapi.testclient import TestClient
+
+    from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+    svc_del = _make_service(tmp_path / "del_case")
+    pkg_name = f"inferbench-installer-{arch}-2.7.0.tar.gz"
+    other_name = f"inferbench-installer-{arch}-2.8.0.tar.gz"
+    pkg_bytes = _build_installer_tarball(version="2.7.0", arch=arch)
+    (svc_del.platform_upgrade.installer_dir / pkg_name).write_bytes(pkg_bytes)
+    (svc_del.platform_upgrade.installer_dir / other_name).write_bytes(pkg_bytes)
+    client = TestClient(create_control_fastapi_app(svc_del))
+    admin_hdr = {"X-Cluster-Token": "cluster-secret-token", "X-Actor": "ops"}
+    alice_hdr = {"X-Cluster-Token": svc_del.create_user(name="alice")["token"]}
+
+    assert client.delete(f"/v1/system/installer-packages/{pkg_name}").status_code == 401
+    assert client.delete(f"/v1/system/installer-packages/{pkg_name}", headers=alice_hdr).status_code == 403
+    assert client.delete("/v1/system/installer-packages/not-an-installer.tar.gz", headers=admin_hdr).status_code == 422
+    assert client.delete(f"/v1/system/installer-packages/inferbench-installer-{arch}-9.9.9.tar.gz", headers=admin_hdr).status_code == 404
+
+    # Active upgrade protects the referenced package (409 INSTALLER_IN_USE)
+    svc_del.platform_upgrade._save_state(
+        {
+            "upgrade_id": "plat_lock_265",
+            "status": "running",
+            "phase": "installing",
+            "package_filename": pkg_name,
+            "started_at": now_iso,
+        }
+    )
+    resp_busy = client.delete(f"/v1/system/installer-packages/{pkg_name}", headers=admin_hdr)
+    assert resp_busy.status_code == 409
+    assert resp_busy.json()["code"] == "INSTALLER_IN_USE"
+
+    # Unreferenced package can be deleted cleanly (200)
+    resp_ok = client.delete(f"/v1/system/installer-packages/{other_name}", headers=admin_hdr)
+    assert resp_ok.status_code == 200
+    body_ok = resp_ok.json()
+    assert body_ok["deleted"] is True
+    assert body_ok["freed_bytes"] == len(pkg_bytes)
+    assert not (svc_del.platform_upgrade.installer_dir / other_name).exists()
+
+
+def test_issue_265_webui_update_center_closed_loop() -> None:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const elements = new Map();
+function makeEl(id) {
+  if (!elements.has(id)) {
+    elements.set(id, {
+      id, innerHTML: "", textContent: "", className: "", value: "", title: "",
+      hidden: false, disabled: false, open: false, checked: false, dataset: {},
+      classList: {
+        _set: new Set(),
+        add(...xs) { xs.forEach((x) => this._set.add(x)); },
+        remove(...xs) { xs.forEach((x) => this._set.delete(x)); },
+        toggle(x, f) { if (f === undefined) { this._set.has(x) ? this._set.delete(x) : this._set.add(x); } else if (f) this._set.add(x); else this._set.delete(x); },
+        contains(x) { return this._set.has(x); },
+      },
+      setAttribute(k, v) { this[k] = String(v); },
+      getAttribute(k) { return this[k]; },
+      removeAttribute(k) { delete this[k]; },
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+    });
+  }
+  return elements.get(id);
+}
+const sandbox = {
+  console, Math, Date, Set, Map, Array, Object, String, Number, Boolean, RegExp, JSON,
+  encodeURIComponent, clearTimeout, setTimeout,
+  window: { setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, addEventListener() {}, location: { reload() {} } },
+  document: { getElementById: (id) => makeEl(id), querySelectorAll: () => [], addEventListener() {} },
+  Element: class Element {},
+  state: { connected: true, currentUser: "ops", isAdmin: true, health: { version: "2.6.0" }, nodes: [], experiments: [] },
+  isAdmin: () => true,
+  esc: (v) => String(v ?? ""),
+  formatBytes: (n) => `${n} B`,
+  iconSvg: (id) => `<svg>${id}</svg>`,
+  setBtnLabel: (b, t) => { b.textContent = t; },
+  showToast() {},
+  friendlyError: (e) => String(e && e.message || e),
+  getToken: () => "tok",
+  fetchJson: async () => ({}),
+  closeDialogSmooth: async (d) => { d.open = false; },
+};
+sandbox.$ = sandbox.document.getElementById;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+for (const file of process.argv.slice(1)) {
+  vm.runInContext(fs.readFileSync(file, "utf8"), sandbox, { filename: file });
+}
+
+// 1. readinessError & null readiness must NEVER show fake-green OK
+const pkg = { filename: "inferbench-installer-x86_64-2.7.0.tar.gz", arch: "x86_64", inferbench_version: "2.7.0", sha256: "abcdef0123456789" };
+const rdErrAct = sandbox.puComputeActionSummary({ selectedPkg: pkg, currentVersion: "2.6.0", hostArch: "x86_64", readiness: null, readinessError: "HTTP 500", preflight: { disk_ok: true, privilege_ok: true } });
+assert.strictEqual(rdErrAct.disabled, true);
+assert.strictEqual(rdErrAct.blockReason, "readiness_error");
+const rdLoadAct = sandbox.puComputeActionSummary({ selectedPkg: pkg, currentVersion: "2.6.0", hostArch: "x86_64", readiness: null, preflight: { disk_ok: true, privilege_ok: true } });
+assert.strictEqual(rdLoadAct.disabled, true);
+assert.strictEqual(rdLoadAct.blockReason, "readiness_loading");
+const rdErrHtml = sandbox.puRenderReadiness(null, { disk_ok: true, privilege_ok: true }, pkg, { readinessError: "HTTP 500" });
+assert.strictEqual(rdErrHtml.clusterOk, false);
+assert.ok(rdErrHtml.html.includes("data-pu-retry-readiness"));
+
+// 2. All 6 blockers render direct navigation/tab actions
+const fullBlock = sandbox.puRenderReadiness({
+  ready: false,
+  running_experiments: ["exp_1"],
+  active_rollouts: ["upg_1"],
+  active_studies: ["st_1"],
+  active_deployments: ["dep_1"],
+  active_exports: ["export_1"],
+  incomplete_study_rollbacks: true,
+}, { disk_ok: true, privilege_ok: true }, pkg);
+assert.ok(fullBlock.html.includes('data-pu-nav="runs"'));
+assert.ok(fullBlock.html.includes('data-pu-tab="agents"'));
+assert.ok(fullBlock.html.includes('data-pu-nav="studies"'));
+assert.ok(fullBlock.html.includes('data-pu-nav="nodes"'));
+assert.ok(fullBlock.html.includes('data-pu-nav="offline"'));
+
+// 3. Smart tab routing: drift-only routes straight to agents tab
+assert.strictEqual(sandbox.puPickInitialTab({ driftedCount: 2, hasUpgradePkg: false, status: { status: "idle" } }), "agents");
+assert.strictEqual(sandbox.puPickInitialTab({ driftedCount: 2, hasUpgradePkg: true, status: { status: "idle" } }), "control");
+assert.strictEqual(sandbox.puPickInitialTab({ driftedCount: 2, status: { status: "running" } }), "control");
+
+// 4. Unchecked auto_upgrade_agents with outdated nodes marks Step 4 as skipped (not done!)
+const skipStepper = sandbox.puRenderStepper({ status: "succeeded", auto_upgrade_agents: false }, { selectedPkg: pkg, outdatedCount: 3 });
+assert.ok(skipStepper.includes("is-skipped"));
+assert.ok(skipStepper.includes("待升 3 台"));
+
+// 5. Phase timeline & live log render during active upgrade
+const timeline = sandbox.puRenderPhaseTimeline({ status: "running", phase: "backing_up", phase_detail: "正在备份 SQLite" });
+assert.ok(timeline.includes("静态快照"));
+assert.ok(timeline.includes("is-active"));
+assert.ok(timeline.includes("正在备份 SQLite"));
+const els = {
+  phaseEl: makeEl("p"), msgEl: makeEl("m"), metaEl: makeEl("mt"),
+  timelineEl: makeEl("tl"), liveLogDetails: makeEl("ld"), liveLogPre: makeEl("lp"),
+  errEl: makeEl("e"), copyLogBtn: makeEl("c"), otaEmbed: makeEl("o"), completeBanner: makeEl("b"), rolloutBtn: makeEl("r"),
+};
+sandbox.puPaintStatusPanel(els, { status: "running", phase: "backing_up", phase_detail: "备份中", live_output_tail: "==> backup ok" }, { currentVersion: "2.6.0" });
+assert.strictEqual(els.liveLogDetails.hidden, false);
+assert.ok(els.liveLogPre.textContent.includes("backup ok"));
+assert.strictEqual(els.copyLogBtn.hidden, false);
+
+// 6. Real Step 5 checklist & global banner
+const doneBanner = sandbox.puRenderCompleteBanner(
+  { status: "succeeded", new_version: "2.7.0", auto_upgrade_agents: false, agent_seed_arches: ["aarch64", "x86_64"] },
+  true,
+  { showChecklist: true, planRows: [{ classification: "up_to_date" }, { classification: "eligible" }] }
+);
+assert.ok(doneBanner.html.includes("aarch64 / x86_64"));
+assert.ok(doneBanner.html.includes("1/2 已对齐"));
+assert.ok(doneBanner.html.includes("data-pu-tab=\"agents\""));
+sandbox.puSyncGlobalBanner({ status: { status: "running", phase: "installing", phase_detail: "切换中" }, disconnectedCount: 2 });
+assert.strictEqual(makeEl("pu-global-banner").hidden, false);
+assert.ok(makeEl("pu-global-banner").innerHTML.includes("自动重连第 2 次"));
+sandbox.puSyncGlobalBanner({ status: { status: "succeeded", new_version: "2.7.0" }, needsPageReload: true });
+assert.ok(makeEl("pu-global-banner").innerHTML.includes("立即刷新页面"));
+
+// 7. Structured confirm bar & delete button guard on active package
+sandbox.puRenderConfirmBar({ open: true, selectedPkg: pkg, currentVersion: "2.6.0", hostArch: "x86_64", autoAgents: true, canary: true, concurrency: 2, busyPolicy: "drain_wait", planRows: [{ co_located: true, classification: "eligible" }] });
+assert.strictEqual(makeEl("pu-confirm-bar").hidden, false);
+assert.ok(makeEl("pu-confirm-bar").innerHTML.includes("60s 自动回滚"));
+const pkgHtml = sandbox.puRenderPackageList([pkg], pkg.filename, "2.6.0", "x86_64", pkg.filename);
+assert.ok(pkgHtml.includes("data-pu-delete-pkg"));
+assert.ok(pkgHtml.includes("disabled"));
+
+// 8. app-upgrade.js: 'failed' rollout is terminal (has retry-failed) & single-arch missing warning stays visible
+sandbox.renderUpgradeProgress({ rollout_id: "upg_fail", status: "failed", target_version: "2.7.0", tasks: [{ node_id: "n1", status: "failed" }], summary: { total: 1, failed: 1 } });
+assert.ok(makeEl("upgrade-progress-body").innerHTML.includes('data-upgrade-action="retry-failed"'));
+const partialPkgWarn = sandbox.packageSummaryHtml({
+  target_version: "2.7.0",
+  packages: [{ arch: "x86_64", inferbench_version: "2.7.0", filename: "inferbench-agent-x86_64-2.7.0.tar.gz", size_bytes: 100 }],
+  nodes: [{ node_id: "n-arm", arch: "aarch64", classification: "blocked" }],
+});
+assert.ok(partialPkgWarn.includes("aarch64"));
+assert.ok(partialPkgWarn.includes("data-open-platform-upgrade-from-ota"));
+
+console.log("OK");
+"""
+    res = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            harness,
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-upgrade.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-render.js"),
+            str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade-center.js"),
             str(REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js"),
             str(REPO_ROOT / "inferbench/interfaces/web_ui/app-activity.js"),
         ],

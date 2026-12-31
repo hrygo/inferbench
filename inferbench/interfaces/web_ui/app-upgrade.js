@@ -36,6 +36,7 @@ const UPGRADE_ROLLOUT_STATUS_ZH = {
 };
 
 const _UPGRADE_ACTIVE_ROLLOUT_STATES = new Set(["running", "paused", "cancelling"]);
+const _UPGRADE_TERMINAL_ROLLOUT_STATES = new Set(["completed", "partial_failed", "failed", "cancelled"]);
 
 function _upgradeActorHeader() {
   if (typeof _puSafeActorHeader === "function") return _puSafeActorHeader();
@@ -220,6 +221,7 @@ async function loadUpgradePlan(force) {
     upgradeUi.planLoadedAt = Date.now();
     await _restoreActiveUpgradeRollout(Boolean(force));
     renderUpgradeBanner();
+    if (typeof puRefreshCenterAgentsIfOpen === "function") puRefreshCenterAgentsIfOpen();
     if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
   } catch (_err) {
     renderUpgradeBanner();
@@ -231,18 +233,26 @@ async function loadUpgradePlan(force) {
 
 function packageSummaryHtml(plan) {
   const packages = plan && Array.isArray(plan.packages) ? plan.packages : [];
-  if (!packages.length) {
-    return '<div class="upgrade-warning">未找到目标版本的完整 canonical Agent 包；请先上传对应架构的 inferbench-agent-&lt;arch&gt;-&lt;version&gt;-&lt;date&gt;.tar.gz，或通过 All-in-One 平台升级包自动同步。' +
-      '<div class="upgrade-empty-pkg-actions"><button class="btn btn--secondary btn--small" type="button" data-open-platform-upgrade-from-ota="1">打开平台升级上传包</button></div></div>';
-  }
-  return '<div class="upgrade-package-list">' + packages.map((pkg) => {
-    const sha = String(pkg.sha256 || "").slice(0, 12);
-    return '<div class="upgrade-package">' +
-      '<strong>' + esc(pkg.arch || "unknown") + ' · v' + esc(pkg.inferbench_version || plan.target_version || "—") + '</strong>' +
-      '<span class="upgrade-mono">' + esc(pkg.filename || "—") + '</span>' +
-      '<span class="field-hint">SHA-256 ' + esc(sha ? sha + "…" : "未提供") + ' · ' + esc(formatBytes(pkg.size_bytes || 0)) + '</span>' +
-      '</div>';
-  }).join("") + '</div>';
+  const rows = plan && Array.isArray(plan.nodes) ? plan.nodes : [];
+  const missingArches = Array.from(new Set(rows.filter((r) => String(r.classification || "") === "blocked").map((r) => String(r.arch || "").trim() || "unknown"))).sort();
+  const listHtml = packages.length
+    ? '<div class="upgrade-package-list">' + packages.map((pkg) => {
+        const sha = String(pkg.sha256 || "").slice(0, 12);
+        return '<div class="upgrade-package">' +
+          '<strong>' + esc(pkg.arch || "unknown") + ' · v' + esc(pkg.inferbench_version || plan.target_version || "—") + '</strong>' +
+          '<span class="upgrade-mono">' + esc(pkg.filename || "—") + '</span>' +
+          '<span class="field-hint">SHA-256 ' + esc(sha ? sha + "…" : "未提供") + ' · ' + esc(formatBytes(pkg.size_bytes || 0)) + '</span>' +
+          '</div>';
+      }).join("") + '</div>'
+    : "";
+  const warnHtml = (!packages.length || missingArches.length > 0)
+    ? '<div class="upgrade-warning">' +
+        (missingArches.length
+          ? ('缺少以下架构的目标版本 Agent 包：<b>' + esc(missingArches.join(" / ")) + '</b>；请上传对应架构安装包或通过 All-in-One 平台升级包自动同步。')
+          : '未找到目标版本的完整 canonical Agent 包；请先上传对应架构的 inferbench-agent-&lt;arch&gt;-&lt;version&gt;-&lt;date&gt;.tar.gz，或通过 All-in-One 平台升级包自动同步。') +
+        '<div class="upgrade-empty-pkg-actions"><button class="btn btn--secondary btn--small" type="button" data-open-platform-upgrade-from-ota="1">打开平台升级上传包</button></div></div>'
+    : "";
+  return listHtml + warnHtml;
 }
 
 function upgradeGroupHtml(title, rows, selectable) {
@@ -402,7 +412,7 @@ function renderUpgradeProgress(rollout) {
   const tasks = Array.isArray(rollout.tasks) ? rollout.tasks : [];
   const summary = rollout.summary && typeof rollout.summary === "object" ? rollout.summary : {};
   const retryable = tasks.some((task) => ["failed", "rolled_back", "skipped"].includes(String(task.status || "")));
-  const terminal = ["completed", "partial_failed", "cancelled"].includes(status);
+  const terminal = _UPGRADE_TERMINAL_ROLLOUT_STATES.has(status);
   const total = Math.max(tasks.length, Number(summary.total || 0));
   const doneCount = Number(summary.succeeded || 0) + Number(summary.failed || 0) + Number(summary.rolled_back || 0) + Number(summary.skipped || 0) + Number(summary.cancelled || 0);
   const pct = total > 0 ? Math.min(100, Math.round((doneCount / total) * 100)) : 0;
@@ -427,7 +437,7 @@ function renderUpgradeProgress(rollout) {
       (status === "running" ? '<button class="btn btn--secondary btn--small" type="button" data-upgrade-action="pause">暂停</button>' : "") +
       (status === "paused" ? '<button class="btn btn--primary btn--small" type="button" data-upgrade-action="resume">继续</button>' : "") +
       ((status === "running" || status === "paused") ? '<button class="btn btn--danger-ghost btn--small" type="button" data-upgrade-action="cancel">取消批次</button>' : "") +
-      ((retryable && ["paused", "partial_failed", "completed"].includes(status)) ? '<button class="btn btn--primary btn--small" type="button" data-upgrade-action="retry-failed">重试失败节点</button>' : "") +
+      ((retryable && ["paused", "partial_failed", "failed", "completed"].includes(status)) ? '<button class="btn btn--primary btn--small" type="button" data-upgrade-action="retry-failed">重试失败节点</button>' : "") +
       '<button class="btn btn--secondary btn--small" type="button" data-upgrade-refresh="1">刷新状态</button>' +
       '<button class="btn btn--ghost btn--small" type="button" data-close-upgrade-progress>关闭</button>' +
     '</div>';
@@ -465,10 +475,11 @@ async function refreshUpgradeRollout() {
     upgradeUi.rollout = fresh;
     renderUpgradeProgress(fresh);
     renderUpgradeBanner();
-    if (["completed", "partial_failed", "cancelled"].includes(String(fresh.status || "").toLowerCase())) {
+    if (_UPGRADE_TERMINAL_ROLLOUT_STATES.has(String(fresh.status || "").toLowerCase())) {
       stopUpgradePoll();
       void loadUpgradePlan(true);
     }
+    if (typeof puRefreshCenterAgentsIfOpen === "function") puRefreshCenterAgentsIfOpen();
   } catch (_err) {
     // Keep the last rendered board; the next poll/SSE refresh will retry.
   }

@@ -597,6 +597,10 @@ async function refreshAll() {
       }
       return true;
     } catch (err) {
+      if (typeof isPlatformUpgradeActive === "function" && isPlatformUpgradeActive()) {
+        setHealthFailure("平台升级重启中，自动重连…");
+        return false;
+      }
       setHealthFailure(friendlyError(err));
       if (!state.lastRefreshErrorAt || Date.now() - state.lastRefreshErrorAt > 15000) {
         state.lastRefreshErrorAt = Date.now();

@@ -45,6 +45,17 @@ def build_system_router(
     def list_installer_packages() -> dict[str, Any]:
         return service.list_installer_packages()
 
+    @router.delete("/v1/system/installer-packages/{filename}", dependencies=admin_deps)
+    def delete_installer_package(
+        filename: str,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> Any:
+        actor_name = str(x_actor or "").strip() or "human"
+        try:
+            return service.delete_installer_package(filename, actor_name=actor_name)
+        except Exception as exc:
+            return _error_response(exc)
+
     @router.post("/v1/system/installer-packages/upload", dependencies=admin_deps)
     async def upload_installer_package(
         request: Request,

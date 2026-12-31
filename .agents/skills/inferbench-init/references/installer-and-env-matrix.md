@@ -93,6 +93,8 @@ canonical installer 安装时先校验完整 payload 与内嵌种子库（`agent
 ```bash
 # 远程 HTTP（零 CLI 等价）原地升级
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+curl -sS -X DELETE -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/system/installer-packages/inferbench-installer-x86_64-<old>.tar.gz"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
 curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \

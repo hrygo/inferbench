@@ -32,6 +32,7 @@ const EVENT_TYPE_META = {
   export_created: { label: "快照导出", cat: "export" },
   snapshot_imported: { label: "快照导入", cat: "export" },
   installer_package_uploaded: { label: "更新包上传", cat: "system" },
+  installer_package_deleted: { label: "删除平台更新包", cat: "system" },
   agent_package_uploaded: { label: "Agent 包上传", cat: "node" },
   platform_upgrade_started: { label: "平台升级启动", cat: "system" },
   platform_upgrade_finalized: { label: "平台升级完成", cat: "system" },

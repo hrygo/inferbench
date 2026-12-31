@@ -380,6 +380,7 @@ class ControlPlaneService:
                 allow_during_platform_upgrade=True,
             ),
             get_rollout_fn=self.get_upgrade_rollout,
+            agent_packages_fn=lambda: self.ssh_deployer.list_packages(),
             event_callback=self._publish_event,
         )
         self.upgrade_service = AgentUpgradeService(
@@ -395,6 +396,9 @@ class ControlPlaneService:
 
     def list_installer_packages(self) -> dict[str, Any]:
         return self.platform_upgrade.list_installer_packages()
+
+    def delete_installer_package(self, filename: str, *, actor_name: str = "human") -> dict[str, Any]:
+        return self.platform_upgrade.delete_installer_package(filename, actor_name=actor_name)
 
     async def save_installer_package_stream(
         self,

@@ -16,7 +16,7 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import AsyncIterable, Callable, Mapping
+from collections.abc import AsyncIterable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,47 @@ MAX_INSTALLER_SIZE_BYTES = 1024 * 1024 * 1024  # 1 GiB
 MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 ACTIVE_PLATFORM_UPGRADE_STATUSES = frozenset({"launching", "running", "restarting"})
 TERMINAL_PLATFORM_UPGRADE_STATUSES = frozenset({"succeeded", "failed", "rolled_back"})
+
+_INSTALLER_PHASE_MILESTONES: tuple[tuple[str, str, str], ...] = (
+    ("rolling back", "rolling_back", "升级未完成，正在自动回滚控制面与配置"),
+    ("All-in-One installation did not complete", "rolling_back", "安装中断，正在协同回滚控制面与本机 Agent"),
+    ("Extracting installer support files", "extracting", "正在解压安装脚本与辅助工具"),
+    ("Extracting runtime and application files", "extracting", "正在解压运行时与应用文件"),
+    ("Checking disk headroom", "preflight", "正在检查磁盘余量与在途任务门禁"),
+    ("Verifying Python runtime", "preflight", "正在校验便携 Python 运行时与依赖"),
+    ("Stopping the existing control plane", "backing_up", "正在停止旧控制面以采集静态快照"),
+    ("Capturing static SQLite", "backing_up", "正在备份 SQLite、配置与运行态文件"),
+    ("Publishing release and writing environment files", "installing", "正在切换新版本目录并写入环境配置"),
+    ("[1/3] Installing control plane", "installing", "正在安装新版控制面"),
+    ("Installing control plane...", "installing", "正在安装新版控制面"),
+    ("Starting control plane service", "restarting", "正在启动新版控制面服务"),
+    ("Waiting up to 60s for control plane health", "verifying", "正在等待新版控制面健康检查（≤ 60s）"),
+    ("[3/3] Verifying node registration", "verifying", "正在验收本机 Agent 注册与就绪状态"),
+    ("[2/3] Installing local agent", "seeding", "正在同步更新同宿本机 Agent"),
+    ("[finalize] Seeding versioned Agent bank", "seeding", "正在预置双架构 Agent 种子包并清理旧版本"),
+)
+
+_PHASE_ORDER: dict[str, int] = {
+    "launching": 0,
+    "extracting": 1,
+    "preflight": 2,
+    "backing_up": 3,
+    "installing": 4,
+    "restarting": 5,
+    "control_restarted_awaiting_finalize": 6,
+    "verifying": 7,
+    "seeding": 8,
+    "rolling_back": 9,
+}
+
+
+def _detect_installer_phase(line: str) -> tuple[str, str] | None:
+    """Map an installer stdout/stderr milestone line to ``(phase, detail_zh)``."""
+    text = str(line or "")
+    for needle, phase, detail in _INSTALLER_PHASE_MILESTONES:
+        if needle in text:
+            return phase, detail
+    return None
 
 
 class PlatformUpgradeError(Exception):
@@ -223,6 +264,7 @@ class PlatformUpgradeService:
         upgrade_readiness_fn: Callable[[], Mapping[str, Any]],
         trigger_agent_ota_fn: Callable[[Mapping[str, Any], str, str], tuple[dict[str, Any], bool]],
         get_rollout_fn: Callable[[str], dict[str, Any]] | None = None,
+        agent_packages_fn: Callable[[], Sequence[Mapping[str, Any]]] | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
         host_arch: str | None = None,
         max_package_bytes: int = MAX_INSTALLER_SIZE_BYTES,
@@ -240,6 +282,7 @@ class PlatformUpgradeService:
         self._upgrade_readiness_fn = upgrade_readiness_fn
         self._trigger_agent_ota_fn = trigger_agent_ota_fn
         self._get_rollout_fn = get_rollout_fn
+        self._agent_packages_fn = agent_packages_fn
         self._event_callback = event_callback
         self._host_arch = _normalize_host_arch(host_arch)
         self._max_package_bytes = max(1024, int(max_package_bytes))
@@ -340,6 +383,23 @@ class PlatformUpgradeService:
         rec["matches_host_arch"] = rec.get("arch") == self._host_arch
         return rec
 
+    def _preflight_snapshot(self) -> dict[str, Any]:
+        disk_free_bytes: int | None = None
+        disk_ok = True
+        try:
+            usage = self._disk_usage_fn(self.state_dir)
+            disk_free_bytes = int(getattr(usage, "free", 0))
+            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
+        except OSError:
+            disk_free_bytes = None
+            disk_ok = True
+        return {
+            "disk_free_bytes": disk_free_bytes,
+            "disk_required_bytes": self._min_free_disk_bytes,
+            "disk_ok": disk_ok,
+            "privilege_ok": self._check_privilege_cached(),
+        }
+
     def list_installer_packages(self) -> dict[str, Any]:
         packages: list[dict[str, Any]] = []
         if self.installer_dir.is_dir():
@@ -350,27 +410,57 @@ class PlatformUpgradeService:
                 if rec is not None:
                     packages.append(rec)
         packages.sort(key=lambda item: float(item.get("mtime") or 0.0), reverse=True)
-        disk_free_bytes: int | None = None
-        disk_ok = True
-        try:
-            usage = self._disk_usage_fn(self.state_dir)
-            disk_free_bytes = int(getattr(usage, "free", 0))
-            disk_ok = disk_free_bytes >= self._min_free_disk_bytes
-        except OSError:
-            disk_free_bytes = None
-            disk_ok = True
-        privilege_ok = self._check_privilege_cached()
         return {
             "packages": packages,
             "host_arch": self._host_arch,
             "current_version": __version__,
             "installer_dir": str(self.installer_dir),
-            "preflight": {
-                "disk_free_bytes": disk_free_bytes,
-                "disk_required_bytes": self._min_free_disk_bytes,
-                "disk_ok": disk_ok,
-                "privilege_ok": privilege_ok,
-            },
+            "preflight": self._preflight_snapshot(),
+        }
+
+    def delete_installer_package(self, filename: str, *, actor_name: str = "human") -> dict[str, Any]:
+        """Delete a stored All-in-One installer package unless actively used by an upgrade."""
+        raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
+        if not raw_name or raw_name != str(filename or "").strip() or INSTALLER_FILENAME_RE.fullmatch(raw_name) is None:
+            raise PlatformUpgradeError(
+                "INVALID_INSTALLER_FILENAME",
+                "Filename must match inferbench-installer-(x86_64|aarch64)-<version>.tar.gz",
+                status_code=422,
+            )
+        with self._lock:
+            cur_state = self._load_state()
+            if (
+                cur_state
+                and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                and str(cur_state.get("package_filename") or "") == raw_name
+            ):
+                raise PlatformUpgradeError(
+                    "INSTALLER_IN_USE",
+                    f"Installer package is currently used by active platform upgrade {cur_state.get('upgrade_id')}",
+                    status_code=409,
+                    hint="请等待当前平台升级完成后再删除该安装包。",
+                )
+            package_path = (self.installer_dir / raw_name).resolve()
+            if not package_path.is_file() or package_path.parent != self.installer_dir.resolve():
+                raise PlatformUpgradeError(
+                    "INSTALLER_NOT_FOUND",
+                    f"Installer package not found: {raw_name}",
+                    status_code=404,
+                )
+            size_bytes = int(package_path.stat().st_size)
+            package_path.unlink()
+            self._metadata_path(package_path).unlink(missing_ok=True)
+        self._emit(
+            "installer_package_deleted",
+            filename=raw_name,
+            freed_bytes=size_bytes,
+            actor=actor_name,
+        )
+        return {
+            "deleted": True,
+            "filename": raw_name,
+            "freed_bytes": size_bytes,
+            "preflight": self._preflight_snapshot(),
         }
 
     async def save_installer_package_stream(
@@ -613,7 +703,7 @@ class PlatformUpgradeService:
             ):
                 raise PlatformUpgradeError(
                     "CLUSTER_BUSY",
-                    "Control Plane has active experiments, deployments, or exports; wait until idle before upgrading",
+                    "Control Plane has active experiments, studies, rollback journals, deployments, or exports; wait until idle before upgrading",
                     status_code=409,
                 )
 
@@ -703,6 +793,12 @@ class PlatformUpgradeService:
     def _worker_fallback_path(self, upgrade_id: str) -> Path:
         return (self.state_dir / f".plat_worker_{upgrade_id}.fallback.json").resolve()
 
+    def _worker_progress_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f".plat_worker_{upgrade_id}.progress.json").resolve()
+
+    def _worker_log_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()
+
     def _is_worker_lock_held(self, upgrade_id: str) -> bool:
         lock_path = self._worker_lock_path(upgrade_id)
         if not lock_path.is_file():
@@ -782,9 +878,11 @@ class PlatformUpgradeService:
             "package_path": str(package_path.resolve()),
             "finalize_url": finalize_url,
             "token_file": str((self.state_dir / f".plat_token_{upgrade_id}").resolve()),
-            "log_file": str((self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()),
+            "log_file": str(self._worker_log_path(upgrade_id)),
             "lock_file": str(self._worker_lock_path(upgrade_id)),
             "fallback_file": str(self._worker_fallback_path(upgrade_id)),
+            "progress_file": str(self._worker_progress_path(upgrade_id)),
+            "phase_milestones": [list(item) for item in _INSTALLER_PHASE_MILESTONES],
             "tmp_base": str(tmp_base),
             "owner_uid": owner_uid,
             "owner_gid": owner_gid,
@@ -873,6 +971,16 @@ class PlatformUpgradeService:
             "    _chown_to_control_owner(tmp)\n"
             "    os.replace(tmp, fallback_file)\n"
             "    _chown_to_control_owner(fallback_file)\n\n"
+            "def _detect_phase(line: str) -> tuple[str, str] | None:\n"
+            "    for needle, phase, detail in CFG.get('phase_milestones') or ():\n"
+            "        if needle in line:\n"
+            "            return str(phase), str(detail)\n"
+            "    return None\n\n"
+            "def _write_progress(progress_file: Path, upgrade_id: str, phase: str, detail: str) -> None:\n"
+            "    try:\n"
+            "        _write_fallback(progress_file, {'upgrade_id': upgrade_id, 'phase': phase, 'phase_detail': detail, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})\n"
+            "    except OSError:\n"
+            "        pass\n\n"
             "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
             "    return (\n"
             "        'OK: coordinated rollback completed' in output_tail\n"
@@ -886,6 +994,7 @@ class PlatformUpgradeService:
             "    log_file = Path(str(CFG['log_file']))\n"
             "    lock_file = Path(str(CFG['lock_file']))\n"
             "    fallback_file = Path(str(CFG['fallback_file']))\n"
+            "    progress_file = Path(str(CFG['progress_file']))\n"
             "    tmp_base = Path(str(CFG['tmp_base']))\n"
             "    tmp_base.mkdir(parents=True, exist_ok=True)\n"
             "    try:\n"
@@ -911,6 +1020,7 @@ class PlatformUpgradeService:
             "    error_message = ''\n"
             "    installer_rc = 0\n"
             "    try:\n"
+            "        _write_progress(progress_file, upgrade_id, 'extracting', '正在解压安装脚本与辅助工具')\n"
             "        installer = _extract_unified_installer(package_path, workdir)\n"
             "        if installer is None:\n"
             "            status = 'failed'\n"
@@ -919,6 +1029,7 @@ class PlatformUpgradeService:
             "            with _open_private_log(log_file) as lf:\n"
             "                lf.write(error_message + '\\n')\n"
             "        else:\n"
+            "            last_phase = ('extracting', '正在解压安装脚本与辅助工具')\n"
             "            cmd: list[str] = []\n"
             "            if bool(CFG.get('use_sudo')):\n"
             "                cmd.extend(['sudo', '-n'])\n"
@@ -936,6 +1047,10 @@ class PlatformUpgradeService:
             "                for line in proc.stdout:\n"
             "                    lf.write(_redact(line, token))\n"
             "                    lf.flush()\n"
+            "                    detected = _detect_phase(line)\n"
+            "                    if detected is not None and detected != last_phase:\n"
+            "                        last_phase = detected\n"
+            "                        _write_progress(progress_file, upgrade_id, detected[0], detected[1])\n"
             "            installer_rc = proc.wait()\n"
             "            if installer_rc != 0:\n"
             "                status = 'failed'\n"
@@ -1017,6 +1132,10 @@ class PlatformUpgradeService:
             "            pass\n"
             "    try:\n"
             "        lock_file.unlink(missing_ok=True)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    try:\n"
+            "        progress_file.unlink(missing_ok=True)\n"
             "    except OSError:\n"
             "        pass\n"
             "    try:\n"
@@ -1357,6 +1476,62 @@ class PlatformUpgradeService:
 
             return self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
 
+    def _read_live_log_tail(self, upgrade_id: str, *, max_chars: int = 4000) -> str:
+        if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
+            return ""
+        log_path = self._worker_log_path(upgrade_id)
+        try:
+            if not log_path.is_file():
+                return ""
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(log_path), flags)
+            try:
+                size = os.fstat(fd).st_size
+                if size > 16384:
+                    os.lseek(fd, size - 16384, os.SEEK_SET)
+                raw = os.read(fd, 16384)
+            finally:
+                os.close(fd)
+            return raw.decode("utf-8", errors="replace")[-max_chars:]
+        except OSError:
+            return ""
+
+    def _read_progress_overlay(self, upgrade_id: str) -> dict[str, str] | None:
+        if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
+            return None
+        prog_path = self._worker_progress_path(upgrade_id)
+        if not prog_path.is_file():
+            return None
+        try:
+            raw = json.loads(prog_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, dict) or str(raw.get("upgrade_id") or "") != upgrade_id:
+            return None
+        phase = str(raw.get("phase") or "").strip()
+        detail = str(raw.get("phase_detail") or "").strip()
+        if not phase:
+            return None
+        return {"phase": phase, "phase_detail": detail}
+
+    def _current_agent_seed_arches(self, expected_version: str) -> list[str]:
+        if self._agent_packages_fn is None:
+            return []
+        try:
+            packages = list(self._agent_packages_fn() or ())
+        except Exception:
+            return []
+        target = str(expected_version or __version__).strip().lstrip("v")
+        arches: set[str] = set()
+        for pkg in packages:
+            if not isinstance(pkg, Mapping):
+                continue
+            pkg_ver = str(pkg.get("inferbench_version") or pkg.get("version") or "").strip().lstrip("v")
+            arch = _normalize_host_arch(str(pkg.get("arch") or ""))
+            if arch and (not target or pkg_ver == target):
+                arches.add(arch)
+        return sorted(arches)
+
     def get_platform_upgrade_status(self) -> dict[str, Any]:
         with self._lock:
             state = self._load_state()
@@ -1371,16 +1546,39 @@ class PlatformUpgradeService:
                     if timed_out is not None:
                         state = timed_out
         if not state:
-            return {
+            idle_res: dict[str, Any] = {
                 "status": "idle",
                 "active": False,
                 "current_version": __version__,
                 "host_arch": self._host_arch,
+                "live_output_tail": "",
             }
+            if self._agent_packages_fn is not None:
+                idle_res["agent_seed_arches"] = self._current_agent_seed_arches(__version__)
+            return idle_res
         result = dict(state)
-        result["active"] = str(result.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+        is_active = str(result.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+        result["active"] = is_active
         result["current_version"] = __version__
         result["host_arch"] = self._host_arch
+        upgrade_id = str(result.get("upgrade_id") or "").strip()
+        if is_active and upgrade_id:
+            prog = self._read_progress_overlay(upgrade_id)
+            if prog is not None:
+                cur_phase = str(result.get("phase") or "launching")
+                prog_phase = prog["phase"]
+                if cur_phase == "control_restarted_awaiting_finalize":
+                    if _PHASE_ORDER.get(prog_phase, -1) > _PHASE_ORDER["control_restarted_awaiting_finalize"]:
+                        result["phase"] = prog_phase
+                        result["phase_detail"] = prog["phase_detail"]
+                else:
+                    result["phase"] = prog_phase
+                    result["phase_detail"] = prog["phase_detail"]
+        live_tail = self._read_live_log_tail(upgrade_id)
+        result["live_output_tail"] = live_tail or str(result.get("output_tail") or "")[-4000:]
+        if self._agent_packages_fn is not None:
+            seed_ver = str(result.get("new_version") or result.get("target_version") or __version__)
+            result["agent_seed_arches"] = self._current_agent_seed_arches(seed_ver)
         rollout_id = str(result.get("rollout_id") or "").strip()
         if rollout_id and self._get_rollout_fn is not None:
             try:

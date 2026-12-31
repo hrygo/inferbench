@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **HTTP-first 单真源与零 CLI 解耦**：Skills 以 Remote HTTP API 为唯一控制面契约（`tool_contract.json` + 纯文本 `inferbench-agent-skills-<version>.zip`，不含 `.whl` 或二进制）。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**25 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、27 个原子实验（11 大类）、9 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **116 个 Control Plane 工具**（`tools` 106 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
+当前代码面：**25 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、27 个原子实验（11 大类）、9 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **117 个 Control Plane 工具**（`tools` 107 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
 
 ## 1. 技能矩阵与职责边界（11 Skills）
 
@@ -105,9 +105,9 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（116 个工具全量映射）
+## 5. 工具契约（117 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **106 个 `tools` + 10 个 `node_deploy_tools` = 116 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **107 个 `tools` + 10 个 `node_deploy_tools` = 117 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
 ### 5.1 `tools`（106 个）
 
@@ -201,6 +201,7 @@ inferbench-operator（Agent-First 主控编排）
 | `get_upgrade_readiness` | `GET /v1/system/upgrade-readiness` | 管理员 | `inferbench-init` |
 | `list_installer_packages` | `GET /v1/system/installer-packages` | 管理员 | `inferbench-init` |
 | `upload_installer_package` | `POST /v1/system/installer-packages/upload` | 管理员 | `inferbench-init` |
+| `delete_installer_package` | `DELETE /v1/system/installer-packages/{filename}` | 管理员 | `inferbench-init` |
 | `start_platform_upgrade` | `POST /v1/system/platform-upgrade` | 管理员 | `inferbench-init` |
 | `get_platform_upgrade_status` | `GET /v1/system/platform-upgrade/status` | 管理员 | `inferbench-init` |
 | `compare_mirror_batches` | `GET /v1/mirrors/compare` | 个人 Token | `inferbench-observability` |
