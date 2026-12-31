@@ -240,6 +240,21 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                         joined,
                         f"{label} rollup plan regressed to full table scan:\n{joined}",
                     )
+                    inst_idx = next(
+                        (i for i, line in enumerate(details) if "MATERIALIZE inst_agg" in line),
+                        len(details),
+                    )
+                    scalar_joined = "\n".join(details[:inst_idx])
+                    self.assertNotIn(
+                        "TEMP B-TREE FOR ORDER BY",
+                        scalar_joined,
+                        f"{label} scalar rollup plan regressed to TEMP B-TREE ORDER BY:\n{scalar_joined}",
+                    )
+                    self.assertNotIn(
+                        "TEMP B-TREE FOR LAST",
+                        scalar_joined,
+                        f"{label} scalar rollup plan regressed to TEMP B-TREE LAST:\n{scalar_joined}",
+                    )
 
                 idle_joined = "\n".join(plan_del_idle)
                 self.assertIn("idx_node_telemetry_raw_idle_ts", idle_joined)
@@ -974,6 +989,114 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                 self.assertEqual(int(svc.fleet_observer._last_samples["node-order"].ts_ns or 0), newer_hb_ts)
             finally:
                 svc.shutdown()
+
+    def test_rollup_mixed_scalar_multi_instance_and_malformed_json_equivalence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "telemetry_mixed.db"
+            store = SqliteTelemetryStore(db_path)
+            try:
+                base_ns = (1_700_600_000 * NS_PER_SEC // NS_PER_15M) * NS_PER_15M
+                step_ns = 5 * NS_PER_SEC
+                node_id = "node-mixed-01"
+                ep_url = "http://127.0.0.1:30000/metrics"
+                # Insert 8 rows within one 1m/15m bucket mixing scalar, NULLs, reset, multi-instance,
+                # malformed JSON ('{bad-json'), and non-array JSON ('{}').
+                # Scalar path (per_instance_json not a JSON array):
+                #   t=0s  ('[]'):       ret=10, prompt=100, gen=1000, status='ok'
+                #   t=5s  ('[]'):       ret=NULL, prompt=NULL, gen=1500, status='error'
+                #   t=10s ('{bad-json'):ret=14, prompt=400, gen=NULL, status='ok'
+                #   t=15s ('{}'):       ret=2,  prompt=200, gen=2500, status='ok'
+                #   Scalar deltas:
+                #     ret:    (10->14)=+4, (14->2)=reset=>0 => 4
+                #     prompt: (100->400)=+300, (400->200)=reset=>0 => 300 (prompt_cnt=2)
+                #     gen:    (1000@0s->1500@5s)=+500 (100 tok/s),
+                #             (1500@5s->2500@15s)=+1000 (100 tok/s) => 1500 (span 0s..15s)
+                # Multi-instance path (per_instance_json is JSON array):
+                #   t=20s ([ep: ret=5, prompt=1000, gen=5000]): first point, no delta
+                #   t=25s ([ep: ret=7, prompt=1600, gen=6000]): ret +2, prompt +600, gen +1000 (200 tok/s), status='degraded'
+                #   t=30s ([ep: ret=7, prompt=2200, gen=7500]): ret +0, prompt +600, gen +1500 (300 tok/s), status='ok'
+                #   t=35s ('[]'):       ret=2, prompt=200, gen=2500 -> same as t=15s => +0 deltas (extends gen span to 35s)
+                # Combined:
+                #   sample_count=8, error_samples=2
+                #   ret_delta = 4 + 2 = 6
+                #   prompt_delta = 300 + 1200 = 1500
+                #   gen_delta = 1500 + 2500 = 4000
+                #   active gen span: min_prev=0s, max_curr=35s => avg = round(4000/35, 3) = 114.286
+                #   max_step_tok_s = max(100, 300, 114.286) = 300.0
+                rows = [
+                    (0, 10, 100, 1000, "ok", "[]"),
+                    (5, None, None, 1500, "error", "[]"),
+                    (10, 14, 400, None, "ok", "{bad-json"),
+                    (15, 2, 200, 2500, "ok", "{}"),
+                    (
+                        20,
+                        5,
+                        1000,
+                        5000,
+                        "ok",
+                        f'[{{"metrics_url":"{ep_url}","retracted_total":5,"prompt_tokens_total":1000,"generation_tokens_total":5000}}]',
+                    ),
+                    (
+                        25,
+                        7,
+                        1600,
+                        6000,
+                        "degraded",
+                        f'[{{"metrics_url":"{ep_url}","retracted_total":7,"prompt_tokens_total":1600,"generation_tokens_total":6000}}]',
+                    ),
+                    (
+                        30,
+                        7,
+                        2200,
+                        7500,
+                        "ok",
+                        f'[{{"metrics_url":"{ep_url}","retracted_total":7,"prompt_tokens_total":2200,"generation_tokens_total":7500}}]',
+                    ),
+                    (35, 2, 200, 2500, "ok", "[]"),
+                ]
+                with store._pool.write_tx() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO node_runtime_snapshot (node_id, ts_ns, updated_at, last_synced_ts_ns)
+                        VALUES (?, ?, '2026-12-31T00:00:00+00:00', ?)
+                        """,
+                        (node_id, base_ns, base_ns + 35 * NS_PER_SEC),
+                    )
+                    conn.executemany(
+                        """
+                        INSERT INTO node_telemetry_raw (
+                            node_id, ts_ns, vendor, source_mode,
+                            hbm_peak_pct, cpu_util_pct,
+                            engine_retracted_total, engine_prompt_tokens_total, engine_generation_tokens_total,
+                            collector_status, per_instance_json
+                        ) VALUES (?, ?, 'hygon', 'idle', 50.0, 20.0, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            (node_id, base_ns + sec * NS_PER_SEC, ret, prompt, gen, status, pj)
+                            for sec, ret, prompt, gen, status, pj in rows
+                        ],
+                    )
+                _ = step_ns
+                store.run_rollup_and_retention(now_ns=base_ns + NS_PER_MIN)
+
+                for gran, span in (("1m", NS_PER_MIN), ("15m", NS_PER_15M)):
+                    res = store.query_node_telemetry(
+                        node_id,
+                        since_ts_ns=base_ns,
+                        until_ts_ns=base_ns + span - 1,
+                        granularity=gran,
+                    )["samples"]
+                    self.assertEqual(len(res), 1, f"{gran} expected 1 bucket")
+                    bucket = res[0]
+                    self.assertEqual(bucket["sample_count"], 8)
+                    self.assertEqual(bucket["error_samples"], 2)
+                    self.assertEqual(bucket["engine_retracted_delta"], 6)
+                    self.assertEqual(bucket["engine_prompt_tokens_delta"], 1500)
+                    self.assertEqual(bucket["engine_generation_tokens_delta"], 4000)
+                    self.assertAlmostEqual(bucket["engine_output_tok_s_avg"], round(4000.0 / 35.0, 3), places=3)
+                    self.assertAlmostEqual(bucket["engine_output_tok_s_max"], 300.0, places=3)
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
