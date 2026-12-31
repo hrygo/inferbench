@@ -139,7 +139,9 @@
         "abort_study",
         "record_study_waiver",
         "list_study_waivers",
+        "list_scoring_presets",
         "get_study_scorecard",
+        "simulate_study_scorecard",
         "select_study_winner",
         "assemble_study_finals",
         "start_study_s4",
@@ -1913,6 +1915,16 @@
       "description": "List Study waivers"
     },
     {
+      "name": "list_scoring_presets",
+      "method": "GET",
+      "path": "/v1/scoring-presets",
+      "skill": "inferbench-study",
+      "description": "List Scorecard v2 scenario presets with optional workload-aware recommendation",
+      "query_params": {
+        "atoms": "optional comma-separated workload atom IDs for recommendation"
+      }
+    },
+    {
       "name": "get_study_scorecard",
       "method": "GET",
       "path": "/v1/studies/{study_id}/scorecard",
@@ -1922,6 +1934,38 @@
         "baseline_arm_ref": "optional arm ref override",
         "stage_filter": "optional stage filter",
         "pareto_axes": "comma-separated metric:direction pairs"
+      }
+    },
+    {
+      "name": "simulate_study_scorecard",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/scorecard/simulate",
+      "skill": "inferbench-study",
+      "description": "Stateless read-only What-If Scorecard v2 simulation without mutating the locked Study policy",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "scoring_policy": {
+            "type": "object",
+            "description": "Preset shorthand or full ScoringPolicy override for simulation"
+          },
+          "baseline_arm_ref": {
+            "type": "string"
+          },
+          "stage_filter": {
+            "type": "string"
+          },
+          "pareto_axes": {
+            "type": "array"
+          },
+          "scoring_metric_basis": {
+            "type": "string",
+            "enum": [
+              "full_span",
+              "steady_state"
+            ]
+          }
+        }
       }
     },
     {

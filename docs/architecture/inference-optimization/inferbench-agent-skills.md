@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **HTTP-first 单真源与零 CLI 解耦**：Skills 以 Remote HTTP API 为唯一控制面契约（`tool_contract.json` + 纯文本 `inferbench-agent-skills-<version>.zip`，不含 `.whl` 或二进制）。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**25 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、27 个原子实验（11 大类）、9 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **116 个 Control Plane 工具**（`tools` 106 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
+当前代码面：**25 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、27 个原子实验（11 大类）、9 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **118 个 Control Plane 工具**（`tools` 108 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
 
 ## 1. 技能矩阵与职责边界（11 Skills）
 
@@ -43,7 +43,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | `GET /v1/agent/manifest` | 服务版本、协议、`content_sha256`/`bundle_digest`/`etag`、skills 索引（含每技能 `sha256`）、`files_sha256` 与 `sync` 元信息（支持 `If-None-Match` → `304`） |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的运行时 AGENTS.md 内容（源 `.agents/AGENTS.md`） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 116 工具契约 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 118 工具契约 |
 | `GET /v1/agent/bundle` | 运行时 `AGENTS.md`、全部 11 个 skills、`tool_contract.json` 与 `manifest.json` 的纯文本 zip 包（带版本号文件名、`ETag`/`If-None-Match` → `304`） |
 
 ### 2.0 版本感知与自动同步协议
@@ -70,7 +70,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 ### 2.1 多臂 Study 控制面工具
 
-路线 `/v1/studies` 提供 21 个 HTTP 工具。其中 **8 个工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study`）接受普通个人 Token；其余 **13 个生命周期变更工具**采用 **Owner-or-Admin** 权限（仅 Study 创建人或管理员可操作）。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记同时支持 **JSON body**（`{"validate": true}`）与 query 参数。`confirm` 启动 `StudyScheduler` 自动调度，`resume` 支持 `confirm_mode="live_reprobe"` 免手抄切臂、`gate_token` 回调与对象数组 `approved_wave_arms`；`get_study` 返回 `paused_reason` 与 `adoption_portal_configured`；`scorecard` 输出 3 级 CI（`n>=3` Bootstrap 95% CI、`n=2` 极差、`n=1` 点估计）与按原子分解。定向导出 `inferbench.mirror.v2` 后，可通过 `/v1/mirrors/batches/{batch_id}/studies*` 在隔离只读库查阅冻结对照报告。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
+路线 `/v1/studies` 与 `/v1/scoring-presets` 提供 23 个 HTTP 工具。其中 **10 个工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`list_scoring_presets`、`get_study_scorecard`、`simulate_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study`）接受普通个人 Token；其余 **13 个生命周期变更工具**采用 **Owner-or-Admin** 权限（仅 Study 创建人或管理员可操作）。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记同时支持 **JSON body**（`{"validate": true}`）与 query 参数。`confirm` 启动 `StudyScheduler` 自动调度，`resume` 支持 `confirm_mode="live_reprobe"` 免手抄切臂、`gate_token` 回调与对象数组 `approved_wave_arms`；`get_study` 返回 `paused_reason` 与 `adoption_portal_configured`；`scorecard` 支持 Scorecard v2 无秩反转锚定效用打分（6 大场景预设、动态 Goodput SLO、Holm-Bonferroni 校正、6 类裁决、4 级证据等级）及 3 级 CI 与按原子分解，并可通过 `POST /v1/studies/{study_id}/scorecard/simulate` 做无状态只读 What-If 试算。定向导出 `inferbench.mirror.v2` 后，可通过 `/v1/mirrors/batches/{batch_id}/studies*` 在隔离只读库查阅冻结对照报告。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
 
 ## 3. Web UI 视图（含 `#offline` 工作台）↔ Agent-First 并行对照
 
@@ -78,7 +78,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 |---|---|---|
 | `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`get_observability_overview`、`list_nodes`、`list_experiments`、`list_observability_events`、`get_upgrade_readiness`、`list_installer_packages`、`upload_installer_package`、`start_platform_upgrade`、`get_platform_upgrade_status` |
 | `compose`（单次压测 · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `list_atoms`、`probe_node_models`、`compose_experiment`、`plan_experiment` |
-| `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个工具（完整权限与字段见第 5.1 节与 `tool_contract.json`） |
+| `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 与 `/v1/scoring-presets` 系列 23 个工具（完整权限与字段见第 5.1 节与 `tool_contract.json`） |
 | `runs`（实验记录 · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `list_experiments`、`get_experiment`、`confirm_experiment`、`abort_experiment`、`get_run`、`get_run_environment`、`get_run_telemetry`、`get_job`、`wait_job`、`create_export`、`get_export`、`download_export` |
 | `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `list_nodes`、`register_node`、`probe_node_models`、`collect_preflight`、`get_bootstrap_command`、`list_agent_packages`、`upload_agent_package`、`test_node_ssh`、`deploy_node_agent`、`get_node_agent_deploy`、`cancel_node_agent_deploy`、`create_enrollment_code`、`list_enrollment_codes`、`revoke_enrollment_code`、`delete_node`、`plan_agent_upgrades`、`create_upgrade_rollout`、`list_upgrade_rollouts`、`get_upgrade_rollout`、`upgrade_rollout_action`、`get_node_observability`、`get_node_telemetry`、`probe_node_processes`、`start_node_sampler`、`stop_node_sampler`、`flush_node_cache` |
 | `services`（推理服务 · 算力资源） | `inferbench-topology` / `inferbench-operator` | `list_services`、`get_service`、`create_service`、`update_service`、`delete_service`、`sync_services`、`rediscover_service`、`flush_service_cache` |
@@ -105,11 +105,11 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（116 个工具全量映射）
+## 5. 工具契约（118 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **106 个 `tools` + 10 个 `node_deploy_tools` = 116 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **108 个 `tools` + 10 个 `node_deploy_tools` = 118 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
-### 5.1 `tools`（106 个）
+### 5.1 `tools`（108 个）
 
 | 工具名 | HTTP | 权限 | 归属 Skill |
 |---|---|---|---|
@@ -186,7 +186,9 @@ inferbench-operator（Agent-First 主控编排）
 | `abort_study` | `POST /v1/studies/{study_id}/abort` | 创建人/管理员 | `inferbench-study` |
 | `record_study_waiver` | `POST /v1/studies/{study_id}/waivers` | 创建人/管理员 | `inferbench-study` |
 | `list_study_waivers` | `GET /v1/studies/{study_id}/waivers` | 个人 Token | `inferbench-study` |
+| `list_scoring_presets` | `GET /v1/scoring-presets` | 个人 Token | `inferbench-study` |
 | `get_study_scorecard` | `GET /v1/studies/{study_id}/scorecard` | 个人 Token | `inferbench-study` |
+| `simulate_study_scorecard` | `POST /v1/studies/{study_id}/scorecard/simulate` | 个人 Token | `inferbench-study` |
 | `select_study_winner` | `POST /v1/studies/{study_id}/tracks/{track_ref}/select-winner` | 创建人/管理员 | `inferbench-study` |
 | `assemble_study_finals` | `POST /v1/studies/{study_id}/finals` | 创建人/管理员 | `inferbench-study` |
 | `start_study_s4` | `POST /v1/studies/{study_id}/s4` | 创建人/管理员 | `inferbench-study` |

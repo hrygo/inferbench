@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.routing_policy import DPRoutingPolicy
+from inferbench.domain.scoring_policy import ScoringPolicy
 
 
 def utc_now() -> str:
@@ -389,6 +390,7 @@ class Study:
     common_invariants: dict[str, Any] = field(default_factory=dict)
     suite_spec: StudySuiteSpec = field(default_factory=StudySuiteSpec)
     guardrail_policy: GuardrailPolicy = field(default_factory=GuardrailPolicy)
+    scoring_policy: ScoringPolicy | None = None
     comparability_policy: ComparabilityPolicy = field(default_factory=ComparabilityPolicy)
     pareto_axes: list[ParetoAxisSpec] = field(default_factory=list)
     final_verdict_type: StudyFinalVerdict = StudyFinalVerdict.PENDING
@@ -414,6 +416,7 @@ class Study:
             v = getattr(self, f.name)
             out[f.name] = _j(v)
         out["suite_checksum"] = self.suite_checksum
+        out["scoring_policy_sha256"] = self.scoring_policy.policy_sha256 if self.scoring_policy is not None else None
         return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Study:
@@ -433,6 +436,7 @@ class Study:
             common_invariants=dict(d.get("common_invariants") or {}),
             suite_spec=StudySuiteSpec.from_dict(d.get("suite_spec")),
             guardrail_policy=GuardrailPolicy.from_dict(d.get("guardrail_policy")),
+            scoring_policy=ScoringPolicy.from_dict(d["scoring_policy"]) if d.get("scoring_policy") else None,
             comparability_policy=ComparabilityPolicy(**{k: v for k, v in dict(d.get("comparability_policy") or {}).items() if k in {f.name for f in fields(ComparabilityPolicy)}}),
             pareto_axes=[ParetoAxisSpec.from_dict(x) for x in (d.get("pareto_axes") or [])],
             final_verdict_type=StudyFinalVerdict(str(d.get("final_verdict_type", "PENDING"))),
@@ -590,12 +594,18 @@ class StudyScorecard:
     ci_status: str = "not_available"
     verdict_detail: dict[str, Any] = field(default_factory=dict)
     per_atom_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    scoring_policy: dict[str, Any] | None = None
+    scoring_summary: dict[str, Any] = field(default_factory=dict)
+    is_simulation: bool = False
     def to_dict(self) -> dict[str, Any]:
         return {
             "study_id": self.study_id, "baseline_arm_id": self.baseline_arm_id, "rows": list(self.rows),
             "comparability": list(self.comparability), "pareto_views": list(self.pareto_views),
             "final_verdict": self.final_verdict, "ci_status": self.ci_status, "verdict_detail": dict(self.verdict_detail),
             "per_atom_breakdown": list(self.per_atom_breakdown),
+            "scoring_policy": dict(self.scoring_policy) if self.scoring_policy is not None else None,
+            "scoring_summary": dict(self.scoring_summary),
+            "is_simulation": bool(self.is_simulation),
         }
     def __getitem__(self, key: str) -> Any:
         return self.to_dict()[key]

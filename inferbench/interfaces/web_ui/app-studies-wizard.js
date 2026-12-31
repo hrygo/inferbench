@@ -321,6 +321,7 @@
       const rKey = String(btn.dataset.recipeAtoms || "").split(",").filter(Boolean).sort().join(",");
       btn.classList.toggle("is-active", Boolean(keyNow && rKey && keyNow === rKey));
     });
+    if (globalScope.InferBenchStudyScoring && globalScope.InferBenchStudyScoring.onAtomsChanged) globalScope.InferBenchStudyScoring.onAtomsChanged(ids);
   }
 
   function filterAtomCatalog(query) {
@@ -596,6 +597,9 @@
       tracks,
     };
     if (atoms.length) spec.suite_spec = { atoms, replicates: reps };
+    if (globalScope.InferBenchStudyScoring && globalScope.InferBenchStudyScoring.buildScoringPolicyFromWizard) {
+      spec.scoring_policy = globalScope.InferBenchStudyScoring.buildScoringPolicyFromWizard(studyUi);
+    }
     return spec;
   }
 
@@ -720,6 +724,9 @@
     ];
     const initMode = o.topology_mode || "two_arm_ab";
     clr("sc-mode", initMode);
+    if (globalScope.InferBenchStudyScoring && globalScope.InferBenchStudyScoring.resetWizardScoringPolicy) {
+      globalScope.InferBenchStudyScoring.resetWizardScoringPolicy(studyUi, o.atoms || ["baseline_smoke"]);
+    }
     return initMode;
   }
 

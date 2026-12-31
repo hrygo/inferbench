@@ -15,14 +15,16 @@ function _renderOfflineStudyDetailDom(detailEl, study, card, studyId) {
   const meta = r ? r.studyStatusMeta(study.status) : { label: study.status || "—", tone: "draft" };
   const srcBadge = card && card.source === "snapshot" ? "记分卡快照" : "镜像本地回算";
   const l1 = r && r.renderStudyL1BannerHtml ? r.renderStudyL1BannerHtml(card, study, { readonlyMirror: true }) : "";
+  const scApi = typeof InferBenchStudyScoring !== "undefined" ? InferBenchStudyScoring : null;
+  const polBar = scApi && scApi.isV2Card && scApi.isV2Card(card) ? scApi.renderPolicyBarAndSandboxHtml(card, study, { readonlyMirror: true }) : "";
   const dual = c && c.renderStudyParetoSvgHtml ? c.renderStudyParetoSvgHtml(card) : "";
-  const sc = r && r.renderStudyScorecardHtml ? r.renderStudyScorecardHtml(card, { atomCatalog: cat }) : "";
+  const sc = r && r.renderStudyScorecardHtml ? r.renderStudyScorecardHtml(card, { atomCatalog: cat, readonlyMirror: true }) : "";
   const tracks = r && r.renderStudyTracksHtml ? r.renderStudyTracksHtml(study, [], false, { readonlyMirror: true, atomCatalog: cat }) : "";
   detailEl.innerHTML =
     '<div class="off-detail-head"><div class="off-detail-title"><h4>' + _offEsc(study.name || studyId) + '</h4>' +
     '<span class="status-pill" data-tone="' + _offEsc(meta.tone) + '">' + _offEsc(meta.label) + '</span>' +
     '<span class="off-status-pill off-status-pill--accent"><i class="off-status-dot"></i>离线只读 · ' + _offEsc(srcBadge) + '</span></div></div>' +
-    l1 + dual + '<div style="margin-top:12px;">' + sc + '</div>' +
+    l1 + polBar + dual + '<div style="margin-top:12px;">' + sc + '</div>' +
     '<div style="margin-top:14px;">' + tracks + '</div>';
 }
 

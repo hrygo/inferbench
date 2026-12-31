@@ -113,7 +113,7 @@ Study 创建为 `DRAFT` 后，**未经用户再次明确确认，不得自动发
 3. **切臂 / 波次门禁恢复**：进入 `WAITING_GATE` 后，先从 `GET /v1/studies/{study_id}` 查看可操作的 `paused_reason`：
    - **免手抄现场重探放行（推荐）**：`POST /v1/studies/{study_id}/resume` 传 `{"confirm_mode": "live_reprobe", "expected_fingerprint_ack": "<fp>"}`（CLI：`inferbench study resume --study <id> --manual-confirm`），由后端现场核验端点与参数指纹后直接放行。
    - **传统令牌握手 / 波次审批**：也可传签名 `token`（或请求头 `X-Gate-Token`）或对象数组 `approved_wave_arms`。异常处理使用 `retry-arm` / `skip-arm` / `waivers`（支持 `auto_resume: true` 自动恢复调度） / `abort`。
-4. **记分卡与晋级决策**：`GET /v1/studies/{study_id}/scorecard`（含 3 级 CI 与按原子分解 `per_atom`）→ `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`；需先检查 `GET /v1/studies/{study_id}` 的 `adoption_portal_configured`，未配置外部发布门户时仅做 Phase 1 本地封存或导出离线镜像）→ 异常时一键 `rollback`。
+4. **记分卡与晋级决策**：`GET /v1/scoring-presets`（含按负载 `atoms` 推荐与 6 大场景预设）→ `GET /v1/studies/{study_id}/scorecard`（支持 Scorecard v2 无秩反转效用分、动态 Goodput SLO、Holm-Bonferroni 校正、6 类裁决、4 级证据等级、3 级 CI 与 `per_atom`；事后可用只读 `POST /v1/studies/{study_id}/scorecard/simulate` 做 What-If 试算，绝不改写锁定策略）→ `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`；需先检查 `GET /v1/studies/{study_id}` 的 `adoption_portal_configured`，未配置外部发布门户时仅做 Phase 1 本地封存或导出离线镜像）→ 异常时一键 `rollback`。
 5. **Study 定向离线镜像闭环**：导出 `POST /v1/mirrors/export`（`{"mode": "studies", "study_ids": ["<study_id>"]}`）→ 同实例一键暂存 `POST /v1/mirrors/import/stage?export_id=<export_id>`（或跨环境 `--data-binary` 上传）+ `/commit` → 在隔离只读端点 `GET /v1/mirrors/batches/{batch_id}/studies*` 查看冻结对照报告（归属 `$inferbench-observability`）。
 6. **Web UI 闭环协同**：所有通过本技能创建的 `DRAFT` 与状态变更都会实时同步至 Web UI 的 **A/B/N 对照（`studies`）** 工作台（4 阶段闭环进度条、待审批门禁卡片、按臂内联操作与记分卡/帕累托图），支持在对话与 Web 控制台之间无缝接力。
 

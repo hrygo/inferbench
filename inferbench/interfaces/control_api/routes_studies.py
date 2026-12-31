@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover
 
 from inferbench.application.study_scheduler import compute_paused_reason
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer
+from inferbench.domain.scoring_policy import list_scoring_presets
 from inferbench.domain.study import StudyStatus, StudyTopologyMode
 from inferbench.interfaces.control_api.routes_studies_helpers import (
     _fail,
@@ -423,6 +424,13 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         except Exception as exc:
             _fail(exc)
 
+    @router.get("/v1/scoring-presets")
+    def get_scoring_presets(
+        atoms: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        atom_list = [a.strip() for a in str(atoms or "").split(",") if a.strip()]
+        return list_scoring_presets(atom_list or None)
+
     @router.get("/v1/studies/{study_id}/scorecard")
     def scorecard(
         study_id: str,
@@ -436,6 +444,33 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 baseline_arm_ref=baseline_arm_ref,
                 stage_filter=stage_filter,
                 pareto_axes=_pareto_axes(pareto_axes),
+            )
+        except Exception as exc:
+            _fail(exc)
+
+    @router.post("/v1/studies/{study_id}/scorecard/simulate")
+    def simulate_scorecard(
+        study_id: str,
+        body: dict[str, Any] | None = Body(default=None),  # noqa: B008
+    ) -> dict[str, Any]:
+        try:
+            data = _json_body(body)
+            raw_axes = data.get("pareto_axes")
+            parsed_axes = _pareto_axes(raw_axes if isinstance(raw_axes, str) else None)
+            if isinstance(raw_axes, list):
+                from inferbench.domain.study import ParetoAxisSpec
+
+                parsed_axes = [
+                    ParetoAxisSpec.from_dict(x) if isinstance(x, dict) else ParetoAxisSpec(metric=str(x))
+                    for x in raw_axes
+                ]
+            return service.study_service.scorecard_simulate(
+                study_id,
+                scoring_policy=data.get("scoring_policy") or data.get("policy"),
+                baseline_arm_ref=data.get("baseline_arm_ref"),
+                stage_filter=data.get("stage_filter"),
+                pareto_axes=parsed_axes,
+                scoring_metric_basis=data.get("scoring_metric_basis"),
             )
         except Exception as exc:
             _fail(exc)

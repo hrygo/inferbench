@@ -104,4 +104,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 - 端到端无 UI 场景剧本与 9 视图 Web UI（含 `#offline`）↔ HTTP API 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 116 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 118 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

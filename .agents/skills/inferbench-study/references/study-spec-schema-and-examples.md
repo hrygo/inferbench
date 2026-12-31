@@ -206,9 +206,9 @@ tracks:
 
 ---
 
-## 3. 21 个 Study 工具双轨速查表（HTTP API / 本地 CLI）
+## 3. 23 个 Study 工具双轨速查表（HTTP API / 本地 CLI）
 
-> **权限说明**：`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study` 接受普通个人 Token；其余 13 个生命周期变更操作（`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）仅限 Study 创建人（Owner）或管理员（`is_admin=true` / `INFERBENCH_CLUSTER_TOKEN`）。
+> **权限说明**：`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`list_scoring_presets`、`get_study_scorecard`、`simulate_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study` 接受普通个人 Token；其余 13 个生命周期变更操作（`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）仅限 Study 创建人（Owner）或管理员（`is_admin=true` / `INFERBENCH_CLUSTER_TOKEN`）。
 
 | 阶段 | `tool_contract.json` 工具名 | HTTP 路由 | `inferbench study` | 关键头 / 说明 |
 |---|---|---|---|---|
@@ -223,7 +223,9 @@ tracks:
 | 重试 / 跳过 | `retry_study_arm` / `skip_study_arm` | `POST /v1/studies/{id}/arms/{ref}/retry\|skip` | `retry-arm` / `skip-arm` | 需 `If-Match` |
 | 中止 | `abort_study` | `POST /v1/studies/{id}/abort` | `abort --study <id> --reason <r>` | 释放租约并取消活跃 Run |
 | 豁免 | `record_study_waiver` / `list_study_waivers` | `POST\|GET /v1/studies/{id}/waivers` | `waiver add\|list` | 4 枚举；支持 `auto_resume=true` 自动恢复调度 |
-| 记分卡 | `get_study_scorecard` | `GET /v1/studies/{id}/scorecard` | `scorecard --study <id> --format html --out f.html` | K 臂对比、3 级 CI（`n>=3` Bootstrap）、`per_atom` 与 Pareto |
+| 打分预设 | `list_scoring_presets` | `GET /v1/scoring-presets` | — | 6 大 Scorecard v2 场景预设与负载自动推荐（`?atoms=...`） |
+| 记分卡 | `get_study_scorecard` | `GET /v1/studies/{id}/scorecard` | `scorecard --study <id> --format html --out f.html` | K 臂对比、Scorecard v2 效用分/Holm 校正、3 级 CI、`per_atom` 与 Pareto |
+| 沙盒试算 | `simulate_study_scorecard` | `POST /v1/studies/{id}/scorecard/simulate` | — | 无状态只读 What-If 试算，绝不改写数据库锁定策略 |
 | 锁定胜者 | `select_study_winner` | `POST /v1/studies/{id}/tracks/{t}/select-winner` | `select-winner` | `SINGLE_WINNER` / `DUAL_POOL_COMPLEMENTARY` |
 | 组装决赛 | `assemble_study_finals` | `POST /v1/studies/{id}/finals` | `finals --study <id> --confirm` | 汇总各 exploration track 胜者 |
 | S4 摸顶 | `start_study_s4` | `POST /v1/studies/{id}/s4` | `s4 --study <id> --arm <ref>` | 合规臂长稳/摸顶验证 |

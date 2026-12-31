@@ -363,9 +363,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 106)
+        self.assertEqual(len(contract["tools"]), 108)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
-        self.assertEqual(len(all_tools), 116)
+        self.assertEqual(len(all_tools), 118)
         self.assertNotIn("cli_wrapper", contract)
         self.assertEqual(_api_subcommand_names(), set())
 
@@ -733,7 +733,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for tool in all_tools:
             by_skill[tool["skill"]] = by_skill.get(tool["skill"], 0) + 1
         svg_text = (REPO_ROOT / "docs" / "assets" / "agent-skills-map.svg").read_text(encoding="utf-8")
-        for req in ("116 项", "27 原子", "9 配方", "analysis(2)", f"observability({by_skill['inferbench-observability']})"):
+        for req in ("118 项", "27 原子", "9 配方", "analysis(2)", f"observability({by_skill['inferbench-observability']})"):
             self.assertIn(req, svg_text, f"agent-skills-map.svg missing {req!r}")
         for stale in ("87 项", "111 项", "19 原子", "25 原子", "7 配方", "18 项标准操作"):
             self.assertNotIn(stale, svg_text, f"agent-skills-map.svg still has {stale!r}")

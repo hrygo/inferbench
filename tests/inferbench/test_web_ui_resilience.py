@@ -3399,6 +3399,110 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_scorecard_v2_ui_presets_hero_and_sandbox(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const code = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const wizHost = { innerHTML: "", dataset: {}, listeners: {}, addEventListener(ev, fn) { this.listeners[ev] = fn; }, querySelector() { return null; } };
+const ctx = {
+  console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp, encodeURIComponent,
+  setTimeout, clearTimeout,
+  esc: (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  $: (id) => (id === "sc-scoring-section" ? wizHost : null),
+  document: { querySelectorAll: () => [], getElementById: (id) => (id === "sc-scoring-section" ? wizHost : null) },
+};
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+const scoring = ctx.InferBenchStudyScoring;
+const render = ctx.InferBenchStudyRender;
+if (!scoring || !render) throw new Error("missing Scorecard v2 globals");
+const [recId, reason] = scoring.recommendPreset(["long_context_ladder"]);
+if (recId !== "long_context_reasoning" || !reason.includes("2000ms")) throw new Error("bad recommendation: " + recId);
+
+scoring.resetWizardScoringPolicy({}, ["long_context_ladder"]);
+if (!wizHost.innerHTML.includes("长上下文 / 思考") || !wizHost.innerHTML.includes("scoring_policy_sha256")) {
+  throw new Error("missing wizard preset or sha256 lock hint");
+}
+const built = scoring.buildScoringPolicyFromWizard({});
+if (built.preset_id !== "long_context_reasoning" || built.goodput_slo_ttft_p95_ms !== 8000) {
+  throw new Error("unexpected wizard policy: " + JSON.stringify(built));
+}
+
+const sampleCard = {
+  study_id: "STU-UI-V2",
+  baseline_arm_id: "A0",
+  final_verdict: "SINGLE_WINNER",
+  scoring_policy: { preset_id: "interactive_chat", name: "实时对话交互", mode: "weighted_utility", policy_sha256: "9f4ab12c00001111", goodput_slo_ttft_p95_ms: 800, goodput_slo_tpot_p95_ms: 35 },
+  scoring_summary: { decision: "TRADEOFF_WINNER", evidence_grade: "HIGH", winner_arm_id: "B0", rationale: "B0 权衡胜出", multiplicity_correction: "holm_bonferroni", gains: ["单卡有效吞吐 +24.0pt"], tradeoffs: ["TTFT 偏弱 (52 分)"] },
+  rows: [
+    { arm_id: "A0", label: "A0", role: "control", verdict: "PASS_GREEN", utility_score: 60.0, utility_delta: 0.0, utility_rank: 2, metrics: { goodput_tok_s_per_gpu: 100, ttft_p95_ms: 500, tpot_p95_ms: 30 }, score_breakdown: [{ metric: "goodput_tok_s_per_gpu", label: "单卡有效吞吐", unit: "tok/s/GPU", observed: 100, baseline: 100, raw_score: 60, weight_pct: 50, contribution: 30, slo_status: "GREEN", penalty: 0 }], guardrail_checks: [{ code: "ERROR_RATE", label: "错误率", passed: true, observed: "0%", threshold: "≤ 0%" }] },
+    { arm_id: "B0", label: "B0", role: "challenger", verdict: "PASS_GREEN", utility_score: 84.2, utility_delta: 24.2, utility_rank: 1, p_holm: 0.008, holm_significant: true, utility_delta_ci: [14.0, 34.0], metrics: { goodput_tok_s_per_gpu: 135, ttft_p95_ms: 520, tpot_p95_ms: 24 }, score_breakdown: [{ metric: "goodput_tok_s_per_gpu", label: "单卡有效吞吐", unit: "tok/s/GPU", observed: 135, baseline: 100, raw_score: 90, weight_pct: 50, contribution: 45, slo_status: "GREEN", penalty: 0 }], guardrail_checks: [{ code: "ERROR_RATE", label: "错误率", passed: true, observed: "0%", threshold: "≤ 0%" }] },
+  ],
+  per_atom_breakdown: [],
+};
+const heroHtml = render.renderStudyL1BannerHtml(sampleCard, {});
+if (!heroHtml.includes("权衡胜出") || !heroHtml.includes("高置信") || !heroHtml.includes("Holm-Bonferroni") || !heroHtml.includes("84.2")) {
+  throw new Error("missing v2 hero tokens: " + heroHtml);
+}
+const barHtml = scoring.renderPolicyBarAndSandboxHtml(sampleCard, {});
+if (!barHtml.includes("9f4ab12c") || !barHtml.includes("What-If")) throw new Error("missing policy bar");
+const tblHtml = render.renderStudyScorecardHtml(sampleCard, {});
+if (!tblHtml.includes("sc-v2-stack-track") || !tblHtml.includes("逐项得分拆解") || tblHtml.includes('id="arm-det-B0" hidden')) {
+  throw new Error("missing stacked bar or default-expanded challenger breakdown");
+}
+
+// Verify EXPLORATORY_LEAD shows 1-click rerun to 3 replicates and simulation banner protects locked verdict
+const expCard = Object.assign({}, sampleCard, {
+  is_simulation: true,
+  locked_decision: "EQUIVALENT",
+  scoring_summary: Object.assign({}, sampleCard.scoring_summary, { decision: "EXPLORATORY_LEAD", evidence_grade: "EXPLORATORY" }),
+});
+const expHero = render.renderStudyL1BannerHtml(expCard, {});
+if (!expHero.includes("沙盒试算视角 · 不覆盖正式锁定结论") || !expHero.includes("恢复锁定规则") || !expHero.includes("一键补跑至 3 轮验证 95% CI")) {
+  throw new Error("missing sandbox anti-p-hacking banner or exploratory rerun button");
+}
+// Verify readonly mirror hides sandbox & rerun button
+const roHero = render.renderStudyL1BannerHtml(expCard, {}, { readonlyMirror: true });
+const roBar = scoring.renderPolicyBarAndSandboxHtml(sampleCard, {}, { readonlyMirror: true });
+if (roHero.includes("data-sc-rerun-3") || roBar.includes("data-sc-toggle-sandbox")) {
+  throw new Error("readonly mirror must hide interactive What-If / rerun buttons");
+}
+// Verify simulating strict_pareto keeps simulation banner but falls back to legacy table
+scoring._state.simCard = {
+  study_id: "STU-UI-V2",
+  baseline_arm_id: "A0",
+  final_verdict: "INCONCLUSIVE",
+  is_simulation: true,
+  locked_decision: "TRADEOFF_WINNER",
+  scoring_policy: { preset_id: "strict_pareto", name: "严苛帕累托", mode: "strict_pareto" },
+  scoring_summary: { decision: "INCONCLUSIVE", evidence_grade: "HIGH" },
+  rows: [
+    { arm_id: "A0", label: "A0", role: "control", verdict: "PASS_GREEN", metrics: { goodput_tok_s_per_gpu: 100, ttft_p95_ms: 500, tpot_p95_ms: 30 } },
+    { arm_id: "B0", label: "B0", role: "challenger", verdict: "PASS_GREEN", metrics: { goodput_tok_s_per_gpu: 135, ttft_p95_ms: 520, tpot_p95_ms: 24 } },
+  ],
+  per_atom_breakdown: [],
+};
+const paretoSimHero = render.renderStudyL1BannerHtml(sampleCard, {});
+const paretoSimTbl = render.renderStudyScorecardHtml(sampleCard, {});
+scoring.resetSandbox();
+if (!paretoSimHero.includes("sc-v2-sim-banner") || !paretoSimTbl.includes("单卡吞吐") || paretoSimTbl.includes("sc-v2-stack-track")) {
+  throw new Error("strict_pareto simulation must keep banner and fall back to legacy Pareto table");
+}
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies-scoring.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

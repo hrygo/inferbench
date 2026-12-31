@@ -106,8 +106,9 @@
         '<text class="pareto-point-text" x="' + tx + '" y="' + ty.toFixed(1) + '" text-anchor="' + anchor + '">' + lbl + '</text>' +
         '<title>' + studyEsc((p.label || p.arm_id) + " | " + _axisTitle(mx) + "=" + x.toFixed(2) + " | " + _axisTitle(my) + "=" + y.toFixed(2) + (isFront(p) ? " | 帕累托前沿" : "")) + '</title></g>';
     }).join("");
-    const sloLine = (axes[1] && typeof axes[1].slo_limit === "number" && axes[1].slo_limit >= minY && axes[1].slo_limit <= maxY)
-      ? '<line x1="' + pad.l + '" y1="' + sy(axes[1].slo_limit).toFixed(1) + '" x2="' + (W - pad.r) + '" y2="' + sy(axes[1].slo_limit).toFixed(1) + '" stroke="var(--danger)" stroke-dasharray="3 3" stroke-width="1.2" />'
+    const sloLim = axes[1] ? (typeof axes[1].slo_threshold === "number" ? axes[1].slo_threshold : (typeof axes[1].slo_limit === "number" ? axes[1].slo_limit : null)) : null;
+    const sloLine = (sloLim !== null && sloLim >= minY && sloLim <= maxY)
+      ? '<line x1="' + pad.l + '" y1="' + sy(sloLim).toFixed(1) + '" x2="' + (W - pad.r) + '" y2="' + sy(sloLim).toFixed(1) + '" stroke="var(--danger)" stroke-dasharray="3 3" stroke-width="1.2" /><text x="' + (pad.l + 4) + '" y="' + (sy(sloLim) - 4).toFixed(1) + '" font-size="9" fill="var(--danger)">SLO ' + sloLim + '</text>'
       : "";
     return '<div class="study-chart-card"><h4>帕累托前沿对比（吞吐 × 延迟）</h4>' +
       '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="帕累托前沿对比图">' + plotBg + grid + sloLine + frontierLine +
@@ -141,7 +142,17 @@
     const tierSeen = cands.map((r) => r.ci_tier || "").find(Boolean) || "single_run_point";
     const ciTitleSuffix = tierSeen === "replicate_bootstrap_95" ? "（95% 置信区间）" : (tierSeen === "replicate_minmax_2" ? "（双轮样本极差）" : "（单次点估计）");
     const items = [];
+    const hasUtility = Boolean(card && card.scoring_policy && card.scoring_policy.mode === "weighted_utility");
     cands.forEach((r) => {
+      if (hasUtility && r.utility_delta != null && Number.isFinite(Number(r.utility_delta))) {
+        const dS = Number(r.utility_delta);
+        const uci = Array.isArray(r.utility_delta_ci) && r.utility_delta_ci.length === 2 ? r.utility_delta_ci : null;
+        const lo = uci ? Number(uci[0]) : dS;
+        const hi = uci ? Number(uci[1]) : dS;
+        const crosses = uci ? (lo <= 0 && hi >= 0) : false;
+        const tone = (Math.abs(dS) < 0.5 || crosses) ? "flat" : (dS > 0 ? "good" : "bad");
+        items.push({ armId: r.arm_id || r.label, label: (r.label || r.arm_id) + " · 综合分 Δ", pct: dS, lo, hi, hasRange: Boolean(uci), tone, basis: r.p_holm != null ? "Holm 校正 95% CI" : "single_run_point", unit: "pt" });
+      }
       metrics.forEach(([mk, mLbl, lowerGood]) => {
         const bv = Number((base.metrics || {})[mk]);
         const cv = Number((r.metrics || {})[mk]);
@@ -181,9 +192,10 @@
           '<line x1="' + sx(it.lo).toFixed(1) + '" y1="' + (cy - 4.5) + '" x2="' + sx(it.lo).toFixed(1) + '" y2="' + (cy + 4.5) + '" stroke="var(--ink-primary)" stroke-width="1.25" />' +
           '<line x1="' + sx(it.hi).toFixed(1) + '" y1="' + (cy - 4.5) + '" x2="' + sx(it.hi).toFixed(1) + '" y2="' + (cy + 4.5) + '" stroke="var(--ink-primary)" stroke-width="1.25" />'
         : "";
-      const txt = Math.abs(it.pct) < 0.05 ? "0.0%" : ((it.pct > 0 ? "+" : "") + it.pct.toFixed(1) + "%");
-      const basisTxt = it.basis === "paired_replicate_bootstrap" ? "配对 Bootstrap 95% CI" : (it.basis === "replicate_minmax_2" ? "双轮极差" : "单次点估计");
-      const tip = it.label + "：" + txt + (hasWhisker ? ("（" + basisTxt + ": " + it.lo.toFixed(1) + "% ~ " + it.hi.toFixed(1) + "%）") : ("（" + basisTxt + "）"));
+      const unitSuffix = it.unit || "%";
+      const txt = Math.abs(it.pct) < 0.05 ? ("0.0" + unitSuffix) : ((it.pct > 0 ? "+" : "") + it.pct.toFixed(1) + unitSuffix);
+      const basisTxt = it.basis === "paired_replicate_bootstrap" ? "配对 Bootstrap 95% CI" : (it.basis === "replicate_minmax_2" ? "双轮极差" : (it.basis === "Holm 校正 95% CI" ? it.basis : "单次点估计"));
+      const tip = it.label + "：" + txt + (hasWhisker ? ("（" + basisTxt + ": " + it.lo.toFixed(1) + unitSuffix + " ~ " + it.hi.toFixed(1) + unitSuffix + "）") : ("（" + basisTxt + "）"));
       return '<g data-arm-id="' + studyEsc(it.armId) + '">' +
         '<text x="' + (padL - 7) + '" y="' + (cy + 4) + '" text-anchor="end" font-size="11" fill="var(--ink-primary)">' + studyEsc(it.label) + '</text>' +
         '<rect x="' + x1.toFixed(1) + '" y="' + y + '" width="' + Math.max(3, x2 - x1).toFixed(1) + '" height="16" rx="3" fill="' + fill + '" opacity="0.88" />' +

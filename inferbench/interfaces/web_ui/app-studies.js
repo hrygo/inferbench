@@ -20,6 +20,7 @@ const IDEMPOTENT_ACTIONS = new Set([
 function _studyRender() { return typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender : null; }
 function _studyCharts() { return typeof InferBenchStudyCharts !== "undefined" ? InferBenchStudyCharts : null; }
 function _studyWizard() { return typeof InferBenchStudyWizard !== "undefined" ? InferBenchStudyWizard : null; }
+function _studyScoring() { return typeof InferBenchStudyScoring !== "undefined" ? InferBenchStudyScoring : null; }
 function _studyCatalog() { return typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.getCatalog(studyUi.atomCatalog) : (studyUi.atomCatalog || (typeof catalogCache !== "undefined" ? catalogCache : null)); }
 
 function studyCanMutate(study) {
@@ -149,10 +150,11 @@ function setStudyBusyButtons(busy) {
 function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study), { liveByExp: _studyLiveByExp, atomCatalog: _studyCatalog() }); }
 function renderStudyParetoSvg(card) { const c = _studyCharts(); if (c && $("study-svg")) $("study-svg").innerHTML = c.renderStudyParetoSvgHtml(card); }
 function renderStudyScorecard(card) {
-  const r = _studyRender();
+  const r = _studyRender(), sc = _studyScoring(), act = (sc && sc.getActiveSimCard && sc.getActiveSimCard()) || card;
   if (r && $("study-l1-banner") && typeof r.renderStudyL1BannerHtml === "function") $("study-l1-banner").innerHTML = r.renderStudyL1BannerHtml(card, studyUi.currentStudy);
+  if (sc && $("study-scoring-bar")) $("study-scoring-bar").innerHTML = sc.renderPolicyBarAndSandboxHtml(card, studyUi.currentStudy);
   if (r && $("study-scorecard")) $("study-scorecard").innerHTML = r.renderStudyScorecardHtml(card, { atomCatalog: _studyCatalog() });
-  renderStudyParetoSvg(card);
+  renderStudyParetoSvg(act);
 }
 function renderStudyEvents() {
   const r = _studyRender();
@@ -315,6 +317,7 @@ async function loadStudy(studyId) {
     if ($("study-baseline-select")) $("study-baseline-select").value = "";
     if ($("study-stage-filter")) $("study-stage-filter").value = "";
     studyUi.scorecard = null;
+    if (_studyScoring()) _studyScoring().resetSandbox();
   }
   renderStudyList();
   try {
@@ -765,6 +768,7 @@ function wireStudiesEvents() {
     _updateAggCountBadge();
   });
   if (_studyWizard() && _studyWizard().bindWizardExtraEvents) _studyWizard().bindWizardExtraEvents(studyUi, renderWizardArms);
+  if (_studyScoring()) _studyScoring().wireEvents(studyUi, { rerender: () => renderStudyScorecard(studyUi.scorecard), simulate: (pl) => fetchJson("/v1/studies/" + encodeURIComponent(studyUi.current) + "/scorecard/simulate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(pl) }), rerunThreeReps: () => { void openCreateStudyDialog({ atoms: (studyUi.currentStudy && studyUi.currentStudy.suite_spec && studyUi.currentStudy.suite_spec.atoms) || ["baseline_smoke"] }).then(() => { if ($("sc-replicates")) $("sc-replicates").value = "3"; if (_studyWizard() && _studyWizard().syncReplicatesUi) _studyWizard().syncReplicatesUi(); }); } });
   on("study-action-form", "click", (e) => {
     const openExp = e.target.closest("[data-open-exp]");
     if (openExp && typeof openStudyExperimentInRuns === "function") {
