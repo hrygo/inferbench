@@ -42,6 +42,28 @@ DEFAULT_RETRY_BACKOFF_SEC = (5.0, 15.0, 30.0)
 MAX_WAIT_SECONDS = 95
 NODE_HEARTBEAT_TIMEOUT_SEC = 90
 
+_VALID_TCP_PORT_RE = r"(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])"
+_IPV4_DOTTED_RE = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}"
+_SGLANG_WORKER_HOST_RE = (
+    r"(?:\[[0-9A-Fa-f:]+\]"
+    r"|" + _IPV4_DOTTED_RE + r"|(?i:localhost)"
+    r"|[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+"
+    r"|[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d+)"
+)
+_SGLANG_DP_WORKER_URL_EXEMPT_RE = (
+    r"(?i:https?)://"
+    + _SGLANG_WORKER_HOST_RE
+    + r":"
+    + _VALID_TCP_PORT_RE
+    + r"@(?:0|[1-9]\d{0,2})(?=$|[/\?#\s,'\"\)\]\};])"
+)
+_DSN_PASSWORD_RE: re.Pattern[str] = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?!" + _SGLANG_DP_WORKER_URL_EXEMPT_RE + r")"
+    r"((?:[A-Za-z][A-Za-z0-9+.-]*://|://)(?!\[[^\]/\s@]+\]:)[^/\s:@'\"()\[\]{};]*:)"
+    r"(?!\*\*\*)[^/\s@]{4,}(@)"
+)
+
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("openai_sk_key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
     ("hf_token", re.compile(r"\bhf_[A-Za-z0-9]{16,}\b")),
@@ -50,10 +72,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "kv_secret",
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|HF_TOKEN|SECRET_KEY|PASSWORD|PASSWD|CLUSTER_TOKEN|DATABASE_URL))\b[\"']?\s*[:=]\s*[\"']?(?!\*\*\*|REDACTED|null|\"\"|''|\s*$)(?:postgres(?:ql)?://[^/\s:@]+:[^/\s@]+@|[A-Za-z0-9._~+/=-]{8,})"
+            r"(?i)\b([A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|HF_TOKEN|SECRET_KEY|PASSWORD|PASSWD|CLUSTER_TOKEN|DATABASE_URL))\b[\"']?\s*[:=]\s*[\"']?(?!\*\*\*|REDACTED|null|\"\"|''|\s*$)(?:postgres(?:ql)?://[^/\s:@]*:[^/\s@]+@|[A-Za-z0-9._~+/=-]{8,})"
         ),
     ),
-    ("dsn_password", re.compile(r"://[^/\s:@]+:(?!\*\*\*)[^/\s@]{4,}@")),
+    ("dsn_password", _DSN_PASSWORD_RE),
 )
 
 # Guardrail: forbid raw 256K prompt body fields in request traces
@@ -963,7 +985,7 @@ def redact_text(text: str) -> str:
         r"\1***REDACTED***",
         out,
     )
-    out = re.sub(r"(://[^/\s:@]+:)(?!\*\*\*)[^/\s@]{4,}(@)", r"\1***REDACTED***\2", out)
+    out = _DSN_PASSWORD_RE.sub(r"\1***REDACTED***\2", out)
     out = re.sub(
         r"(?i)(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|HF_TOKEN|SECRET_KEY|PASSWORD|PASSWD|CLUSTER_TOKEN|DATABASE_URL)\b[\"']?\s*[:=]\s*[\"']?)(?!\*\*\*|REDACTED|null|\"\"|'')([^\"'\s,}\]]+)",
         r"\1***REDACTED***",
