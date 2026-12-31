@@ -344,6 +344,64 @@ EXTENDED_ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
         ),
     ),
+    "router_session_affinity_kv": AtomSpec(
+        atom_id="router_session_affinity_kv",
+        category="kv_cache",
+        title="网关 Session 粘性 KV 缓存命中 (Router Session-Aware KV)",
+        purpose=(
+            "面向 sgl-router --policy session_aware 与自定义 --session-id-header（如 x-deepseek-harness-session-id）"
+            "多 Worker 网关负载，采用多并发 Session 专属唯一前缀（跨会话零共享）与同会话严格串行多轮，"
+            "无混淆量化路由粘性、Warm KV 命中率与过载漂移；默认运行 Sticky 单阶段，"
+            "可通过 overrides(include_unpinned_control=true) 或配方 router_session_kv_ablation 追加 omit_header 对照阶段。"
+        ),
+        preferred_engines=("httpx",),
+        fallback_engine="httpx",
+        reuse_components=("RouterSessionAffinityProfile", "HttpxAsyncLoadGen", "RoutingExecutor"),
+        primary_metrics=(
+            "ttft_cold_p95_ms",
+            "ttft_warm_p95_ms",
+            "cold_vs_warm_speedup",
+            "warm_cache_hit_rate",
+            "warm_hit_consistency",
+            "cache_hit_rate",
+        ),
+        tuning_knobs=(
+            "session_id_header",
+            "sessions",
+            "turns_per_session",
+            "shared_prefix_ratio",
+            "turn_growth_tokens",
+            "turn_pause_ms",
+            "include_unpinned_control",
+            "unpinned_mode",
+            "--policy session_aware",
+            "--affinity-mode",
+        ),
+        stage_templates=(
+            AtomStageTemplate(
+                stage_suffix="router_session_sticky",
+                profile="router_session_affinity",
+                concurrency=16,
+                num_requests=64,
+                prompt_tokens=12288,
+                max_tokens=128,
+                estimated_duration_sec=180,
+                extra_params={
+                    "affinity_mode": "sticky",
+                    "turns_per_session": 4,
+                    "shared_prefix_ratio": 0.85,
+                    "turn_growth_tokens": 256,
+                    "ordered_by_session": True,
+                    "dp_routing_owner": "external_router",
+                    "routing_mode": "session_header_only",
+                    "wire_mode": "session_header",
+                    "seed": 131,
+                },
+                min_requests=4,
+                allow_concurrency_scaling=True,
+            ),
+        ),
+    ),
 }
 
 EXTENDED_SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
@@ -386,4 +444,91 @@ EXTENDED_SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
         ),
         target_use_case="分离式 PD 架构 KV 传输开销评估与 xPyD 配比调优",
     ),
+    "router_session_kv_ablation": ScenarioRecipe(
+        recipe_id="router_session_kv_ablation",
+        title="网关 Session-Aware KV 粘性消融验证 (Router Session-Aware KV Ablation)",
+        description=(
+            "面向 sgl-router --policy session_aware 多 Worker 网关（4~8 Worker）：探活与冒烟后默认执行 "
+            "Sticky（自定义 Session Header，如 x-deepseek-harness-session-id）与 Unpinned（omit_header 对照）"
+            "两阶段消融对拍，量化路由粘性带来的 KV 命中增益与 Warm TTFT 加速；"
+            "可通过 overrides 设置 include_unpinned_control=false 仅运行 Sticky 单阶段。"
+        ),
+        atom_ids=(
+            "env_probe_and_liveness",
+            "baseline_smoke",
+            "router_session_affinity_kv",
+        ),
+        target_use_case="sgl-router session_aware 多 Worker 网关粘性验证、自定义 Header 核验与 spillover 诊断",
+    ),
 }
+
+
+def expand_router_session_templates(
+    atom: AtomSpec,
+    templates: list[AtomStageTemplate],
+    *,
+    recipe_id: str | None,
+    atom_ov: dict[str, object],
+    atom_extra_ov: dict[str, object],
+) -> list[AtomStageTemplate]:
+    """Optionally append the unpinned control stage for ``router_session_affinity_kv``."""
+    if atom.atom_id != "router_session_affinity_kv" or not templates:
+        return templates
+    raw_flag = atom_ov.pop("include_unpinned_control", None)
+    if raw_flag is None:
+        raw_flag = atom_extra_ov.pop("include_unpinned_control", None)
+    if raw_flag is None:
+        include_control = recipe_id == "router_session_kv_ablation"
+    elif isinstance(raw_flag, bool):
+        include_control = raw_flag
+    else:
+        include_control = str(raw_flag).strip().lower() in ("1", "true", "yes", "on")
+    if not include_control:
+        return templates
+    base = templates[0]
+    unpinned_mode = str(atom_extra_ov.get("unpinned_mode") or "omit_header").strip().lower()
+    if unpinned_mode not in ("omit_header", "random_session"):
+        raise ValueError(
+            f"Unsupported unpinned_mode {unpinned_mode!r}; supported=['omit_header', 'random_session']"
+        )
+    ctrl_extra = dict(base.extra_params)
+    ctrl_extra.update(
+        {
+            "affinity_mode": "unpinned",
+            "unpinned_mode": unpinned_mode,
+            "routing_sensitivity": "stateless_load",
+            "seed": 271,
+        }
+    )
+    if unpinned_mode == "omit_header":
+        ctrl_extra.update(
+            {
+                "dp_routing_owner": "external_router",
+                "routing_mode": "disabled",
+                "wire_mode": "none",
+                "session_id_header": "",
+            }
+        )
+    else:
+        ctrl_extra.update(
+            {
+                "dp_routing_owner": "external_router",
+                "routing_mode": "session_header_only",
+                "wire_mode": "session_header",
+            }
+        )
+    return [
+        *templates,
+        AtomStageTemplate(
+            stage_suffix="router_session_unpinned",
+            profile=base.profile,
+            concurrency=base.concurrency,
+            num_requests=base.num_requests,
+            prompt_tokens=base.prompt_tokens,
+            max_tokens=base.max_tokens,
+            estimated_duration_sec=base.estimated_duration_sec,
+            extra_params=ctrl_extra,
+            min_requests=base.min_requests,
+            allow_concurrency_scaling=base.allow_concurrency_scaling,
+        ),
+    ]

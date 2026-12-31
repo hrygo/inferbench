@@ -1734,6 +1734,35 @@
                   </div>
                 </div>
 
+                <div id="router-session-bar" class="router-session-bar" hidden>
+                  <span class="field-label">sgl-router 会话粘性配置（session_aware）</span>
+                  <div class="router-session-grid">
+                    <div class="form-field">
+                      <label for="rsa-session-header">自定义 Session Header（<code>--session-id-header</code>）</label>
+                      <input id="rsa-session-header" type="text" placeholder="X-Session-Id，如 x-deepseek-harness-session-id" />
+                      <div class="duration-chips" id="rsa-header-presets" role="group" aria-label="常用 Session Header 预设">
+                        <button class="dur-chip" type="button" data-rsa-header="x-deepseek-harness-session-id">x-deepseek-harness-session-id</button>
+                        <button class="dur-chip" type="button" data-rsa-header="X-Session-Id">X-Session-Id</button>
+                        <button class="dur-chip" type="button" data-rsa-header="X-Conversation-Id">X-Conversation-Id</button>
+                      </div>
+                    </div>
+                    <div class="form-field">
+                      <span class="field-label">阶段模式（Sticky vs 消融对拍）</span>
+                      <div class="segmented" role="radiogroup" aria-label="网关粘性阶段模式" id="rsa-stage-mode-group">
+                        <label class="seg-option"><input type="radio" name="rsa_stage_mode" value="single" checked /><span>仅 Sticky 单阶段</span></label>
+                        <label class="seg-option"><input type="radio" name="rsa_stage_mode" value="ablation" /><span>Sticky + Unpinned 对拍</span></label>
+                      </div>
+                      <div id="rsa-unpinned-mode-wrap" class="router-unpinned-row" hidden>
+                        <label for="rsa-unpinned-mode">对照模式</label>
+                        <select id="rsa-unpinned-mode">
+                          <option value="omit_header" selected>omit_header（不发 Header，默认）</option>
+                          <option value="random_session">random_session（每轮随机 Session ID）</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <details class="policy-disclosure" id="policy-disclosure">
                   <summary>
                     <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-shield-check"></use></svg>
@@ -3881,6 +3910,7 @@
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
   <script src="./app-blueprint.js?v=20261229r15"></script>
   <script src="./app-compose-helpers.js?v=20261228r5"></script>
+  <script src="./app-compose-router.js?v=20261231r1"></script>
   <script src="./app-compose-tune.js?v=20261229r1"></script>
   <script src="./app-compose.js?v=20261229r15"></script>
   <script src="./app-observe.js?v=20261229r15"></script>

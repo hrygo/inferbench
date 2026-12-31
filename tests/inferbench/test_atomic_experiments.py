@@ -130,8 +130,8 @@ class _FakeLoadGenRouter:
 
 class AtomicExperimentsTest(unittest.TestCase):
     def test_catalog_completeness_and_recipes(self) -> None:
-        self.assertEqual(len(ATOM_CATALOG), 26)
-        self.assertEqual(len(SCENARIO_RECIPES), 8)
+        self.assertEqual(len(ATOM_CATALOG), 27)
+        self.assertEqual(len(SCENARIO_RECIPES), 9)
         self.assertGreaterEqual(len(ATOM_CATEGORIES), 11)
         for atom in ATOM_CATALOG.values():
             self.assertIn(atom.category, ATOM_CATEGORIES)
@@ -144,8 +144,8 @@ class AtomicExperimentsTest(unittest.TestCase):
             self.assertEqual(recipe.atom_ids[1], "baseline_smoke")
             for aid in recipe.atom_ids:
                 self.assertIn(aid, ATOM_CATALOG)
-        self.assertEqual(len(list_atoms(category="kv_cache")), 5)
-        self.assertEqual(len(list_recipes()), 8)
+        self.assertEqual(len(list_atoms(category="kv_cache")), 6)
+        self.assertEqual(len(list_recipes()), 9)
 
     def test_reuse_first_engine_auto_resolution(self) -> None:
         smoke = get_atom("baseline_smoke")
@@ -205,8 +205,8 @@ class AtomicExperimentsTest(unittest.TestCase):
                 }
             )
             catalog = svc.list_atom_catalog()
-            self.assertEqual(len(catalog["atoms"]), 26)
-            self.assertEqual(len(catalog["recipes"]), 8)
+            self.assertEqual(len(catalog["atoms"]), 27)
+            self.assertEqual(len(catalog["recipes"]), 9)
             self.assertIn("evalscope", catalog["control_available_engines"])
 
             # Preview-only compose does not create an experiment in SQLite

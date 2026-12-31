@@ -64,13 +64,13 @@ class PlanExperimentUseCase:
         from inferbench.application.engine_capabilities import profile_atom_id
         from inferbench.domain.routing_policy import ROUTING_SENSITIVITIES
 
+        explicit = str(st.extra_params.get("routing_sensitivity") or "").strip().lower()
+        if explicit in ROUTING_SENSITIVITIES:
+            return explicit
         atom_id = str(st.extra_params.get("atom_id") or "").strip() or profile_atom_id(st.profile)
         atom = ATOM_CATALOG.get(atom_id)
         if atom is not None:
             return atom.routing_sensitivity
-        explicit = str(st.extra_params.get("routing_sensitivity") or "").strip()
-        if explicit in ROUTING_SENSITIVITIES:
-            return explicit
         return "stateless_load"
 
     def __init__(

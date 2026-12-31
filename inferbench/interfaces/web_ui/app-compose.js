@@ -47,6 +47,7 @@ function initComposeUi() {
   ui.intensityGroup = $("intensity-group");
   ui.soakDurationBar = $("soak-duration-bar");
   ui.soakDurationChips = $("soak-duration-chips");
+  if (typeof initRouterSessionUi === "function") initRouterSessionUi();
   ui.policyDisclosure = $("policy-disclosure");
   ui.policySummaryChip = $("policy-summary-chip");
   ui.failurePolicyGroup = $("failure-policy-group");
@@ -367,6 +368,9 @@ function applyRecipe(recipeId) {
       const cont = ui.failurePolicyGroup.querySelector('input[name="failure_policy"][value="continue_on_failure"]');
       if (cont) cont.checked = true;
     }
+    if (rid === "router_session_kv_ablation" && state.atomOverrides.router_session_affinity_kv) {
+      delete state.atomOverrides.router_session_affinity_kv.include_unpinned_control;
+    }
     setScenarioMode("recipe");
   } else {
     setScenarioMode("atoms");
@@ -486,6 +490,7 @@ function buildComposePayload(createDraft) {
     create_draft: Boolean(createDraft)
   };
   if (serviceId) payload.service_id = serviceId;
+  if (typeof applyRouterSessionRoutingOverrides === "function") applyRouterSessionRoutingOverrides(payload);
   return payload;
 }
 
@@ -703,6 +708,7 @@ function wireComposeEvents() {
     state.atomOverrides.soak_endurance_stability = Object.assign({}, state.atomOverrides.soak_endurance_stability, { extra_params: Object.assign({}, (state.atomOverrides.soak_endurance_stability || {}).extra_params, { duration_sec: dur }) });
     resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
   });
+  if (typeof wireRouterSessionEvents === "function") wireRouterSessionEvents();
   if (ui.policyDisclosure) {
     ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });
     ui.policyDisclosure.addEventListener("input", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });

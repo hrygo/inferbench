@@ -166,7 +166,7 @@
     <text x="882" y="242" text-anchor="middle" font-size="13.8" font-weight="700" fill="#0F172A">发压与配方编排</text>
     <text x="882" y="258" text-anchor="middle" font-size="9.4" fill="#0369A1" font-weight="600" font-family="ui-monospace, Menlo, monospace">inferbench-loadgen</text>
     <text x="882" y="278" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">双模 × 四引擎路由选型</text>
-    <text x="882" y="294" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">24 模板 · 26 原子 · 8 配方</text>
+    <text x="882" y="294" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">25 模板 · 27 原子 · 9 配方</text>
     <text x="882" y="310" text-anchor="middle" font-size="11" font-weight="500" fill="#334155">快照并发与指标口径审计</text>
     <rect x="826" y="324" width="112" height="19" rx="9.5" fill="#E0F2FE"/>
     <text x="882" y="337" text-anchor="middle" font-size="10.2" font-weight="700" fill="#075985">2 项标准操作</text>

@@ -498,7 +498,7 @@
       "query_params": {
         "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak, pd_disaggregation)"
       },
-      "description": "List all 26 built-in MECE atomic experiments across 11 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "description": "List all 27 built-in MECE atomic experiments across 11 categories, 9 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
@@ -532,7 +532,7 @@
           },
           "routing_overrides": {
             "type": "object",
-            "description": "Explicit Tier-1 routing overrides (routing_mode, wire_mode, routing_fallback_mode, url_routing_mode)."
+            "description": "Explicit routing overrides (routing_mode, wire_mode, routing_fallback_mode, url_routing_mode, session_id_header, dp_routing_owner)."
           },
           "recipe_id": {
             "type": "string",
@@ -544,7 +544,8 @@
               "production_goodput_sizing",
               "reasoning_model_eval",
               "soak_24h_unattended",
-              "pd_disaggregated_tuning"
+              "pd_disaggregated_tuning",
+              "router_session_kv_ablation"
             ]
           },
           "atom_ids": {
@@ -711,7 +712,8 @@
                     "soak_endurance",
                     "disaggregated_pd_transfer",
                     "slo_knee_point_finder",
-                    "multi_lora_adapter_switch"
+                    "multi_lora_adapter_switch",
+                    "router_session_affinity"
                   ]
                 },
                 "load_mode": {

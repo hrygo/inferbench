@@ -316,6 +316,57 @@ def aggregate_bench_result(
     if stream_stats is None:
         extra_out.update(compute_template_breakdown(traces))
 
+    usage_cache_hit_rate: float | None = None
+    if stream_stats is None:
+        cold_map_cache = {r.req_id: r.is_cold for r in planned} if planned else {}
+        if spec.profile == "router_session_affinity" or any(t.turn_idx > 0 for t in ok_traces):
+            warm_turn_ttfts = [
+                t.ttft_ms
+                for t in ok_traces
+                if t.ttft_ms is not None and not cold_map_cache.get(t.req_id, t.turn_idx == 0)
+            ]
+            if warm_turn_ttfts:
+                extra_out["warm_turn_ttft_p95_ms"] = round(percentile(warm_turn_ttfts, 95.0), 2)
+        ok_with_cache = [
+            t
+            for t in ok_traces
+            if t.cache_hit_tokens is not None and t.prompt_tokens > 0
+        ]
+        if ok_with_cache:
+            total_prompt = sum(t.prompt_tokens for t in ok_with_cache)
+            total_cached = sum(min(t.prompt_tokens, max(0, int(t.cache_hit_tokens or 0))) for t in ok_with_cache)
+            if total_prompt > 0:
+                usage_cache_hit_rate = round(max(0.0, min(1.0, total_cached / total_prompt)), 4)
+            warm_cache_rows = [t for t in ok_with_cache if not cold_map_cache.get(t.req_id, t.turn_idx == 0)]
+            warm_hit_rate: float | None = None
+            warm_hit_consistency: float | None = None
+            hit_threshold = max(0.05, min(0.95, float(spec.extra_params.get("warm_hit_threshold", 0.5) or 0.5)))
+            if warm_cache_rows:
+                w_prompt = sum(t.prompt_tokens for t in warm_cache_rows)
+                w_cached = sum(min(t.prompt_tokens, max(0, int(t.cache_hit_tokens or 0))) for t in warm_cache_rows)
+                if w_prompt > 0:
+                    warm_hit_rate = round(max(0.0, min(1.0, w_cached / w_prompt)), 4)
+                consistent_hits = sum(
+                    1
+                    for t in warm_cache_rows
+                    if (min(t.prompt_tokens, max(0, int(t.cache_hit_tokens or 0))) / t.prompt_tokens) >= hit_threshold
+                )
+                warm_hit_consistency = round(consistent_hits / len(warm_cache_rows), 4)
+            extra_out["kv_cache_usage"] = {
+                "reported_requests": len(ok_with_cache),
+                "prompt_tokens_total": total_prompt,
+                "cached_tokens_total": total_cached,
+                "usage_cache_hit_rate": usage_cache_hit_rate,
+                "warm_reported_requests": len(warm_cache_rows),
+                "warm_cache_hit_rate": warm_hit_rate,
+                "warm_hit_consistency": warm_hit_consistency,
+                "warm_hit_threshold": hit_threshold,
+            }
+            if warm_hit_rate is not None:
+                extra_out["warm_cache_hit_rate"] = warm_hit_rate
+            if warm_hit_consistency is not None:
+                extra_out["warm_hit_consistency"] = warm_hit_consistency
+
     if spec.profile == "reasoning_cot_asymmetric" or spec.extra_params.get("expect_reasoning"):
         extra_out["reasoning_tokens_source"] = str(
             extra_out.get("reasoning_tokens_source")
@@ -370,6 +421,7 @@ def aggregate_bench_result(
         e2e_p95_ms=round(percentile(e2es, 95.0), 2) if e2es else None,
         agg_output_tps=round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0,
         single_stream_tps=single_stream_tps,
+        cache_hit_rate=usage_cache_hit_rate,
         ttft_gt_120s_count=ttft_gt_120s,
         finish_length_count=finish_len,
         empty_content_count=empty_cnt,

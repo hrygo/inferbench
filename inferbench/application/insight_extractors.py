@@ -247,6 +247,38 @@ def extract_multi_lora_insights(stage_summaries: Sequence[Mapping[str, Any]]) ->
     return out
 
 
+def extract_router_session_affinity_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    sticky_warm_ttft: float | None = None
+    unpinned_warm_ttft: float | None = None
+    sticky_warm_hit: float | None = None
+    unpinned_warm_hit: float | None = None
+    for sname, m, ex in _iter_stage_metrics(stage_summaries):
+        if "router_session_sticky" in sname:
+            # Prefer turn>=1 TTFT across all warm turns (avoid survivorship bias from hit-only ttft_warm_p95_ms)
+            val_ttft = ex.get("warm_turn_ttft_p95_ms") if ex.get("warm_turn_ttft_p95_ms") is not None else m.get("ttft_p95_ms")
+            if val_ttft is not None:
+                sticky_warm_ttft = float(val_ttft)
+            val_hit = ex.get("warm_cache_hit_rate") if ex.get("warm_cache_hit_rate") is not None else m.get("cache_hit_rate")
+            if val_hit is not None:
+                sticky_warm_hit = float(val_hit)
+                out["router_session_warm_cache_hit_rate"] = round(sticky_warm_hit, 4)
+            if ex.get("warm_hit_consistency") is not None:
+                out["router_session_warm_hit_consistency"] = round(float(ex["warm_hit_consistency"]), 4)
+        elif "router_session_unpinned" in sname:
+            val_ttft = ex.get("warm_turn_ttft_p95_ms") if ex.get("warm_turn_ttft_p95_ms") is not None else m.get("ttft_p95_ms")
+            if val_ttft is not None:
+                unpinned_warm_ttft = float(val_ttft)
+            val_hit = ex.get("warm_cache_hit_rate") if ex.get("warm_cache_hit_rate") is not None else m.get("cache_hit_rate")
+            if val_hit is not None:
+                unpinned_warm_hit = float(val_hit)
+    if sticky_warm_ttft is not None and unpinned_warm_ttft is not None and sticky_warm_ttft > 0:
+        out["router_affinity_ttft_speedup"] = round(unpinned_warm_ttft / sticky_warm_ttft, 3)
+    if sticky_warm_hit is not None and unpinned_warm_hit is not None:
+        out["router_affinity_cache_hit_gain"] = round(sticky_warm_hit - unpinned_warm_hit, 4)
+    return out
+
+
 INSIGHT_EXTRACTOR_REGISTRY: dict[str, InsightExtractorFn] = {
     "single_stream_tps": extract_single_stream_tps,
     "cold_warm_speedup": extract_cold_warm_speedup,
@@ -259,6 +291,7 @@ INSIGHT_EXTRACTOR_REGISTRY: dict[str, InsightExtractorFn] = {
     "pd_disaggregation": extract_pd_disaggregation_insights,
     "slo_knee": extract_slo_knee_insights,
     "multi_lora": extract_multi_lora_insights,
+    "router_session_affinity": extract_router_session_affinity_insights,
 }
 
 

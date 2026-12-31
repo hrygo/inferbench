@@ -733,7 +733,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for tool in all_tools:
             by_skill[tool["skill"]] = by_skill.get(tool["skill"], 0) + 1
         svg_text = (REPO_ROOT / "docs" / "assets" / "agent-skills-map.svg").read_text(encoding="utf-8")
-        for req in ("116 项", "26 原子", "8 配方", "analysis(2)", f"observability({by_skill['inferbench-observability']})"):
+        for req in ("116 项", "27 原子", "9 配方", "analysis(2)", f"observability({by_skill['inferbench-observability']})"):
             self.assertIn(req, svg_text, f"agent-skills-map.svg missing {req!r}")
         for stale in ("87 项", "111 项", "19 原子", "25 原子", "7 配方", "18 项标准操作"):
             self.assertNotIn(stale, svg_text, f"agent-skills-map.svg still has {stale!r}")

@@ -3062,8 +3062,11 @@ class AutonomousRunUseCase:
             engine_delta = max(0, int(after_retracted) - int(before_retracted))
             updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), engine_delta)
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
+        extra_updates: dict[str, Any] = {}
         if cache_hit is not None:
-            updates["cache_hit_rate"] = float(cache_hit)
+            extra_updates["engine_cache_hit_rate"] = float(cache_hit)
+            if normalized.cache_hit_rate is None:
+                updates["cache_hit_rate"] = float(cache_hit)
         hbm_values = [normalized.hbm_peak_pct, getattr(sample_before, "hbm_peak_pct", None), getattr(sample_after, "hbm_peak_pct", None), (peak_state or {}).get("hbm_peak_pct")]
         hbm_values = [float(value) for value in hbm_values if value is not None]
         if hbm_values:
@@ -3072,7 +3075,6 @@ class AutonomousRunUseCase:
         ram_values = [float(value) for value in ram_values if value is not None]
         if ram_values:
             updates["ram_peak_pct"] = max(ram_values)
-        extra_updates: dict[str, Any] = {}
         spec_len = getattr(sample_after, "engine_spec_accept_length", None)
         spec_rate = getattr(sample_after, "engine_spec_accept_rate", None)
         if spec_len is not None:

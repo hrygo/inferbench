@@ -29,6 +29,26 @@ function classifyInsight(key, rawValue) {
     if (n < 0.98) return { tone: "warn", tag: "未见加速" };
     if (n >= 1.05) return { tone: "good", tag: "加速有效" };
   }
+  if (key === "router_session_warm_cache_hit_rate") {
+    if (n >= 0.7) return { tone: "good", tag: "达标" };
+    if (n >= 0.4) return { tone: "warn", tag: "偏低" };
+    return { tone: "bad", tag: "异常" };
+  }
+  if (key === "router_session_warm_hit_consistency") {
+    if (n >= 0.9) return { tone: "good", tag: "稳定" };
+    if (n >= 0.5) return { tone: "warn", tag: "疑似漂移" };
+    return { tone: "bad", tag: "未命中" };
+  }
+  if (key === "router_affinity_ttft_speedup") {
+    if (n >= 1.5) return { tone: "good", tag: "粘性有效" };
+    if (n >= 1.1) return { tone: "warn", tag: "增益偏弱" };
+    return { tone: "bad", tag: "未见加速" };
+  }
+  if (key === "router_affinity_cache_hit_gain") {
+    if (n >= 0.3) return { tone: "good", tag: "显著" };
+    if (n >= 0.1) return { tone: "warn", tag: "一般" };
+    return { tone: "bad", tag: "Header 未生效" };
+  }
   if (key === "tool_call_valid_rate") {
     if (n >= 0.99) return { tone: "good", tag: "达标" };
     if (n < 0.95) return { tone: "warn", tag: "偏低" };
@@ -48,7 +68,11 @@ function renderInsightChip(label, valueText, desc, status) {
 }
 
 const EXTRA_INSIGHT_DEFS = [
-  ["single_stream_prefill_tps_max", "单流首字吞吐", "tps", "单并发 Prefill 峰值速率"]
+  ["single_stream_prefill_tps_max", "单流首字吞吐", "tps", "单并发 Prefill 峰值速率"],
+  ["router_session_warm_cache_hit_rate", "热轮次 KV 命中率", "rate", "Sticky Turn≥1 缓存命中率"],
+  ["router_session_warm_hit_consistency", "粘性命中一致性", "rate", "未发生漂移的 Warm 轮占比"],
+  ["router_affinity_ttft_speedup", "粘性路由 TTFT 加速", "x", "Unpinned / Sticky Warm TTFT 比值"],
+  ["router_affinity_cache_hit_gain", "粘性命中率净增益", "signed_rate", "Sticky 相对对照命中率提升"]
 ];
 
 function renderInsightsSection(insights, latestRun, summaryErr, planStages) {

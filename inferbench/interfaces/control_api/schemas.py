@@ -145,6 +145,8 @@ if BaseModel is not None:
         node_id: str = ""
         service_id: str = ""
         isolation_policy: str = ""
+        topology_auto: bool = True
+        routing_overrides: dict[str, Any] = Field(default_factory=dict)
         recipe_id: str | None = None
         atom_ids: list[str] = Field(default_factory=list)
         model: str = "DeepSeek-V4-Flash"

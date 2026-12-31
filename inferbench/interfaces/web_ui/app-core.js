@@ -472,6 +472,10 @@ function formatInsightValue(value, kind) {
     const n = Number(value);
     if (Number.isFinite(n)) return (n * 100).toFixed(1) + "%";
   }
+  if (kind === "signed_rate") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return (n >= 0 ? "+" : "") + (n * 100).toFixed(1) + "%";
+  }
   if (kind === "x") {
     const n = Number(value);
     if (Number.isFinite(n)) return formatNumber(n, 2) + "×";

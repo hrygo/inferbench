@@ -315,8 +315,8 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                         self.assertGreaterEqual(ratio, 0.90, f"{atom_id}:{template.profile}:{ratio}")
                         self.assertLessEqual(ratio, 1.10, f"{atom_id}:{template.profile}:{ratio}")
 
-        self.assertEqual(len(ATOM_CATALOG), 26)
-        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 37)
+        self.assertEqual(len(ATOM_CATALOG), 27)
+        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 38)
 
         # Cold -> Warm pair must preserve a high shared-prefix ratio without treating cold as warm.
         cold_reqs, warm_reqs = planned_by_atom["prefix_cold_warm_pair"]
@@ -429,6 +429,15 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                 "soak_long_ctx": 16,
                 "soak_code_gen": 16,
             },
+        )
+
+        # Router session affinity must default to 16 independent sticky sessions x 4 turns.
+        rsa = planned_by_atom["router_session_affinity_kv"][0]
+        self.assertEqual(len(rsa), 64)
+        self.assertEqual(len({req.user_id for req in rsa}), 16)
+        self.assertEqual(
+            Counter(req.template_id for req in rsa),
+            {"sticky_turn_0_cold": 16, "sticky_turn_warm": 48},
         )
 
     def test_all_19_atoms_execute_closed_loop_and_emit_insights(self) -> None:

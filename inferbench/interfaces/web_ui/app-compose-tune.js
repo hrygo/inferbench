@@ -140,6 +140,8 @@ function buildSharedFieldsHtml(atom, draft) {
   } else if (isGoodput) {
     extra += '<label><span>TTFT SLO (ms)</span><input id="ov-slo-ttft" type="number" min="50" step="50" value="' + esc(Number(ex.slo_ttft_ms ?? tmplEx.slo_ttft_ms ?? 2000)) + '" /></label>' +
       '<label><span>TPOT SLO (ms)</span><input id="ov-slo-tpot" type="number" min="5" step="5" value="' + esc(Number(ex.slo_tpot_ms ?? tmplEx.slo_tpot_ms ?? 50)) + '" /></label>';
+  } else if (aid === "router_session_affinity_kv" && typeof buildRouterSessionTuneFieldsHtml === "function") {
+    extra += buildRouterSessionTuneFieldsHtml(ex);
   }
   return engineField + extra;
 }
@@ -286,6 +288,9 @@ function readSharedFieldsIntoDraft(atom, draft) {
   readClampedIntField("ov-branch-depth", draft.extra, "branch_depth", 1, 16, false);
   readClampedIntField("ov-slo-ttft", draft.extra, "slo_ttft_ms", 50, 1000000, false);
   readClampedIntField("ov-slo-tpot", draft.extra, "slo_tpot_ms", 5, 1000000, false);
+  if (aid === "router_session_affinity_kv" && typeof readRouterSessionTuneFieldsIntoDraft === "function") {
+    readRouterSessionTuneFieldsIntoDraft(draft);
+  }
 }
 
 function generateLadderStages(atom, draft, rawText) {

@@ -58,6 +58,7 @@ SEMANTIC_HTTPX_ONLY_ATOMS = frozenset(
         "disaggregated_pd_transfer",
         "slo_knee_point_finder",
         "multi_lora_adapter_switch",
+        "router_session_affinity_kv",
     }
 )
 
@@ -140,11 +141,11 @@ class _StubRouter:
 
 
 class TestEngineCapabilityMatrix(unittest.TestCase):
-    def test_matrix_covers_all_26_atoms_by_4_engines(self) -> None:
-        self.assertEqual(len(ATOM_CATALOG), 26)
+    def test_matrix_covers_all_27_atoms_by_4_engines(self) -> None:
+        self.assertEqual(len(ATOM_CATALOG), 27)
         self.assertEqual(set(ENGINE_CAPABILITY_MATRIX.keys()), set(ALL_ENGINES))
         matrix = build_atom_engine_matrix(ATOM_CATALOG)
-        self.assertEqual(len(matrix), 26)
+        self.assertEqual(len(matrix), 27)
         total_pairs = 0
         for atom_id, by_engine in matrix.items():
             self.assertEqual(set(by_engine.keys()), set(ALL_ENGINES))
@@ -159,7 +160,7 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                     self.assertEqual(cap["telemetry_level"], "per_request")
                 else:
                     self.assertEqual(cap["telemetry_level"], "aggregate")
-        self.assertEqual(total_pairs, 104)
+        self.assertEqual(total_pairs, 108)
         for atom_id, atom in ATOM_CATALOG.items():
             self.assertEqual(
                 atom.preferred_engines,

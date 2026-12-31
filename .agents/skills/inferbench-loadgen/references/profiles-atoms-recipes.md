@@ -1,6 +1,6 @@
 # Profile、原子实验、场景配方与预设速查
 
-## 1. 24 个内置 Profile（+ 零压测 `env_probe` 与 `cache_cleanup`，100% MECE）
+## 1. 25 个内置 Profile（+ 零压测 `env_probe` 与 `cache_cleanup`，100% MECE）
 
 > 历史别名（仅受控兼容并输出弃用告警，不计入 `BUILTIN_PROFILES`）：`soak` → `soak_endurance`、`tp_quality_probe` → `tool_call_gate`、`prefix_cache_zipf` → `kv_cache_eviction_thrash`。
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | 探活/清理/冒烟 | `env_probe`、`cache_cleanup`（均非 `BUILTIN_PROFILES`）、`smoke` | 零压测探活 `/v1/models` 与基线遥测；臂间/阶段间推理缓存清理与冷却隔离；低并发首字与非空正文冒烟 |
 | 拓扑/A-B/拐点 | `ab`、`slo_knee_point_finder` | 多 Worker `session-affinity` / `round-robin` 对照；自适应二分搜索最大 SLO Goodput 拐点 |
-| KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa` | 冷热对拍、0%/50%/85% 矩阵、工作集驱逐抖动（含 Zipf）、RAG 70% 共享文档问答 |
+| KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`router_session_affinity` | 冷热对拍、0%/50%/85% 矩阵、工作集驱逐抖动（含 Zipf）、RAG 70% 共享文档问答、sgl-router `session_aware` 自定义 Header 粘性命中 |
 | 长程编码/加速 | `coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit`、`multi_lora_adapter_switch` | 多轮编码与 `tool_pause_ms`、树形分支复用、投机解码 diff 阶梯、多 LoRA 适配器动态切换 |
 | 长上下文/PD | `long_context`、`prefill_decode_interference`、`disaggregated_pd_transfer` | 4K→64K 上下文阶梯、背景 decode 与突发 prefill 双流干扰、分离式 P/D KV 传输双子阶段 |
 | 流量回放 | `heavy_tail_replay`、`conversation_replay`、`poisson_burst_arrival` | 重尾回放、确定性多轮与 OTel GenAI trace 回放、开环泊松 3× 突发 |
@@ -23,10 +23,10 @@
 
 `extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `intel_score`（`round(pass_rate × 100, 2)` 百分制）、`pass_rate`、`passed_count`/`http_ok_count`、`coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`，以及分维度 `dimensions`（`total`/`passed`/`pass_rate`）、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`；`intel_5d_eval` 的 `primary_metrics` 与上述字段名保持一致。完整 500 题表见仓库文档 `docs/architecture/inference-optimization/intel-question-bank-500.md`。
 
-## 2. 11 大类与 26 个原子实验
+## 2. 11 大类与 27 个原子实验
 
 - `preflight_health`：`env_probe_and_liveness`、`baseline_smoke`
-- `kv_cache`：`cache_cleanup`、`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`
+- `kv_cache`：`cache_cleanup`、`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`router_session_affinity_kv`
 - `long_horizon_coding`：`coding_multiturn_session`、`coding_branching_tree`
 - `decode_accel`：`spec_decode_code_edit`、`multi_lora_adapter_switch`
 - `long_context`：`prefill_decode_interference`、`context_length_ladder`
@@ -37,7 +37,7 @@
 - `reasoning_agent`：`reasoning_cot_asymmetric`
 - `stability_soak`：`soak_endurance_stability`
 
-## 3. 8 套场景配方（`--recipe`）
+## 3. 9 套场景配方（`--recipe`）
 
 | `recipe_id` | 适用场景 |
 |---|---|
@@ -49,6 +49,7 @@
 | `reasoning_model_eval` | 深度推理长 CoT 模型专项评测 |
 | `soak_24h_unattended` | 24h 无人值守稳态与漂移验收 |
 | `pd_disaggregated_tuning` | 分离式 P/D 传输与 xPyD 配比调优验收 |
+| `router_session_kv_ablation` | sgl-router `session_aware` 多 Worker 网关粘性 Sticky vs `omit_header` 消融验证 |
 
 ## 4. 5 个 `init-spec` 预设（`--preset`）
 

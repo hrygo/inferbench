@@ -14,7 +14,10 @@ import re
 from dataclasses import replace as _replace
 from typing import Any, Collection, Mapping, Sequence
 
-from inferbench.application.atom_catalog_extended import EXTENDED_SCENARIO_RECIPES
+from inferbench.application.atom_catalog_extended import (
+    EXTENDED_SCENARIO_RECIPES,
+    expand_router_session_templates,
+)
 from inferbench.application.atom_catalog_validation import (
     apply_stage_duration_override,
     collect_external_prerequisite_errors,
@@ -441,6 +444,13 @@ def compose_experiment_spec(
                 single_stream_mode=(is_single_stream_mode and concurrency_scale is None),
                 has_stage_overrides=has_stage_overrides,
             )
+            effective_templates = expand_router_session_templates(
+                atom,
+                effective_templates,
+                recipe_id=recipe_id,
+                atom_ov=atom_ov,
+                atom_extra_ov=atom_extra_ov,
+            )
             custom_stage_extras = [{} for _ in effective_templates]
             custom_stage_models = [None for _ in effective_templates]
             custom_stage_template_suffixes = [t.stage_suffix for t in effective_templates]
@@ -491,8 +501,22 @@ def compose_experiment_spec(
             custom_extra_ov = custom_stage_extras[tmpl_idx]
             custom_model = custom_stage_models[tmpl_idx]
             merged_ov = {**atom_ov, **stage_ov}
+            is_unpinned_omit = (
+                tmpl.profile == "router_session_affinity"
+                and str(tmpl.extra_params.get("affinity_mode", "")).strip().lower() == "unpinned"
+                and str(tmpl.extra_params.get("unpinned_mode", "omit_header")).strip().lower() == "omit_header"
+            )
             extra = dict(tmpl.extra_params)
-            extra.update(atom_extra_ov)
+            if is_unpinned_omit:
+                extra.update(
+                    {
+                        k: v
+                        for k, v in atom_extra_ov.items()
+                        if k not in ("affinity_mode", "session_id_header", "routing_mode", "wire_mode", "seed")
+                    }
+                )
+            else:
+                extra.update(atom_extra_ov)
             extra.update(custom_extra_ov)
             extra.update(stage_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
@@ -617,8 +641,10 @@ def compose_experiment_spec(
                 )
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
-            extra["routing_sensitivity"] = atom.routing_sensitivity
+            extra.setdefault("routing_sensitivity", atom.routing_sensitivity)
             for _rk, _rv in resolved_routing_overrides.items():
+                if is_unpinned_omit and _rk in ("session_id_header", "routing_mode", "wire_mode"):
+                    continue
                 extra.setdefault(_rk, _rv)
 
             is_probe = tmpl.profile in ("env_probe", "cache_cleanup")
@@ -648,6 +674,14 @@ def compose_experiment_spec(
                     else max(tmpl.min_requests, int(round(tmpl.num_requests * eff_sample_scale)))
                 )
             )
+            if (
+                tmpl.profile == "router_session_affinity"
+                and "num_requests" not in merged_ov
+                and ("sessions" in atom_extra_ov or "turns_per_session" in atom_extra_ov)
+            ):
+                eff_sessions = max(1, int(extra.get("sessions") or merged_ov.get("concurrency", def_conc)))
+                eff_turns = max(1, int(extra.get("turns_per_session") or 4))
+                def_reqs = eff_sessions * eff_turns
             effective_concurrency = max(1, int(merged_ov.get("concurrency", def_conc)))
             has_open_loop_rate = float(extra.get("request_rate", 0.0) or 0.0) > 0
             if not is_probe and effective_concurrency == 1 and (is_single_stream_mode or not has_open_loop_rate):

@@ -29,6 +29,9 @@ from inferbench.adapters.loadgen.profiles.mece_profiles import (
     build_slo_knee_point_finder_requests,
 )
 from inferbench.adapters.loadgen.profiles.parity import build_parity_requests
+from inferbench.adapters.loadgen.profiles.router_session_affinity import (
+    build_router_session_affinity_requests,
+)
 from inferbench.adapters.loadgen.profiles.standard import build_standard_requests
 
 # Controlled backward-compatibility aliases (NOT counted in BUILTIN_PROFILES / MECE catalog).
@@ -66,6 +69,7 @@ CANONICAL_PROFILES: dict[str, ProfileBuilder] = {
     "disaggregated_pd_transfer": build_disaggregated_pd_transfer_requests,
     "slo_knee_point_finder": build_slo_knee_point_finder_requests,
     "multi_lora_adapter_switch": build_multi_lora_adapter_switch_requests,
+    "router_session_affinity": build_router_session_affinity_requests,
 }
 
 BUILTIN_PROFILES: dict[str, ProfileBuilder] = dict(CANONICAL_PROFILES)

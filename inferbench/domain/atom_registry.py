@@ -211,6 +211,13 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         required_traffic_patterns=("multi_lora_adapter_switch", "template_split_traces"),
         insight_extractor="multi_lora",
     ),
+    AtomDeclaration(
+        atom_id="router_session_affinity_kv",
+        primary_profile="router_session_affinity",
+        routing_sensitivity="session_affinity_required",
+        required_traffic_patterns=("router_session_affinity", "session_ordered_multiturn", "per_request_traces"),
+        insight_extractor="router_session_affinity",
+    ),
 )
 
 ATOM_DECLARATIONS: Mapping[str, AtomDeclaration] = MappingProxyType(

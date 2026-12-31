@@ -388,6 +388,7 @@ function syncPolicyUi() {
   syncCriteriaUi();
   const hasSoak = hasSoakAtomSelected();
   if (ui.soakDurationBar) ui.soakDurationBar.hidden = !hasSoak;
+  if (typeof syncRouterSessionBarUi === "function") syncRouterSessionBarUi();
   const soakOv = state.atomOverrides.soak_endurance_stability || {};
   const activeDur = Number((soakOv.extra_params && soakOv.extra_params.duration_sec) || (ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended" ? 86400 : 300));
   if (ui.soakDurationChips) {
@@ -570,6 +571,9 @@ function resolveClientAtomStages(atom, ov, options) {
   }
 
   let tmpls = baseTmpls;
+  if (aid === "router_session_affinity_kv" && tmpls.length && typeof expandRouterSessionClientTemplates === "function") {
+    tmpls = expandRouterSessionClientTemplates(tmpls);
+  }
   const hasSteps = SWEEPABLE_SINGLE_STREAM_ATOMS.has(aid) && Array.isArray(atomOv.concurrency_steps) && atomOv.concurrency_steps.length > 0;
   if (aid === "context_length_ladder" && Array.isArray(atomOv.context_lengths) && atomOv.context_lengths.length) {
     const base = baseTmpls[0];
@@ -609,7 +613,10 @@ function resolveClientAtomStages(atom, ov, options) {
     const rawConc = hasSteps ? tmpl.concurrency : (isSingleStream && !isProbe ? 1 : (isProbe || tmpl.allow_concurrency_scaling === false ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale))));
     const c = isProbe ? tmpl.concurrency : (hasSteps && stageOv.concurrency === undefined ? tmpl.concurrency : (mergedOv.concurrency ?? rawConc));
     const rawReqs = isProbe || hasSteps ? tmpl.num_requests : (isSingleStream ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale)) : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
-    const n = mergedOv.num_requests ?? rawReqs;
+    const rsaLinkedReqs = (aid === "router_session_affinity_kv" && mergedOv.num_requests === undefined && (atomExtra.sessions || atomExtra.turns_per_session))
+      ? (Math.max(1, Number(atomExtra.sessions || c)) * Math.max(1, Number(atomExtra.turns_per_session || 4)))
+      : null;
+    const n = mergedOv.num_requests ?? rsaLinkedReqs ?? rawReqs;
     const mergedExtra = Object.assign({}, tmpl.extra_params || {}, atomExtra, stageOv.extra_params || {});
     const rawMergedDur = stageOv.duration_sec !== undefined ? stageOv.duration_sec : (atomOv.duration_sec !== undefined ? atomOv.duration_sec : ((stageOv.extra_params && stageOv.extra_params.duration_sec !== undefined) ? stageOv.extra_params.duration_sec : atomExtra.duration_sec));
     const ovDur = rawMergedDur !== undefined && rawMergedDur !== null && String(rawMergedDur).trim() !== "" ? Number(rawMergedDur) : NaN;

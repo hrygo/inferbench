@@ -226,7 +226,9 @@ def rr_rank(shard_id: int, local_seq: int, num_shards: int, effective_dp_size: i
 def _normalize_overrides(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in (raw or {}).items():
-        if value is None or value == "":
+        if value is None:
+            continue
+        if value == "" and str(key) != "session_id_header":
             continue
         out[str(key)] = value
     return out
@@ -244,7 +246,9 @@ def normalize_legacy_routing_inputs(extra: Mapping[str, Any] | None) -> tuple[di
         "dp_routing_owner", "effective_dp_size", "dp_rank_body_key", "dp_rank_header",
         "session_id_header", "hash_algorithm",
     ):
-        if src.get(key) not in (None, ""):
+        if key == "session_id_header" and key in src and src.get(key) == "":
+            out[key] = ""
+        elif src.get(key) not in (None, ""):
             out[key] = src[key]
 
     if "dp_rank_mode" in src and str(src.get("dp_rank_mode") or "").strip():

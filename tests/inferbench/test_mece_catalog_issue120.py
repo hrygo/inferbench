@@ -201,9 +201,9 @@ class _MeceMockServer:
 class MeceCatalogIssue120Test(unittest.TestCase):
     def test_mece_100_percent_bijection(self) -> None:
         atom_profiles = {t.profile for a in ATOM_CATALOG.values() for t in a.stage_templates}
-        self.assertEqual(len(BUILTIN_PROFILES), 24)
-        self.assertEqual(len(ATOM_CATALOG), 26)
-        self.assertEqual(len(SCENARIO_RECIPES), 8)
+        self.assertEqual(len(BUILTIN_PROFILES), 25)
+        self.assertEqual(len(ATOM_CATALOG), 27)
+        self.assertEqual(len(SCENARIO_RECIPES), 9)
         self.assertIn("pd_disaggregation", ATOM_CATEGORIES)
         self.assertEqual(set(BUILTIN_PROFILES) | {"env_probe", "cache_cleanup"}, atom_profiles)
         self.assertTrue(set(DEPRECATED_PROFILE_ALIASES).isdisjoint(BUILTIN_PROFILES))
