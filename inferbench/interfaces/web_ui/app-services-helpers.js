@@ -89,7 +89,7 @@ function _svcOptionBaseLabel(svc) {
   const primary = _svcHelperHostPort(urls[0]);
   let label;
   if (primary) {
-    label = (primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "")) + " · " + title;
+    label = title + " · " + primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "");
   } else {
     const nodesLabel = _svcHelperNodesLabel(svc);
     label = nodesLabel ? (title + " · " + nodesLabel) : title;

@@ -2133,54 +2133,54 @@ for (const p of process.argv.slice(2)) {
   if (opts.length !== 12) throw new Error("unexpected option count: " + opts.length + " " + JSON.stringify(opts));
   // Active services sort before degraded ones; degraded keeps a visible status suffix.
   if (opts[opts.length - 1].value !== "svc_degraded_0014") throw new Error("degraded service should sort after active services");
-  if (opts[opts.length - 1].label !== "203.0.113.70:7300 · Slow-Model [降级]") {
+  if (opts[opts.length - 1].label !== "Slow-Model · 203.0.113.70:7300 [降级]") {
     throw new Error("degraded label mismatch: " + opts[opts.length - 1].label);
   }
   const labelOf = (sid) => { const o = opts.find((x) => x.value === sid); return o ? o.label : ""; };
   const pdLabel = labelOf("svc_pd_0004");
-  if (pdLabel !== "203.0.113.10:8000 · deepseek-r1-671b") {
-    throw new Error("PD service label must be host:port + model: " + pdLabel);
+  if (pdLabel !== "deepseek-r1-671b · 203.0.113.10:8000") {
+    throw new Error("PD service label must be model + host:port: " + pdLabel);
   }
   if (pdLabel.includes("node-p1") || pdLabel.includes("PD分离")) {
     throw new Error("PD service label kept redundant node/topology text: " + pdLabel);
   }
-  if (labelOf("svc_dup_0005") !== "203.0.113.20:8000 · Llama-3-70B" || labelOf("svc_dup_0006") !== "203.0.113.20:8001 · Llama-3-70B") {
+  if (labelOf("svc_dup_0005") !== "Llama-3-70B · 203.0.113.20:8000" || labelOf("svc_dup_0006") !== "Llama-3-70B · 203.0.113.20:8001") {
     throw new Error("duplicate services were not distinguished by entry host:port: " + JSON.stringify([labelOf("svc_dup_0005"), labelOf("svc_dup_0006")]));
   }
   // Identical model + host:port options get service_id disambiguation.
   if (
-    labelOf("svc_sameurl_0008") !== "203.0.113.30:8080 · Shared-Proxy (svc_sameurl_0008)"
-    || labelOf("svc_sameurl_0009") !== "203.0.113.30:8080 · Shared-Proxy (svc_sameurl_0009)"
+    labelOf("svc_sameurl_0008") !== "Shared-Proxy · 203.0.113.30:8080 (svc_sameurl_0008)"
+    || labelOf("svc_sameurl_0009") !== "Shared-Proxy · 203.0.113.30:8080 (svc_sameurl_0009)"
   ) {
     throw new Error("same-URL collision lost service_id disambiguation: " + JSON.stringify([labelOf("svc_sameurl_0008"), labelOf("svc_sameurl_0009")]));
   }
-  if (labelOf("svc_gw_0007") !== "api.example.invalid/v1 · glm-5") {
+  if (labelOf("svc_gw_0007") !== "glm-5 · api.example.invalid/v1") {
     throw new Error("gateway service label mismatch: " + labelOf("svc_gw_0007"));
   }
-  if (labelOf("svc_nomodel_0010") !== "203.0.113.40:9000 · Manual-Svc") {
+  if (labelOf("svc_nomodel_0010") !== "Manual-Svc · 203.0.113.40:9000") {
     throw new Error("model-less service should fall back to display_name: " + labelOf("svc_nomodel_0010"));
   }
   if (labelOf("svc_nourl_0011") !== "node-only-model · node-a,node-b 等3节点") {
     throw new Error("URL-less service should fall back to node summary: " + labelOf("svc_nourl_0011"));
   }
-  if (labelOf("svc_multi_0012") !== "203.0.113.50:7000 · Model-A +1") {
+  if (labelOf("svc_multi_0012") !== "Model-A +1 · 203.0.113.50:7000") {
     throw new Error("multi-model service should annotate +N: " + labelOf("svc_multi_0012"));
   }
-  if (labelOf("svc_multientry_0013") !== "203.0.113.60:7100 (+1) · Multi-EP") {
+  if (labelOf("svc_multientry_0013") !== "Multi-EP · 203.0.113.60:7100 (+1)") {
     throw new Error("multi-entry service should prefer effective entry urls and annotate +N: " + labelOf("svc_multientry_0013"));
   }
   for (const o of opts.slice(1)) {
     if (/^svc_[0-9a-z_]+$/i.test(o.label)) throw new Error("option still displays raw service_id: " + JSON.stringify(o));
   }
-  // Arm selects reuse the same "host:port · model" labels.
+  // Arm selects reuse the same "model · host:port" labels.
   const W = vm.runInContext("InferBenchStudyWizard", context);
   const armSelectHtml = W.renderWizardArmsHtml(
     vm.runInContext("studyUi.wizardArms", context),
     vm.runInContext("studyUi.services", context),
     "two_arm_ab",
   );
-  if (!armSelectHtml.includes(">203.0.113.10:8000 · deepseek-r1-671b</option>")) {
-    throw new Error("arm service select missing host:port + model label: " + armSelectHtml);
+  if (!armSelectHtml.includes(">deepseek-r1-671b · 203.0.113.10:8000</option>")) {
+    throw new Error("arm service select missing model + host:port label: " + armSelectHtml);
   }
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
@@ -2225,8 +2225,8 @@ for (const p of process.argv.slice(2)) {
   if (!sc.innerHTML.includes('<option value="svc_fb_001">Fallback-Service</option>')) {
     throw new Error("standalone fallback did not render display_name: " + sc.innerHTML);
   }
-  if (!sc.innerHTML.includes('<option value="svc_fb_url">203.0.113.88:8080 · FB-Model</option>')) {
-    throw new Error("standalone fallback did not render host:port + model: " + sc.innerHTML);
+  if (!sc.innerHTML.includes('<option value="svc_fb_url">FB-Model · 203.0.113.88:8080</option>')) {
+    throw new Error("standalone fallback did not render model + host:port: " + sc.innerHTML);
   }
   if (sc.innerHTML.includes("svc_fb_stale") || sc.innerHTML.includes("svc_fb_arch")) {
     throw new Error("standalone fallback kept stale/archived services: " + sc.innerHTML);

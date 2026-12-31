@@ -94,7 +94,7 @@ function _studyFallbackServiceLabel(svc) {
   const primary = String(urls[0] || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   let label;
   if (primary) {
-    label = (primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "")) + " · " + title;
+    label = title + " · " + primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "");
   } else {
     const nodes = Array.isArray(svc.member_node_ids) && svc.member_node_ids.length
       ? svc.member_node_ids.map((n) => String(n || "").trim()).filter(Boolean)
