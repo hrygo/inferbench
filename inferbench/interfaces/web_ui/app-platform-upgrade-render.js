@@ -113,6 +113,8 @@ const _PU_PHASE_LABELS = {
   restarting: "重启控制面服务",
   control_restarted_awaiting_finalize: "控制面已重启，等待本机收口校验",
   verifying: "健康验收中",
+  local_agent: "更新本机 Agent",
+  verifying_node: "验收本机节点",
   seeding: "同步 Agent 种子包",
   rolling_back: "自动回滚中",
 };
@@ -135,6 +137,8 @@ const _PU_PHASE_RANK = {
   restarting: 4,
   control_restarted_awaiting_finalize: 5,
   verifying: 5,
+  local_agent: 5,
+  verifying_node: 5,
   seeding: 5,
   completed: 6,
   completed_reconciled: 6,
@@ -145,10 +149,21 @@ function puRenderPhaseTimeline(st) {
   if (!st || !st.status || st.status === "idle") return "";
   const status = String(st.status || "").toLowerCase();
   const phase = String(st.phase || "launching").toLowerCase();
+  const lastPhase = String(st.last_phase || "").toLowerCase();
   const isActive = ["launching", "running", "restarting"].includes(status);
   const isRb = phase === "rolling_back" || status === "rolled_back";
   const isFail = status === "failed" || status === "rolled_back";
-  const curIdx = _PU_PHASE_RANK[phase] !== undefined ? _PU_PHASE_RANK[phase] : (status === "succeeded" ? 6 : 0);
+  let curIdx = 0;
+  if (status === "succeeded") {
+    curIdx = 6;
+  } else if (isFail || isRb) {
+    if (phase === "launch_failed") curIdx = 0;
+    else if (lastPhase && _PU_PHASE_RANK[lastPhase] !== undefined) curIdx = Math.max(0, _PU_PHASE_RANK[lastPhase]);
+    else if (phase === "reconciled_timeout" || status === "rolled_back") curIdx = 5;
+    else if (_PU_PHASE_RANK[phase] !== undefined) curIdx = Math.max(0, _PU_PHASE_RANK[phase]);
+  } else if (_PU_PHASE_RANK[phase] !== undefined) {
+    curIdx = _PU_PHASE_RANK[phase];
+  }
   const items = _PU_PHASE_STEPS.map((step, idx) => {
     let cls = "";
     if (status === "succeeded") cls = "is-done";
@@ -157,10 +172,19 @@ function puRenderPhaseTimeline(st) {
     else if (idx === Math.max(0, curIdx) && isFail) cls = status === "rolled_back" ? "is-warn" : "is-error";
     return `<li class="pu-phase-node${cls ? " " + cls : ""}"><span class="pu-phase-dot" aria-hidden="true"></span><span class="pu-phase-label">${_puEsc(step.label)}</span></li>`;
   }).join("");
-  const detail = String(st.phase_detail || "").trim()
-    || (isRb ? "升级未完成，正在回滚或已完成快照回滚" : (isActive ? (_PU_PHASE_LABELS[phase] || "执行中…") : ""));
+  const stepLbl = _PU_PHASE_STEPS[Math.min(_PU_PHASE_STEPS.length - 1, Math.max(0, curIdx))].label;
+  let detail = "";
+  if (isRb) {
+    detail = isActive
+      ? (String(st.phase_detail || "").trim() || `在「${stepLbl}」阶段触发自动回滚`)
+      : `在「${stepLbl}」阶段触发自动回滚（已完成回滚）`;
+  } else if (isFail) {
+    detail = `在「${stepLbl}」阶段失败`;
+  } else if (isActive) {
+    detail = String(st.phase_detail || "").trim() || _PU_PHASE_LABELS[phase] || "执行中…";
+  }
   return `<ol class="pu-phase-timeline" aria-label="控制面升级阶段进度">${items}</ol>` +
-    (detail && isActive ? `<div class="pu-phase-detail muted">${_puEsc(detail)}</div>` : "");
+    (detail ? `<div class="pu-phase-detail muted">${_puEsc(detail)}</div>` : "");
 }
 
 function puRenderStepper(st, ctx) {
@@ -289,7 +313,8 @@ function puRenderReadiness(readiness, preflight, selectedPkg, opts) {
   const blockerRows = blockers.length
     ? `<div class="pu-blockers">${blockers.map((b) => {
         let btn = "";
-        if (b.tab) btn = `<button class="btn btn--secondary btn--small" type="button" data-pu-tab="${_puEsc(b.tab)}">${_puEsc(b.actionLabel)}</button>`;
+        if (b.tab && b.rolloutId) btn = `<button class="btn btn--secondary btn--small" type="button" data-pu-tab="${_puEsc(b.tab)}" data-pu-open-rollout-id="${_puEsc(b.rolloutId)}">${_puEsc(b.actionLabel)}</button>`;
+        else if (b.tab) btn = `<button class="btn btn--secondary btn--small" type="button" data-pu-tab="${_puEsc(b.tab)}">${_puEsc(b.actionLabel)}</button>`;
         else if (b.rolloutId) btn = `<button class="btn btn--secondary btn--small" type="button" data-pu-open-rollout-id="${_puEsc(b.rolloutId)}">${_puEsc(b.actionLabel)}</button>`;
         else if (b.action) btn = `<button class="btn btn--secondary btn--small" type="button" data-pu-nav="${_puEsc(b.action)}">${_puEsc(b.actionLabel)}</button>`;
         return `<div class="pu-blocker-row"><span>${_puEsc(b.label)}</span>${btn}</div>`;
@@ -327,17 +352,23 @@ function puRenderReadiness(readiness, preflight, selectedPkg, opts) {
   };
 }
 
-function _puRenderSinglePackageCard(pkg, selectedFilename, currentVersion, hostArch, activePkgFilename) {
+function _puRenderSinglePackageCard(pkg, selectedFilename, currentVersion, hostArch, pkgOpts) {
+  const opts = typeof pkgOpts === "string" ? { activePkgFilename: pkgOpts } : (pkgOpts || {});
   const selected = pkg.filename === selectedFilename;
   const rel = _puClassifyPackageRelation(pkg, currentVersion, hostArch);
   const ver = pkg.inferbench_version || pkg.version || "-";
   const shaFull = String(pkg.sha256 || "");
   const shaShort = shaFull.slice(0, 12);
-  const inUse = Boolean(activePkgFilename && pkg.filename === activePkgFilename);
+  const inUse = Boolean(opts.activePkgFilename && pkg.filename === opts.activePkgFilename);
+  const isDeleting = Boolean(opts.deletingFilename && pkg.filename === opts.deletingFilename);
+  const isArmedDel = Boolean(!inUse && !isDeleting && opts.armedDeleteFilename && pkg.filename === opts.armedDeleteFilename);
   const shaBtn = shaShort
     ? `<button class="pu-sha-copy" type="button" data-pu-copy-sha="${_puEsc(shaFull)}" title="点击复制完整 SHA-256">SHA-256 ${_puEsc(shaShort)}</button>`
     : `<span>SHA-256 —</span>`;
-  const delBtn = `<button class="btn btn--ghost btn--small pu-pkg-delete" type="button" data-pu-delete-pkg="${_puEsc(pkg.filename)}"${inUse ? ' disabled title="当前平台升级正在使用该更新包"' : ' title="删除该更新包以释放磁盘空间"'}>删除</button>`;
+  const delClass = isArmedDel ? "btn btn--danger btn--small pu-pkg-delete" : "btn btn--ghost btn--small pu-pkg-delete";
+  const delLabel = isDeleting ? "删除中…" : (isArmedDel ? "确认删除？" : "删除");
+  const delTitle = inUse ? "当前平台升级正在使用该更新包" : (isDeleting ? "正在删除更新包" : (isArmedDel ? "再次点击确认永久删除该更新包" : "删除该更新包以释放磁盘空间"));
+  const delBtn = `<button class="${delClass}" type="button" data-pu-delete-pkg="${_puEsc(pkg.filename)}"${(inUse || isDeleting) ? " disabled" : ""} title="${delTitle}">${delLabel}</button>`;
   return `
     <label class="pu-pkg-card${selected ? " is-selected" : ""}${rel.kind === "arch_mismatch" ? " is-mismatch" : ""}">
       <input type="radio" name="pu-package-radio" value="${_puEsc(pkg.filename)}" ${selected ? "checked" : ""} />
@@ -359,7 +390,7 @@ function _puRenderSinglePackageCard(pkg, selectedFilename, currentVersion, hostA
     </label>`;
 }
 
-function puRenderPackageList(packages, selectedFilename, currentVersion, hostArch, activePkgFilename) {
+function puRenderPackageList(packages, selectedFilename, currentVersion, hostArch, pkgOpts) {
   const pkgs = Array.isArray(packages) ? packages : [];
   if (!pkgs.length) {
     return `<div class="muted pu-pkg-empty">暂无已上传的 All-in-One 更新包，请拖入或选择 <code>inferbench-installer-{arch}-{ver}.tar.gz</code>。</div>`;
@@ -367,9 +398,9 @@ function puRenderPackageList(packages, selectedFilename, currentVersion, hostArc
   const primary = pkgs.slice(0, 3);
   const rest = pkgs.slice(3);
   const selectedInRest = rest.some((p) => p.filename === selectedFilename);
-  let html = `<div class="pu-pkg-list">${primary.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, activePkgFilename)).join("")}</div>`;
+  let html = `<div class="pu-pkg-list">${primary.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, pkgOpts)).join("")}</div>`;
   if (rest.length) {
-    html += `<details class="pu-pkg-more"${selectedInRest ? " open" : ""}><summary>展开历史更新包（${rest.length} 个）</summary><div class="pu-pkg-list">${rest.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, activePkgFilename)).join("")}</div></details>`;
+    html += `<details class="pu-pkg-more"${selectedInRest ? " open" : ""}><summary>展开历史更新包（${rest.length} 个）</summary><div class="pu-pkg-list">${rest.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, pkgOpts)).join("")}</div></details>`;
   }
   return html;
 }
@@ -393,7 +424,7 @@ function puRenderOtaEmbed(st) {
       <strong>关联节点 Agent OTA · <code>${_puEsc(ota.rollout_id)}</code></strong>
       <div class="pu-ota-embed-actions">
         <span class="${badgeCls}">${_puEsc(statusLabels[statusKey] || statusKey)}</span>
-        <button class="btn btn--secondary btn--small" type="button" data-pu-tab="agents">在更新中心管理</button>
+        <button class="btn btn--secondary btn--small" type="button" data-pu-tab="agents" data-pu-open-rollout-id="${_puEsc(ota.rollout_id)}">在更新中心管理</button>
       </div>
     </div>
     <progress class="pu-progress ${barCls}" max="100" value="${total > 0 ? pct : 0}" aria-label="Agent 批量升级进度"></progress>
@@ -421,6 +452,8 @@ function puRenderCompleteBanner(st, needsPageReload, opts) {
   const otaCancelled = otaStatus === "cancelled";
   const planRows = Array.isArray(o.planRows) ? o.planRows : [];
   const outdatedCount = planRows.filter((r) => r.classification === "eligible").length;
+  const blockedCount = planRows.filter((r) => r.classification === "blocked").length;
+  const offlineCount = planRows.filter((r) => r.classification === "offline").length;
   const upToDateCount = planRows.filter((r) => r.classification === "up_to_date" || r.classification === "co_located").length;
   const seedArches = Array.isArray(st.agent_seed_arches) ? st.agent_seed_arches : [];
 
@@ -448,8 +481,14 @@ function puRenderCompleteBanner(st, needsPageReload, opts) {
     const bothSeeds = seedArches.includes("x86_64") && seedArches.includes("aarch64");
     const seedVal = seedArches.length ? seedArches.join(" / ") : "待同步";
     const seedCls = bothSeeds ? "is-ok" : (seedArches.length ? "is-warn" : "");
-    const nodeCls = planRows.length === 0 ? "is-ok" : (outdatedCount === 0 && !otaFailed ? "is-ok" : "is-warn");
-    const nodeVal = planRows.length === 0 ? "无纳管节点" : `${upToDateCount}/${planRows.length} 已对齐${outdatedCount ? `（待升 ${outdatedCount}）` : ""}`;
+    const nodeCls = (planRows.length === 0 || (upToDateCount === planRows.length && !otaFailed)) ? "is-ok" : "is-warn";
+    const unalignedParts = [];
+    if (outdatedCount) unalignedParts.push(`待升 ${outdatedCount}`);
+    if (blockedCount) unalignedParts.push(`缺包阻塞 ${blockedCount}`);
+    if (offlineCount) unalignedParts.push(`离线 ${offlineCount}`);
+    const nodeVal = planRows.length === 0
+      ? "无纳管节点"
+      : `${upToDateCount}/${planRows.length} 已对齐${unalignedParts.length ? `（${unalignedParts.join(" / ")}）` : ""}`;
     checklistHtml = `
       <ul class="pu-verify-list" aria-label="第 5 步升级完成验收项">
         <li class="is-ok">控制面健康版本：<b>v${_puEsc(toVer || o.currentVersion || "-")}</b></li>
@@ -460,11 +499,13 @@ function puRenderCompleteBanner(st, needsPageReload, opts) {
   }
 
   const actionBtns = [];
-  if (otaFailed || otaCancelled || (!st.auto_upgrade_agents && outdatedCount > 0)) {
-    actionBtns.push(`<button class="btn btn--secondary btn--small" type="button" data-pu-tab="agents">${otaFailed ? "前往重试失败节点" : "前往升级过期 Agent"}</button>`);
+  if (ota && ota.rollout_id && (otaFailed || otaCancelled)) {
+    actionBtns.push(`<button class="btn btn--secondary btn--small" type="button" data-pu-tab="agents" data-pu-open-rollout-id="${_puEsc(ota.rollout_id)}">${otaFailed ? "前往重试失败节点" : "查看已取消批次"}</button>`);
+  } else if (otaFailed || otaCancelled || (!st.auto_upgrade_agents && (outdatedCount > 0 || blockedCount > 0))) {
+    actionBtns.push(`<button class="btn btn--secondary btn--small" type="button" data-pu-tab="agents">${otaFailed ? "前往节点 OTA 处理" : (outdatedCount > 0 ? "前往升级过期 Agent" : "前往排查节点包")}</button>`);
   }
   if (needsPageReload) {
-    actionBtns.push(`<button class="btn btn--primary btn--small" id="btn-pu-reload" type="button">刷新页面加载新版界面</button>`);
+    actionBtns.push(`<button class="btn btn--primary btn--small" data-pu-reload="1" type="button">刷新页面加载新版界面</button>`);
   }
   return {
     visible: true,

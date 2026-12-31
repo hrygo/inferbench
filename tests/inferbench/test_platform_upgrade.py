@@ -1813,15 +1813,20 @@ def test_issue_265_backend_phases_live_log_delete_api_and_seed_arches(
 
     from inferbench.application.platform_upgrade import _detect_installer_phase
 
-    # 1. Milestone phase detection covers real installer stdout lines
+    # 1. Milestone phase detection covers real installer stdout lines monotonically
     assert _detect_installer_phase("==> Extracting installer support files...")[0] == "extracting"
+    assert _detect_installer_phase("==> [1/3] Installing control plane...") is None
+    assert _detect_installer_phase("==> Installing control plane...") is None
     assert _detect_installer_phase("==> [control] Checking disk headroom and in-flight work")[0] == "preflight"
     assert _detect_installer_phase("==> [control] Capturing static SQLite")[0] == "backing_up"
     assert _detect_installer_phase("==> [control] Publishing release and writing environment files")[0] == "installing"
     assert _detect_installer_phase("==> [control] Starting control plane service (systemd)...")[0] == "restarting"
     assert _detect_installer_phase("==> [control] Waiting up to 60s for control plane health")[0] == "verifying"
+    assert _detect_installer_phase("==> [2/3] Installing local agent...")[0] == "local_agent"
+    assert _detect_installer_phase("==> [3/3] Verifying node registration and readiness...")[0] == "verifying_node"
     assert _detect_installer_phase("==> [finalize] Seeding versioned Agent bank")[0] == "seeding"
-    assert _detect_installer_phase("WARN: All-in-One installation did not complete; rolling back")[0] == "rolling_back"
+    rb_det = _detect_installer_phase("WARN: All-in-One installation did not complete; rolling back")
+    assert rb_det is not None and rb_det[0] == "rolling_back" and "协同回滚" in rb_det[1]
     assert _detect_installer_phase("ordinary output line") is None
 
     # 2. Progress overlay merge prevents backward regression after control_restarted_awaiting_finalize
@@ -1935,6 +1940,104 @@ def test_issue_265_backend_phases_live_log_delete_api_and_seed_arches(
     assert prog_seen.is_file()
     assert not Path(str(cfg["progress_file"])).exists()
 
+    # 3b. Worker enforces monotonic progress and preserves last_phase on rollback/failure
+    rb_dump = tmp_path / "rb_finalize.json"
+    fake_rb_installer = (
+        "#!/usr/bin/env bash\n"
+        "echo '==> [1/3] Installing control plane...'\n"
+        "echo '==> [control] Capturing static SQLite'\n"
+        "echo '==> [control] Publishing release and writing environment files'\n"
+        "echo '==> [control] Extracting runtime and application files...'\n"
+        "echo 'WARN: All-in-One installation did not complete; rolling back'\n"
+        "echo 'OK: coordinated rollback completed'\n"
+        "exit 1\n"
+    ).encode("utf-8")
+    rb_pkg = tmp_path / f"inferbench-installer-{arch}-2.7.1.tar.gz"
+    rb_pkg.write_bytes(
+        _build_installer_tarball(
+            version="2.7.1",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_rb_installer},
+        )
+    )
+    rb_cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_rb_265"}, rb_pkg)
+    rb_cfg["use_sudo"] = False
+    Path(str(rb_cfg["token_file"])).write_text("tok", encoding="utf-8")
+    rb_worker = tmp_path / "worker_rb.py"
+    rb_worker.write_text(svc.platform_upgrade._render_worker_script(rb_cfg), encoding="utf-8")
+    rb_site = tmp_path / "site_rb"
+    rb_site.mkdir()
+    (rb_site / "sitecustomize.py").write_text(
+        "import os, urllib.request\n"
+        "class _R:\n"
+        "    status = 200\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def read(self): return b'{}'\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        with open(os.environ['RB_DUMP'], 'wb') as f: f.write(req.data or b'{}')\n"
+        "        return _R()\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    rb_proc = subprocess.run(
+        [sys.executable, str(rb_worker)],
+        env={**os.environ, "PYTHONPATH": str(rb_site), "RB_DUMP": str(rb_dump)},
+        check=False,
+        timeout=15,
+    )
+    assert rb_proc.returncode == 1
+    rb_fin = json.loads(rb_dump.read_text(encoding="utf-8"))
+    assert rb_fin["status"] == "rolled_back"
+    assert rb_fin["last_phase"] == "installing"
+
+    # 3c. In-flight rollback progress overlay preserves last_phase across status & timeout reconcile
+    rb_live_uid = "plat_rb_live_265"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": rb_live_uid,
+                "status": "running",
+                "phase": "launching",
+                "target_version": "9.9.9",
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    svc.platform_upgrade._worker_progress_path(rb_live_uid).write_text(
+        json.dumps(
+            {
+                "upgrade_id": rb_live_uid,
+                "phase": "rolling_back",
+                "phase_detail": "安装中断，正在协同回滚控制面与本机 Agent",
+                "last_phase": "installing",
+            }
+        ),
+        encoding="utf-8",
+    )
+    st_rb_live = svc.get_platform_upgrade_status()
+    assert st_rb_live["phase"] == "rolling_back"
+    assert st_rb_live["last_phase"] == "installing"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": rb_live_uid,
+                "status": "running",
+                "phase": "launching",
+                "target_version": "9.9.9",
+                "started_at": "2020-01-01T00:00:00+00:00",
+                "updated_at": "2020-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    st_rb_timeout = svc.get_platform_upgrade_status()
+    assert st_rb_timeout["status"] == "failed"
+    assert st_rb_timeout["last_phase"] == "installing"
+
     # 4. DELETE /v1/system/installer-packages/{filename}: 403/422/404/409/200
     from fastapi.testclient import TestClient
 
@@ -1976,6 +2079,23 @@ def test_issue_265_backend_phases_live_log_delete_api_and_seed_arches(
     assert body_ok["deleted"] is True
     assert body_ok["freed_bytes"] == len(pkg_bytes)
     assert not (svc_del.platform_upgrade.installer_dir / other_name).exists()
+
+    # Stale timed-out active upgrade is reconciled before delete guard so cleanup isn't stuck
+    stale_pkg = f"inferbench-installer-{arch}-2.9.0.tar.gz"
+    (svc_del.platform_upgrade.installer_dir / stale_pkg).write_bytes(pkg_bytes)
+    svc_del.platform_upgrade._save_state(
+        {
+            "upgrade_id": "plat_stale_265",
+            "status": "running",
+            "phase": "installing",
+            "package_filename": stale_pkg,
+            "target_version": "2.9.0",
+            "started_at": "2020-01-01T00:00:00+00:00",
+        }
+    )
+    resp_stale_del = client.delete(f"/v1/system/installer-packages/{stale_pkg}", headers=admin_hdr)
+    assert resp_stale_del.status_code == 200
+    assert resp_stale_del.json()["deleted"] is True
 
 
 def test_issue_265_webui_update_center_closed_loop() -> None:
@@ -2126,7 +2246,158 @@ const partialPkgWarn = sandbox.packageSummaryHtml({
 assert.ok(partialPkgWarn.includes("aarch64"));
 assert.ok(partialPkgWarn.includes("data-open-platform-upgrade-from-ota"));
 
+// 9. P0 #1: Memory-backed two-step confirm survives puRefreshCenterAgentsIfOpen() redraw
+(async () => {
+let fetchCalls = [];
+let intervalCount = 0;
+let clearedIntervals = 0;
+sandbox.window.setInterval = () => { intervalCount += 1; return intervalCount; };
+sandbox.window.clearInterval = () => { clearedIntervals += 1; };
+const mockRolloutActive = {
+  rollout_id: "upg_arm_1", status: "running", target_version: "2.7.0", actor_name: "ops",
+  tasks: [{ node_id: "n1", status: "installing" }],
+  summary: { total: 1, in_flight: 1, succeeded: 0, failed: 0, rolled_back: 0, skipped: 0, cancelled: 0 },
+};
+const mockRolloutFailed = {
+  rollout_id: "upg_hist_fail", status: "partial_failed", target_version: "2.7.0", actor_name: "ops",
+  tasks: [{ node_id: "n1", status: "failed", output_tail: "boom" }],
+  summary: { total: 1, in_flight: 0, succeeded: 0, failed: 1, rolled_back: 0, skipped: 0, cancelled: 0 },
+};
+sandbox.fetchJson = async (url, opts) => {
+  fetchCalls.push({ url, method: (opts && opts.method) || "GET", body: opts && opts.body });
+  if (url.endsWith("/cancel")) return { ...mockRolloutActive, status: "cancelled" };
+  if (url.endsWith("/retry-failed")) return { ...mockRolloutFailed, status: "running" };
+  if (url === "/v1/nodes/upgrade-rollouts/upg_hist_fail") return mockRolloutFailed;
+  if (url === "/v1/nodes/upgrade-rollouts" && opts && opts.method === "POST") return { ...mockRolloutActive, rollout_id: "upg_new_9" };
+  if (url.startsWith("/v1/system/installer-packages/") && opts && opts.method === "DELETE") return { deleted: true, freed_bytes: 100, preflight: { disk_ok: true, privilege_ok: true } };
+  if (url === "/v1/system/installer-packages") return { packages: [], host_arch: "x86_64", current_version: "2.6.0" };
+  return {};
+};
+const dlgEl = makeEl("platform-upgrade-dialog");
+dlgEl.open = true;
+const upgUi = vm.runInContext("upgradeUi", sandbox);
+const centerSt = vm.runInContext("puCenterState", sandbox);
+upgUi.rollout = mockRolloutActive;
+centerSt.showRolloutId = "upg_arm_1";
+sandbox.puSetCenterTab("agents");
+const firstCancel = await sandbox.runUpgradeAction("cancel", null);
+assert.strictEqual(firstCancel, false);
+assert.strictEqual(fetchCalls.filter((c) => c.url.endsWith("/cancel")).length, 0);
+assert.ok(makeEl("pu-pane-agents").innerHTML.includes("确认取消批次"));
+// Simulate SSE/poll redraw — confirm state MUST persist!
+sandbox.puRefreshCenterAgentsIfOpen();
+assert.ok(makeEl("pu-pane-agents").innerHTML.includes("确认取消批次"));
+const secondCancel = await sandbox.runUpgradeAction("cancel", null);
+assert.strictEqual(secondCancel, true);
+assert.strictEqual(fetchCalls.filter((c) => c.url.endsWith("/cancel")).length, 1);
+
+// 10. P0 #2: Opening historical partial_failed rollout & launching OTA starts upgrade poll with re-entrancy guard
+await sandbox.puOpenAgentRolloutInCenter("upg_hist_fail");
+assert.ok(makeEl("pu-pane-agents").innerHTML.includes("upg_hist_fail"));
+assert.ok(makeEl("pu-pane-agents").innerHTML.includes("重试失败节点"));
+const firstRetry = await sandbox.runUpgradeAction("retry-failed", null);
+assert.strictEqual(firstRetry, false);
+assert.ok(makeEl("pu-pane-agents").innerHTML.includes("确认重试失败节点"));
+assert.strictEqual(await sandbox.runUpgradeAction("retry-failed", null), true);
+assert.strictEqual(fetchCalls.filter((c) => c.url.endsWith("/retry-failed")).length, 1);
+
+// Planning draft preservation + launch polling + double-click lock
+centerSt.showRolloutId = "";
+upgUi.rollout = null;
+upgUi.plan = {
+  target_version: "2.7.0", packages: [],
+  nodes: [
+    { node_id: "n1", arch: "x86_64", agent_version: "2.6.0", classification: "eligible" },
+    { node_id: "n2", arch: "x86_64", agent_version: "2.6.0", classification: "eligible" },
+  ],
+};
+const paneEl = makeEl("pu-pane-agents");
+const cb1 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n1" : "" };
+const cb2 = { checked: false, getAttribute: (k) => k === "data-pu-agent-select" ? "n2" : "" };
+paneEl.querySelectorAll = (sel) => sel === "[data-pu-agent-select]" ? [cb1, cb2] : (sel === "[data-pu-agent-select]:checked" ? [cb1, cb2].filter((c) => c.checked) : []);
+makeEl("pu-agent-canary").checked = false;
+makeEl("pu-agent-concurrency").value = "4";
+makeEl("pu-agent-busy").value = "skip";
+sandbox.puRenderAgentsTab({ plan: upgUi.plan });
+assert.strictEqual(JSON.stringify(centerSt.selectedIds), JSON.stringify(["n1"]));
+assert.strictEqual(centerSt.canary, false);
+assert.strictEqual(centerSt.concurrency, "4");
+assert.strictEqual(centerSt.busyPolicy, "skip");
+assert.ok(paneEl.innerHTML.includes("确认更新 1 台节点 Agent"));
+sandbox.stopUpgradePoll();
+const prevInterval = intervalCount;
+await Promise.all([sandbox.puLaunchAgentsOtaFromCenter(), sandbox.puLaunchAgentsOtaFromCenter()]);
+assert.strictEqual(fetchCalls.filter((c) => c.url === "/v1/nodes/upgrade-rollouts" && c.method === "POST").length, 1);
+assert.ok(intervalCount > prevInterval, "expected startUpgradePoll to start polling");
+
+// 11. P1 #4: Package delete requires two clicks
+const puSt = sandbox.__platformUpgradeTest.platformUpgradeState;
+puSt.packages = [pkg];
+const del1 = await sandbox.__platformUpgradeTest.handleDeletePlatformInstaller(pkg.filename);
+assert.strictEqual(del1, false);
+assert.strictEqual(fetchCalls.filter((c) => c.method === "DELETE").length, 0);
+assert.ok(makeEl("pu-packages-list").innerHTML.includes("确认删除？"));
+const del2 = await sandbox.__platformUpgradeTest.handleDeletePlatformInstaller(pkg.filename);
+assert.strictEqual(del2, true);
+assert.strictEqual(fetchCalls.filter((c) => c.method === "DELETE").length, 1);
+
+// 12. P0 #3, P1 #6, P2 #8: Failure timeline uses last_phase; blocked/offline aren't fake-green; no duplicate id="btn-pu-reload"
+const rbTl = sandbox.puRenderPhaseTimeline({ status: "rolled_back", phase: "rolled_back", last_phase: "installing" });
+assert.ok(rbTl.includes("在「切换版本」阶段触发自动回滚"));
+const doneBlocked = sandbox.puRenderCompleteBanner(
+  { status: "succeeded", new_version: "2.7.0", auto_upgrade_agents: false, agent_seed_arches: ["x86_64", "aarch64"] },
+  true,
+  { showChecklist: true, planRows: [{ classification: "up_to_date" }, { classification: "blocked" }, { classification: "offline" }] }
+);
+assert.ok(doneBlocked.html.includes("1/3 已对齐"));
+assert.ok(doneBlocked.html.includes("缺包阻塞 1"));
+assert.ok(doneBlocked.html.includes("离线 1"));
+assert.ok(doneBlocked.html.includes('class="is-warn">节点版本收敛'));
+assert.ok(!doneBlocked.html.includes('id="btn-pu-reload"'));
+assert.ok(doneBlocked.html.includes('data-pu-reload="1"'));
+
+// 13. Round-2 fixes: active rollback timeline, re-open polling restart, default-all draft preservation, agent_ota_error label
+const rbActiveTl = sandbox.puRenderPhaseTimeline({ status: "running", phase: "rolling_back", last_phase: "installing", phase_detail: "正在协同回滚" });
+assert.ok(rbActiveTl.includes('pu-phase-node is-warn"><span class="pu-phase-dot" aria-hidden="true"></span><span class="pu-phase-label">切换版本</span>'));
+assert.ok(rbActiveTl.includes("正在协同回滚"));
+
+sandbox.stopUpgradePoll();
+const prevTabPoll = intervalCount;
+upgUi.rollout = mockRolloutActive;
+sandbox.puSetCenterTab("agents");
+assert.ok(intervalCount > prevTabPoll, "puSetCenterTab('agents') should start polling for active rollout");
+
+// Default all-checked preserves selectedIds === null so newly online node n3 stays checked
+sandbox.puResetCenterState();
+upgUi.rollout = null;
+const cbAll1 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n1" : "" };
+const cbAll2 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n2" : "" };
+paneEl.querySelectorAll = (sel) => sel === "[data-pu-agent-select]" ? [cbAll1, cbAll2] : [cbAll1, cbAll2];
+sandbox.puSyncAgentDraftFromDom();
+assert.strictEqual(centerSt.selectedIds, null);
+sandbox.puRenderAgentsTab({
+  plan: {
+    target_version: "2.7.0", packages: [],
+    nodes: [
+      { node_id: "n1", arch: "x86_64", agent_version: "2.6.0", classification: "eligible" },
+      { node_id: "n2", arch: "x86_64", agent_version: "2.6.0", classification: "eligible" },
+      { node_id: "n3", arch: "x86_64", agent_version: "2.6.0", classification: "eligible" },
+    ],
+  },
+});
+assert.ok(paneEl.innerHTML.includes("确认更新 3 台节点 Agent"));
+
+// agent_ota_error without rollout_id uses accurate CTA copy
+const otaErrBanner = sandbox.puRenderCompleteBanner(
+  { status: "succeeded", new_version: "2.7.0", auto_upgrade_agents: true, agent_ota_note: "agent_ota_error:NO_PKG" },
+  false,
+  { showChecklist: false, planRows: [] }
+);
+assert.ok(otaErrBanner.html.includes("前往节点 OTA 处理"));
+assert.ok(!otaErrBanner.html.includes("前往重试失败节点"));
+
 console.log("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
 """
     res = subprocess.run(
         [

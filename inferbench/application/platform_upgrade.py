@@ -36,8 +36,8 @@ ACTIVE_PLATFORM_UPGRADE_STATUSES = frozenset({"launching", "running", "restartin
 TERMINAL_PLATFORM_UPGRADE_STATUSES = frozenset({"succeeded", "failed", "rolled_back"})
 
 _INSTALLER_PHASE_MILESTONES: tuple[tuple[str, str, str], ...] = (
-    ("rolling back", "rolling_back", "升级未完成，正在自动回滚控制面与配置"),
     ("All-in-One installation did not complete", "rolling_back", "安装中断，正在协同回滚控制面与本机 Agent"),
+    ("rolling back", "rolling_back", "升级未完成，正在自动回滚控制面与配置"),
     ("Extracting installer support files", "extracting", "正在解压安装脚本与辅助工具"),
     ("Extracting runtime and application files", "extracting", "正在解压运行时与应用文件"),
     ("Checking disk headroom", "preflight", "正在检查磁盘余量与在途任务门禁"),
@@ -45,12 +45,10 @@ _INSTALLER_PHASE_MILESTONES: tuple[tuple[str, str, str], ...] = (
     ("Stopping the existing control plane", "backing_up", "正在停止旧控制面以采集静态快照"),
     ("Capturing static SQLite", "backing_up", "正在备份 SQLite、配置与运行态文件"),
     ("Publishing release and writing environment files", "installing", "正在切换新版本目录并写入环境配置"),
-    ("[1/3] Installing control plane", "installing", "正在安装新版控制面"),
-    ("Installing control plane...", "installing", "正在安装新版控制面"),
     ("Starting control plane service", "restarting", "正在启动新版控制面服务"),
     ("Waiting up to 60s for control plane health", "verifying", "正在等待新版控制面健康检查（≤ 60s）"),
-    ("[3/3] Verifying node registration", "verifying", "正在验收本机 Agent 注册与就绪状态"),
-    ("[2/3] Installing local agent", "seeding", "正在同步更新同宿本机 Agent"),
+    ("[2/3] Installing local agent", "local_agent", "正在同步更新同宿本机 Agent"),
+    ("[3/3] Verifying node registration", "verifying_node", "正在验收本机 Agent 注册与就绪状态"),
     ("[finalize] Seeding versioned Agent bank", "seeding", "正在预置双架构 Agent 种子包并清理旧版本"),
 )
 
@@ -63,8 +61,10 @@ _PHASE_ORDER: dict[str, int] = {
     "restarting": 5,
     "control_restarted_awaiting_finalize": 6,
     "verifying": 7,
-    "seeding": 8,
-    "rolling_back": 9,
+    "local_agent": 8,
+    "verifying_node": 9,
+    "seeding": 10,
+    "rolling_back": 11,
 }
 
 
@@ -429,6 +429,12 @@ class PlatformUpgradeService:
             )
         with self._lock:
             cur_state = self._load_state()
+            if cur_state and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+                now_dt = datetime.now(timezone.utc)
+                now_iso = now_dt.isoformat(timespec="seconds")
+                if self._apply_fallback_if_present(cur_state, now_iso=now_iso) is None:
+                    self._reconcile_dead_timed_out_state(cur_state, now_dt=now_dt)
+                cur_state = self._load_state()
             if (
                 cur_state
                 and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
@@ -883,6 +889,7 @@ class PlatformUpgradeService:
             "fallback_file": str(self._worker_fallback_path(upgrade_id)),
             "progress_file": str(self._worker_progress_path(upgrade_id)),
             "phase_milestones": [list(item) for item in _INSTALLER_PHASE_MILESTONES],
+            "phase_order": dict(_PHASE_ORDER),
             "tmp_base": str(tmp_base),
             "owner_uid": owner_uid,
             "owner_gid": owner_gid,
@@ -976,9 +983,12 @@ class PlatformUpgradeService:
             "        if needle in line:\n"
             "            return str(phase), str(detail)\n"
             "    return None\n\n"
-            "def _write_progress(progress_file: Path, upgrade_id: str, phase: str, detail: str) -> None:\n"
+            "def _write_progress(progress_file: Path, upgrade_id: str, phase: str, detail: str, last_phase: str = '') -> None:\n"
             "    try:\n"
-            "        _write_fallback(progress_file, {'upgrade_id': upgrade_id, 'phase': phase, 'phase_detail': detail, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})\n"
+            "        data = {'upgrade_id': upgrade_id, 'phase': phase, 'phase_detail': detail, 'updated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+            "        if last_phase and last_phase != 'rolling_back':\n"
+            "            data['last_phase'] = last_phase\n"
+            "        _write_fallback(progress_file, data)\n"
             "    except OSError:\n"
             "        pass\n\n"
             "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
@@ -1019,8 +1029,11 @@ class PlatformUpgradeService:
             "    error_code = ''\n"
             "    error_message = ''\n"
             "    installer_rc = 0\n"
+            "    phase_order = CFG.get('phase_order') or {}\n"
+            "    last_rank = int(phase_order.get('extracting', 1))\n"
+            "    last_forward_phase = 'extracting'\n"
             "    try:\n"
-            "        _write_progress(progress_file, upgrade_id, 'extracting', '正在解压安装脚本与辅助工具')\n"
+            "        _write_progress(progress_file, upgrade_id, 'extracting', '正在解压安装脚本与辅助工具', last_forward_phase)\n"
             "        installer = _extract_unified_installer(package_path, workdir)\n"
             "        if installer is None:\n"
             "            status = 'failed'\n"
@@ -1048,9 +1061,18 @@ class PlatformUpgradeService:
             "                    lf.write(_redact(line, token))\n"
             "                    lf.flush()\n"
             "                    detected = _detect_phase(line)\n"
-            "                    if detected is not None and detected != last_phase:\n"
-            "                        last_phase = detected\n"
-            "                        _write_progress(progress_file, upgrade_id, detected[0], detected[1])\n"
+            "                    if detected is not None:\n"
+            "                        det_phase, det_detail = detected\n"
+            "                        det_rank = int(phase_order.get(det_phase, -1))\n"
+            "                        if det_phase == 'rolling_back':\n"
+            "                            if last_phase[0] != 'rolling_back':\n"
+            "                                last_phase = detected\n"
+            "                                _write_progress(progress_file, upgrade_id, det_phase, det_detail, last_forward_phase)\n"
+            "                        elif det_rank >= last_rank and detected != last_phase and last_phase[0] != 'rolling_back':\n"
+            "                            last_rank = det_rank\n"
+            "                            last_forward_phase = det_phase\n"
+            "                            last_phase = detected\n"
+            "                            _write_progress(progress_file, upgrade_id, det_phase, det_detail, last_forward_phase)\n"
             "            installer_rc = proc.wait()\n"
             "            if installer_rc != 0:\n"
             "                status = 'failed'\n"
@@ -1085,6 +1107,7 @@ class PlatformUpgradeService:
             "    result_obj = {\n"
             "        'upgrade_id': upgrade_id,\n"
             "        'status': status,\n"
+            "        'last_phase': last_forward_phase,\n"
             "        'error_code': error_code,\n"
             "        'error_message': error_message,\n"
             "        'output_tail': output_tail,\n"
@@ -1292,6 +1315,29 @@ class PlatformUpgradeService:
                 state["agent_ota_note"] = f"agent_ota_error:{code or type(exc).__name__}"
                 logger.warning("Auto Agent OTA after platform upgrade failed: %s", exc)
 
+    def _resolve_last_phase(
+        self,
+        state: Mapping[str, Any],
+        payload: Mapping[str, Any] | None = None,
+    ) -> str:
+        if payload is not None:
+            raw = str(payload.get("last_phase") or "").strip()
+            if raw and raw != "rolling_back":
+                return raw
+        upgrade_id = str(state.get("upgrade_id") or "").strip()
+        if upgrade_id:
+            prog = self._read_progress_overlay(upgrade_id)
+            if prog is not None:
+                if prog["phase"] and prog["phase"] != "rolling_back":
+                    return prog["phase"]
+                if prog.get("last_phase") and prog["last_phase"] != "rolling_back":
+                    return prog["last_phase"]
+        prior_last = str(state.get("last_phase") or "").strip()
+        if prior_last and prior_last != "rolling_back":
+            return prior_last
+        cur_phase = str(state.get("phase") or "").strip()
+        return cur_phase if cur_phase != "rolling_back" else ""
+
     def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         upgrade_id = str(payload.get("upgrade_id") or "").strip()
         if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
@@ -1320,7 +1366,9 @@ class PlatformUpgradeService:
                 return dict(state)
 
             now = _now_iso()
+            last_phase = self._resolve_last_phase(state, payload)
             state["status"] = status
+            state["last_phase"] = last_phase
             state["phase"] = "completed" if status == "succeeded" else status
             state["new_version"] = str(payload.get("new_version") or __version__)
             state["error_code"] = str(payload.get("error_code") or "")
@@ -1366,7 +1414,9 @@ class PlatformUpgradeService:
             except OSError:
                 pass
             return None
+        last_phase = self._resolve_last_phase(state, fb)
         state["status"] = status
+        state["last_phase"] = last_phase
         state["phase"] = "completed_fallback" if status == "succeeded" else status
         state["new_version"] = __version__
         state["error_code"] = str(fb.get("error_code") or "")
@@ -1416,6 +1466,7 @@ class PlatformUpgradeService:
             return None
         now_iso = now_dt.isoformat(timespec="seconds")
         target_version = str(state.get("target_version") or "")
+        state["last_phase"] = self._resolve_last_phase(state)
         state["status"] = "failed"
         state["phase"] = "reconciled_timeout"
         state["error_code"] = "UPGRADE_TIMEOUT"
@@ -1512,7 +1563,11 @@ class PlatformUpgradeService:
         detail = str(raw.get("phase_detail") or "").strip()
         if not phase:
             return None
-        return {"phase": phase, "phase_detail": detail}
+        return {
+            "phase": phase,
+            "phase_detail": detail,
+            "last_phase": str(raw.get("last_phase") or "").strip(),
+        }
 
     def _current_agent_seed_arches(self, expected_version: str) -> list[str]:
         if self._agent_packages_fn is None:
@@ -1565,15 +1620,20 @@ class PlatformUpgradeService:
         if is_active and upgrade_id:
             prog = self._read_progress_overlay(upgrade_id)
             if prog is not None:
+                prog_last = str(prog.get("last_phase") or "").strip()
                 cur_phase = str(result.get("phase") or "launching")
                 prog_phase = prog["phase"]
                 if cur_phase == "control_restarted_awaiting_finalize":
                     if _PHASE_ORDER.get(prog_phase, -1) > _PHASE_ORDER["control_restarted_awaiting_finalize"]:
                         result["phase"] = prog_phase
                         result["phase_detail"] = prog["phase_detail"]
+                        if prog_last and prog_last != "rolling_back":
+                            result["last_phase"] = prog_last
                 else:
                     result["phase"] = prog_phase
                     result["phase_detail"] = prog["phase_detail"]
+                    if prog_last and prog_last != "rolling_back":
+                        result["last_phase"] = prog_last
         live_tail = self._read_live_log_tail(upgrade_id)
         result["live_output_tail"] = live_tail or str(result.get("output_tail") or "")[-4000:]
         if self._agent_packages_fn is not None:

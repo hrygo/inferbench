@@ -1,6 +1,120 @@
 "use strict";
 /* Unified Platform & Cluster Update Center: dual tabs, interactive Agent OTA pane, confirm card, focus mode & global banner. */
 
+const puCenterState = {
+  showRolloutId: "",
+  launchingOta: false,
+  selectedIds: null,
+  canary: true,
+  concurrency: "2",
+  busyPolicy: "drain_wait",
+};
+
+function _puClearDeleteArm() {
+  if (typeof platformUpgradeState === "undefined") return;
+  if (platformUpgradeState.armedDeleteTimer) { window.clearTimeout(platformUpgradeState.armedDeleteTimer); platformUpgradeState.armedDeleteTimer = 0; }
+  platformUpgradeState.armedDeleteFilename = "";
+}
+
+async function handleDeletePlatformInstaller(filename) {
+  if (typeof platformUpgradeState === "undefined") return false;
+  const name = String(filename || "").trim();
+  if (!name || platformUpgradeState.deletingFilename) return false;
+  if (platformUpgradeState.armedDeleteFilename !== name) {
+    _puClearDeleteArm();
+    platformUpgradeState.armedDeleteFilename = name;
+    platformUpgradeState.armedDeleteTimer = window.setTimeout(() => { _puClearDeleteArm(); renderPlatformInstallerList(); }, 6000);
+    renderPlatformInstallerList();
+    showToast(`再次点击“确认删除？”以永久移除 ${name}。`, "info");
+    return false;
+  }
+  _puClearDeleteArm();
+  platformUpgradeState.deletingFilename = name;
+  renderPlatformInstallerList();
+  try {
+    const res = await fetchJson(`/v1/system/installer-packages/${encodeURIComponent(name)}`, { method: "DELETE", headers: { "X-Actor": _puSafeActorHeader() } });
+    if (res && res.preflight) platformUpgradeState.preflight = res.preflight;
+    if (platformUpgradeState.selectedFilename === name) platformUpgradeState.selectedFilename = "";
+    platformUpgradeState.confirmOpen = false;
+    showToast(`已删除更新包 ${name}（释放 ${_puFormatBytes(res && res.freed_bytes)}）`, "ok");
+    await refreshPlatformUpgradePackages({ silent: true });
+    return true;
+  } catch (err) {
+    showToast(`删除更新包失败：${friendlyError(err)}`, "error");
+    return false;
+  } finally {
+    platformUpgradeState.deletingFilename = "";
+    renderPlatformInstallerList();
+  }
+}
+
+function puResetCenterState() {
+  Object.assign(puCenterState, {
+    showRolloutId: "",
+    launchingOta: false,
+    selectedIds: null,
+    canary: true,
+    concurrency: "2",
+    busyPolicy: "drain_wait",
+  });
+}
+
+function puSyncAgentDraftFromDom() {
+  const pane = $("pu-pane-agents");
+  if (!pane) return;
+  const boxes = Array.from(pane.querySelectorAll("[data-pu-agent-select]"));
+  if (!boxes.length) return;
+  const checkedIds = boxes
+    .filter((el) => el.checked)
+    .map((el) => String(el.getAttribute("data-pu-agent-select") || ""))
+    .filter(Boolean);
+  puCenterState.selectedIds = (puCenterState.selectedIds === null && checkedIds.length === boxes.length)
+    ? null
+    : checkedIds;
+  const canaryEl = $("pu-agent-canary");
+  if (canaryEl) puCenterState.canary = Boolean(canaryEl.checked);
+  const concEl = $("pu-agent-concurrency");
+  if (concEl && concEl.value) puCenterState.concurrency = String(concEl.value);
+  const busyEl = $("pu-agent-busy");
+  if (busyEl && busyEl.value) puCenterState.busyPolicy = String(busyEl.value);
+}
+
+function puSyncAgentSubmitBtn() {
+  const btn = $("btn-pu-launch-agent-ota");
+  if (!btn) return;
+  const pane = $("pu-pane-agents");
+  const count = pane
+    ? Array.from(pane.querySelectorAll("[data-pu-agent-select]:checked")).length
+    : (Array.isArray(puCenterState.selectedIds) ? puCenterState.selectedIds.length : 0);
+  btn.disabled = puCenterState.launchingOta || count === 0;
+  btn.textContent = puCenterState.launchingOta
+    ? "正在创建批次…"
+    : (count > 0 ? `确认更新 ${count} 台节点 Agent` : "请选择可升级节点");
+}
+
+async function puOpenAgentRolloutInCenter(rolloutId) {
+  const id = String(rolloutId || "").trim();
+  if (!id) { puSetCenterTab("agents"); return; }
+  puCenterState.showRolloutId = id;
+  puSetCenterTab("agents");
+  const cur = typeof upgradeUi !== "undefined" ? upgradeUi.rollout : null;
+  if (!cur || String(cur.rollout_id || "") !== id) {
+    const pane = $("pu-pane-agents");
+    if (pane) pane.innerHTML = `<section class="deploy-panel pu-panel"><div class="muted pu-pkg-empty">正在加载批次 ${_puEsc(id)} 详情…</div></section>`;
+  }
+  try {
+    const fresh = await fetchJson(`/v1/nodes/upgrade-rollouts/${encodeURIComponent(id)}`);
+    if (typeof upgradeUi !== "undefined") upgradeUi.rollout = fresh;
+    if (typeof renderUpgradeBanner === "function") renderUpgradeBanner();
+    if (puCenterState.showRolloutId === id) puRenderAgentsTab({ rollout: fresh, showRollout: true });
+    if (typeof startUpgradePoll === "function") startUpgradePoll();
+  } catch (err) {
+    if (puCenterState.showRolloutId === id) puCenterState.showRolloutId = "";
+    showToast(`获取 Agent 升级批次失败：${friendlyError(err)}`, "error");
+    puRefreshCenterAgentsIfOpen();
+  }
+}
+
 function puPickInitialTab(ctx) {
   const c = ctx || {};
   const st = c.status;
@@ -34,6 +148,7 @@ function puSetCenterTab(tab) {
   if (footer) footer.hidden = target !== "control";
   if (target === "agents") {
     if (typeof puRenderAgentsTab === "function") puRenderAgentsTab();
+    if (typeof startUpgradePoll === "function") startUpgradePoll();
   }
   if (typeof puRenderConfirmBar === "function") puRenderConfirmBar();
 }
@@ -160,10 +275,14 @@ function puRenderAgentsTab(ctx) {
     : (typeof upgradeUi !== "undefined" && upgradeUi.rollout ? upgradeUi.rollout : null);
   const status = rollout ? String(rollout.status || "").toLowerCase() : "";
   const isActiveRollout = ["running", "paused", "cancelling"].includes(status);
-  const assocRolloutId = typeof platformUpgradeState !== "undefined" && platformUpgradeState.status
-    ? String(platformUpgradeState.status.rollout_id || "")
-    : "";
-  const showBoard = Boolean(rollout && rollout.rollout_id && (isActiveRollout || rollout.rollout_id === assocRolloutId || c.showRollout));
+  const rolloutId = rollout ? String(rollout.rollout_id || "") : "";
+  const showBoard = Boolean(
+    rollout && rolloutId && (
+      isActiveRollout
+      || (puCenterState.showRolloutId && rolloutId === puCenterState.showRolloutId)
+      || Boolean(c.showRollout)
+    )
+  );
 
   if (showBoard) {
     const tasks = Array.isArray(rollout.tasks) ? rollout.tasks : [];
@@ -181,22 +300,24 @@ function puRenderAgentsTab(ctx) {
     const taskFn = typeof upgradeProgressTaskHtml === "function"
       ? upgradeProgressTaskHtml
       : ((t) => `<div class="upgrade-progress-task"><strong>${_puEsc(t.node_id || "")}</strong> · ${_puEsc(t.status || "")}</div>`);
+    const cancelArmed = typeof _isUpgradeActionArmed === "function" ? _isUpgradeActionArmed("cancel", rolloutId) : false;
+    const retryArmed = typeof _isUpgradeActionArmed === "function" ? _isUpgradeActionArmed("retry-failed", rolloutId) : false;
     const actions = [];
     if (status === "running") actions.push(`<button class="btn btn--secondary btn--small" type="button" data-pu-ota-action="pause">暂停</button>`);
     if (status === "paused") actions.push(`<button class="btn btn--primary btn--small" type="button" data-pu-ota-action="resume">继续</button>`);
-    if (status === "running" || status === "paused") actions.push(`<button class="btn btn--danger-ghost btn--small" type="button" data-pu-ota-action="cancel">取消批次</button>`);
+    if (status === "running" || status === "paused") actions.push(`<button class="btn ${cancelArmed ? "btn--danger" : "btn--danger-ghost"} btn--small" type="button" data-pu-ota-action="cancel">${cancelArmed ? "确认取消批次" : "取消批次"}</button>`);
     if (retryable && ["paused", "partial_failed", "failed", "completed"].includes(status)) {
-      actions.push(`<button class="btn btn--primary btn--small" type="button" data-pu-ota-action="retry-failed">重试失败节点</button>`);
+      actions.push(`<button class="btn ${retryArmed ? "btn--danger" : "btn--primary"} btn--small" type="button" data-pu-ota-action="retry-failed">${retryArmed ? "确认重试失败节点" : "重试失败节点"}</button>`);
     }
     actions.push(`<button class="btn btn--secondary btn--small" type="button" data-pu-ota-refresh="1">刷新进度</button>`);
     if (terminal) actions.push(`<button class="btn btn--ghost btn--small" type="button" data-pu-ota-back-plan="1">返回节点清单</button>`);
     const reloadHint = (typeof platformUpgradeState !== "undefined" && platformUpgradeState.needsPageReload)
-      ? `<div class="pu-complete-banner"><span>控制面已升级完成，建议刷新页面加载新版界面。</span><button class="btn btn--primary btn--small" id="btn-pu-reload" type="button">刷新页面</button></div>`
+      ? `<div class="pu-complete-banner"><span>控制面已升级完成，建议刷新页面加载新版界面。</span><button class="btn btn--primary btn--small" data-pu-reload="1" type="button">刷新页面</button></div>`
       : "";
     pane.innerHTML = reloadHint + `
       <section class="deploy-panel pu-panel">
         <div class="upgrade-progress-head">
-          <div><strong>批次 ${_puEsc(rollout.rollout_id)}</strong><p class="field-hint">目标 v${_puEsc(rollout.target_version || "—")} · ${_puEsc(rollout.actor_name || "admin")}</p></div>
+          <div><strong>批次 ${_puEsc(rolloutId)}</strong><p class="field-hint">目标 v${_puEsc(rollout.target_version || "—")} · ${_puEsc(rollout.actor_name || "admin")}</p></div>
           <span class="upgrade-badge ${terminal ? (status === "completed" ? "is-ok" : "is-error") : "is-busy"}">${_puEsc(statusMap[status] || status)}</span>
         </div>
         <div class="upgrade-progress-bar-wrap">
@@ -216,6 +337,7 @@ function puRenderAgentsTab(ctx) {
     return;
   }
 
+  puSyncAgentDraftFromDom();
   if (!plan) {
     pane.innerHTML = `<section class="deploy-panel pu-panel"><div class="muted pu-pkg-empty">正在加载节点 Agent 升级计划…</div></section>`;
     return;
@@ -226,6 +348,11 @@ function puRenderAgentsTab(ctx) {
   const blockedNodes = rows.filter((r) => ["offline", "blocked", "co_located", "ahead", "up_to_date"].includes(r.classification));
   const missingArches = puDetectMissingAgentArches(plan);
   const packages = Array.isArray(plan.packages) ? plan.packages : [];
+  const eligibleIds = eligible.map((r) => String(r.node_id || "")).filter(Boolean);
+  const selectedSet = puCenterState.selectedIds === null
+    ? new Set(eligibleIds)
+    : new Set(puCenterState.selectedIds.filter((id) => eligibleIds.includes(id)));
+  const selectedCount = selectedSet.size;
 
   const pkgHtml = packages.length
     ? `<div class="upgrade-package-list">${packages.map((p) => `<div class="upgrade-package"><strong>${_puEsc(p.arch || "unknown")} · v${_puEsc(p.inferbench_version || plan.target_version || "—")}</strong><span class="upgrade-mono">${_puEsc(p.filename || "—")}</span><span class="field-hint">${_puEsc(_puFmtBytes(p.size_bytes || 0))}</span></div>`).join("")}</div>`
@@ -245,9 +372,15 @@ function puRenderAgentsTab(ctx) {
         r.classification === "offline" ? "离线/待上线" : "",
         r.classification === "up_to_date" ? "已是最新" : "",
       ].filter(Boolean).join(" · ");
-      return `<label class="upgrade-node-row${selectable ? "" : " is-disabled"}"><input type="checkbox" data-pu-agent-select="${_puEsc(nid)}"${selectable ? " checked" : " disabled"}><span><strong>${_puEsc(nid)}</strong><small>${_puEsc(detail || "—")}</small></span></label>`;
+      const isChecked = selectable && selectedSet.has(nid);
+      return `<label class="upgrade-node-row${selectable ? "" : " is-disabled"}"><input type="checkbox" data-pu-agent-select="${_puEsc(nid)}"${isChecked ? " checked" : ""}${selectable ? "" : " disabled"}><span><strong>${_puEsc(nid)}</strong><small>${_puEsc(detail || "—")}</small></span></label>`;
     }).join("")}</div></section>`;
   };
+  const concOptions = ["1", "2", "3", "4", "6", "8"]
+    .map((v) => `<option${String(puCenterState.concurrency) === v ? " selected" : ""}>${v}</option>`).join("");
+  const submitLabel = puCenterState.launchingOta
+    ? "正在创建批次…"
+    : (selectedCount > 0 ? `确认更新 ${selectedCount} 台节点 Agent` : "请选择可升级节点");
 
   pane.innerHTML = `
     <section class="deploy-panel pu-panel">
@@ -260,12 +393,12 @@ function puRenderAgentsTab(ctx) {
       ${groupHtml("离线 / 阻塞 / 同宿同步 / 已是最新", blockedNodes, false)}
       ${eligible.length ? `
         <div class="upgrade-options">
-          <label><input id="pu-agent-canary" type="checkbox" checked> 金丝雀优先</label>
-          <label>并发 <select id="pu-agent-concurrency"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select></label>
-          <label>忙碌策略 <select id="pu-agent-busy"><option value="skip">跳过忙节点</option><option value="drain_wait" selected>排空等待</option></select></label>
+          <label><input id="pu-agent-canary" type="checkbox"${puCenterState.canary ? " checked" : ""}> 金丝雀优先</label>
+          <label>并发 <select id="pu-agent-concurrency">${concOptions}</select></label>
+          <label>忙碌策略 <select id="pu-agent-busy"><option value="skip"${puCenterState.busyPolicy === "skip" ? " selected" : ""}>跳过忙节点</option><option value="drain_wait"${puCenterState.busyPolicy !== "skip" ? " selected" : ""}>排空等待</option></select></label>
         </div>
         <div class="pu-agents-footer">
-          <button class="btn btn--primary btn--small" type="button" id="btn-pu-launch-agent-ota" data-pu-launch-agent-ota="1">确认更新 ${eligible.length} 台节点 Agent</button>
+          <button class="btn btn--primary btn--small" type="button" id="btn-pu-launch-agent-ota" data-pu-launch-agent-ota="1"${(puCenterState.launchingOta || selectedCount === 0) ? " disabled" : ""}>${submitLabel}</button>
         </div>` : ""}
     </section>`;
 }
@@ -309,12 +442,16 @@ function puSyncGlobalBanner(ctx) {
 }
 
 async function puLaunchAgentsOtaFromCenter() {
+  if (puCenterState.launchingOta) return;
   const pane = $("pu-pane-agents");
   if (!pane) return;
+  puSyncAgentDraftFromDom();
   const nodeIds = Array.from(pane.querySelectorAll("[data-pu-agent-select]:checked"))
     .map((el) => String(el.getAttribute("data-pu-agent-select") || ""))
     .filter(Boolean);
   if (!nodeIds.length) { showToast("请至少选择一台可升级节点。", "error"); return; }
+  puCenterState.launchingOta = true;
+  puSyncAgentSubmitBtn();
   const plan = typeof upgradeUi !== "undefined" ? upgradeUi.plan : null;
   const key = (window.crypto && typeof window.crypto.randomUUID === "function")
     ? `upg-ui-${window.crypto.randomUUID()}`
@@ -327,19 +464,33 @@ async function puLaunchAgentsOtaFromCenter() {
       body: JSON.stringify({
         node_ids: nodeIds, all_outdated: false,
         target_version: String((plan && plan.target_version) || (typeof platformUpgradeState !== "undefined" && platformUpgradeState.currentVersion) || ""),
-        canary_first: Boolean($("pu-agent-canary")?.checked),
-        max_concurrency: Number($("pu-agent-concurrency")?.value || 2),
-        busy_policy: String($("pu-agent-busy")?.value || "drain_wait"),
+        canary_first: Boolean(puCenterState.canary),
+        max_concurrency: Number(puCenterState.concurrency || 2),
+        busy_policy: String(puCenterState.busyPolicy || "drain_wait"),
         drain_timeout_sec: 1800, failure_threshold: 1, allow_downgrade: false,
       }),
     });
     if (typeof upgradeUi !== "undefined") upgradeUi.rollout = rollout;
+    puCenterState.showRolloutId = String(rollout.rollout_id || "");
+    puCenterState.selectedIds = null;
     if (typeof renderUpgradeBanner === "function") renderUpgradeBanner();
     puRenderAgentsTab({ rollout, showRollout: true });
-    if (typeof _puEnsurePolling === "function") _puEnsurePolling();
+    if (typeof startUpgradePoll === "function") startUpgradePoll();
     showToast(`已创建批量 Agent 更新批次 ${rollout.rollout_id || ""}`, "ok");
   } catch (err) {
     showToast(`创建 Agent OTA 批次失败：${friendlyError(err)}`, "error");
+  } finally {
+    puCenterState.launchingOta = false;
+    puSyncAgentSubmitBtn();
+  }
+}
+
+function puHandleCenterDialogChange(ev) {
+  const el = ev.target instanceof Element ? ev.target : null;
+  if (!el) return;
+  if (el.matches("[data-pu-agent-select], #pu-agent-canary, #pu-agent-concurrency, #pu-agent-busy")) {
+    puSyncAgentDraftFromDom();
+    puSyncAgentSubmitBtn();
   }
 }
 
@@ -353,6 +504,13 @@ function puOpenAgentUploadEntry(dlg) {
 function puHandleCenterDialogClick(ev, dlg) {
   const el = ev.target instanceof Element ? ev.target : null;
   if (!el) return;
+  const openRolloutBtn = el.closest("[data-pu-open-rollout-id]");
+  if (openRolloutBtn) {
+    const rid = String(openRolloutBtn.getAttribute("data-pu-open-rollout-id") || "").trim();
+    if (rid) void puOpenAgentRolloutInCenter(rid);
+    else puSetCenterTab("agents");
+    return;
+  }
   const tabBtn = el.closest("[data-pu-tab-btn]") || el.closest("[data-pu-tab]");
   if (tabBtn) { puSetCenterTab(tabBtn.getAttribute("data-pu-tab-btn") || tabBtn.getAttribute("data-pu-tab") || "control"); return; }
   const delBtn = el.closest("[data-pu-delete-pkg]");
@@ -363,16 +521,21 @@ function puHandleCenterDialogClick(ev, dlg) {
   if (el.closest("[data-pu-nav-upload-agent]")) { puOpenAgentUploadEntry(dlg); return; }
   if (el.closest("[data-pu-ota-refresh-plan]")) { if (typeof loadUpgradePlan === "function") void loadUpgradePlan(true).then(() => puRefreshCenterAgentsIfOpen()); return; }
   if (el.closest("[data-pu-ota-refresh]")) { if (typeof refreshUpgradeRollout === "function") void refreshUpgradeRollout(); return; }
-  if (el.closest("[data-pu-ota-back-plan]")) { if (typeof upgradeUi !== "undefined") upgradeUi.rollout = null; puRenderAgentsTab({ showRollout: false }); return; }
+  if (el.closest("[data-pu-ota-back-plan]")) {
+    puCenterState.showRolloutId = "";
+    if (typeof _clearUpgradeArm === "function") _clearUpgradeArm();
+    if (typeof upgradeUi !== "undefined") upgradeUi.rollout = null;
+    puRenderAgentsTab({ showRollout: false });
+    return;
+  }
   if (el.closest("[data-pu-launch-agent-ota]")) { void puLaunchAgentsOtaFromCenter(); return; }
   const otaAct = el.closest("[data-pu-ota-action]");
-  if (otaAct && typeof runUpgradeAction === "function") { void runUpgradeAction(String(otaAct.getAttribute("data-pu-ota-action") || ""), otaAct).then(() => puRefreshCenterAgentsIfOpen()); return; }
+  if (otaAct && typeof runUpgradeAction === "function") { void runUpgradeAction(String(otaAct.getAttribute("data-pu-ota-action") || ""), otaAct); return; }
   const navBtn = el.closest("[data-pu-nav]");
   if (navBtn) { const t = navBtn.getAttribute("data-pu-nav") || ""; if (dlg && dlg.open) dlg.close(); if (t && typeof setView === "function") setView(t); return; }
-  if (el.closest("[data-pu-open-rollout-id]")) { puSetCenterTab("agents"); return; }
   const shaBtn = el.closest("[data-pu-copy-sha]");
   if (shaBtn) { ev.preventDefault(); ev.stopPropagation(); if (typeof copyTextWithToast === "function") copyTextWithToast(shaBtn.getAttribute("data-pu-copy-sha") || "", "SHA-256 校验值"); return; }
   const cmdBtn = el.closest("[data-pu-copy-cmd]");
   if (cmdBtn && typeof copyTextWithToast === "function") { copyTextWithToast(cmdBtn.getAttribute("data-pu-copy-cmd") || "", "手工升级命令"); return; }
-  if (el.closest("#btn-pu-reload") && typeof window !== "undefined" && window.location) window.location.reload();
+  if (el.closest("[data-pu-reload]") && typeof window !== "undefined" && window.location) window.location.reload();
 }
