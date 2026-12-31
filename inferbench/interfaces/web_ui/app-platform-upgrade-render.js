@@ -395,12 +395,17 @@ function puRenderPackageList(packages, selectedFilename, currentVersion, hostArc
   if (!pkgs.length) {
     return `<div class="muted pu-pkg-empty">暂无已上传的 All-in-One 更新包，请拖入或选择 <code>inferbench-installer-{arch}-{ver}.tar.gz</code>。</div>`;
   }
+  const opts = typeof pkgOpts === "string" ? { activePkgFilename: pkgOpts } : (pkgOpts || {});
   const primary = pkgs.slice(0, 3);
   const rest = pkgs.slice(3);
-  const selectedInRest = rest.some((p) => p.filename === selectedFilename);
+  const openRest = rest.some((p) => (
+    p.filename === selectedFilename
+    || (opts.armedDeleteFilename && p.filename === opts.armedDeleteFilename)
+    || (opts.deletingFilename && p.filename === opts.deletingFilename)
+  ));
   let html = `<div class="pu-pkg-list">${primary.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, pkgOpts)).join("")}</div>`;
   if (rest.length) {
-    html += `<details class="pu-pkg-more"${selectedInRest ? " open" : ""}><summary>展开历史更新包（${rest.length} 个）</summary><div class="pu-pkg-list">${rest.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, pkgOpts)).join("")}</div></details>`;
+    html += `<details class="pu-pkg-more"${openRest ? " open" : ""}><summary>展开历史更新包（${rest.length} 个）</summary><div class="pu-pkg-list">${rest.map((p) => _puRenderSinglePackageCard(p, selectedFilename, currentVersion, hostArch, pkgOpts)).join("")}</div></details>`;
   }
   return html;
 }
@@ -674,8 +679,22 @@ function puPaintStatusPanel(els, st, opts) {
   const isErr = st.status === "failed" || st.status === "rolled_back";
   if (els.liveLogDetails && els.liveLogPre) {
     els.liveLogDetails.hidden = !logText;
-    els.liveLogPre.textContent = logText ? logText.slice(-4000) : "";
-    if (isErr && logText) els.liveLogDetails.open = true;
+    const nextLog = logText ? logText.slice(-4000) : "";
+    if (els.liveLogPre.textContent !== nextLog) {
+      const sh = Number(els.liveLogPre.scrollHeight || 0);
+      const ch = Number(els.liveLogPre.clientHeight || 0);
+      const stTop = Number(els.liveLogPre.scrollTop || 0);
+      const wasAtBottom = sh <= ch || (stTop + ch >= sh - 24);
+      els.liveLogPre.textContent = nextLog;
+      if (wasAtBottom && els.liveLogPre.scrollHeight !== undefined) {
+        els.liveLogPre.scrollTop = els.liveLogPre.scrollHeight;
+      }
+    }
+    const uid = String(st.upgrade_id || "");
+    if (isErr && logText && els.liveLogDetails.dataset && els.liveLogDetails.dataset.autoOpenedId !== uid) {
+      els.liveLogDetails.open = true;
+      els.liveLogDetails.dataset.autoOpenedId = uid;
+    }
   }
   if (els.errEl) {
     const baseErr = st.error_message || st.error_code || "";
@@ -686,8 +705,10 @@ function puPaintStatusPanel(els, st, opts) {
     els.errEl.textContent = showErr ? errText : "";
     if (els.copyLogBtn) els.copyLogBtn.hidden = !showErr && !logText;
   }
+  let otaEmbedVisible = false;
   if (els.otaEmbed) {
     const rendered = puRenderOtaEmbed(st);
+    otaEmbedVisible = rendered.visible;
     els.otaEmbed.hidden = !rendered.visible;
     els.otaEmbed.innerHTML = rendered.html;
   }
@@ -698,7 +719,7 @@ function puPaintStatusPanel(els, st, opts) {
     els.completeBanner.innerHTML = done.html;
   }
   if (els.rolloutBtn) {
-    if (st.rollout_id) {
+    if (st.rollout_id && !otaEmbedVisible) {
       els.rolloutBtn.hidden = false;
       els.rolloutBtn.dataset.rolloutId = st.rollout_id;
     } else {

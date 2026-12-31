@@ -8658,7 +8658,8 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  margin: var(--space-2) var(--space-4) 0;
+  max-width: var(--container-max);
+  margin: var(--space-2) auto var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   border: 1px solid var(--accent-border);
@@ -8802,8 +8803,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   background: var(--danger-soft);
   color: var(--danger);
 }
-.pu-pkg-delete {
+.pu-pkg-delete:not(.btn--danger) {
   color: var(--danger);
+}
+.pu-pkg-delete {
   min-height: 22px;
   padding: 0 var(--space-1-5);
   font-size: var(--text-2xs);

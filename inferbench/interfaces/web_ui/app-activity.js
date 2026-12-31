@@ -214,7 +214,7 @@ function _renderActivityJumps(it, liveExpIds, liveNodeIds) {
     if (it.rolloutId) {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-rollout="' + esc(it.rolloutId) + '">查看 OTA 进度</button>');
     }
-    if (it.upgradeId || it.type === "installer_package_uploaded") {
+    if (it.upgradeId || it.type === "installer_package_uploaded" || it.type === "installer_package_deleted") {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-platform-upgrade="1">查看平台升级</button>');
     }
   }

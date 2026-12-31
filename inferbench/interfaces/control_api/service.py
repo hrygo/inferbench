@@ -397,8 +397,38 @@ class ControlPlaneService:
     def list_installer_packages(self) -> dict[str, Any]:
         return self.platform_upgrade.list_installer_packages()
 
+    def _record_platform_upgrade_audit(
+        self,
+        *,
+        action: str,
+        target_id: str,
+        actor_name: str,
+        detail: Mapping[str, Any],
+    ) -> None:
+        try:
+            self.repo.append_audit_event(
+                AuditEvent(
+                    event_id=generate_id("ev"),
+                    ts=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    actor=ActorKind.HUMAN,
+                    action=action,
+                    target_type="platform_upgrade",
+                    target_id=target_id,
+                    detail={"actor_name": str(actor_name or "human"), **dict(detail)},
+                )
+            )
+        except Exception:
+            pass
+
     def delete_installer_package(self, filename: str, *, actor_name: str = "human") -> dict[str, Any]:
-        return self.platform_upgrade.delete_installer_package(filename, actor_name=actor_name)
+        res = self.platform_upgrade.delete_installer_package(filename, actor_name=actor_name)
+        self._record_platform_upgrade_audit(
+            action="installer_package_deleted",
+            target_id=str(res.get("filename") or filename),
+            actor_name=actor_name,
+            detail={"freed_bytes": res.get("freed_bytes", 0)},
+        )
+        return res
 
     async def save_installer_package_stream(
         self,
@@ -407,13 +437,27 @@ class ControlPlaneService:
         *,
         actor_name: str = "human",
         content_length: int | None = None,
+        is_disconnected_fn: Any | None = None,
     ) -> dict[str, Any]:
-        return await self.platform_upgrade.save_installer_package_stream(
+        res = await self.platform_upgrade.save_installer_package_stream(
             filename,
             chunk_iter,
             actor_name=actor_name,
             content_length=content_length,
+            is_disconnected_fn=is_disconnected_fn,
         )
+        self._record_platform_upgrade_audit(
+            action="installer_package_uploaded",
+            target_id=str(res.get("filename") or filename),
+            actor_name=actor_name,
+            detail={
+                "inferbench_version": res.get("inferbench_version"),
+                "arch": res.get("arch"),
+                "size_bytes": res.get("size_bytes", 0),
+                "sha256": res.get("sha256", ""),
+            },
+        )
+        return res
 
     def start_platform_upgrade(
         self,
@@ -421,7 +465,20 @@ class ControlPlaneService:
         *,
         actor_name: str = "human",
     ) -> dict[str, Any]:
-        return self.platform_upgrade.start_platform_upgrade(payload, actor_name=actor_name)
+        res = self.platform_upgrade.start_platform_upgrade(payload, actor_name=actor_name)
+        self._record_platform_upgrade_audit(
+            action="platform_upgrade_started",
+            target_id=str(res.get("upgrade_id") or ""),
+            actor_name=actor_name,
+            detail={
+                "package_filename": res.get("package_filename"),
+                "from_version": res.get("from_version"),
+                "target_version": res.get("target_version"),
+                "auto_upgrade_agents": bool(res.get("auto_upgrade_agents")),
+                "allow_downgrade": bool(res.get("allow_downgrade")),
+            },
+        )
+        return res
 
     def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         return self.platform_upgrade.finalize_platform_upgrade(payload)
@@ -1143,6 +1200,9 @@ class ControlPlaneService:
 
     def events_since(self, after_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
+
+    def events_current_seq(self) -> int:
+        return self._event_hub.current_seq()
 
     def health(self) -> dict[str, Any]:
         active_batch = self.mirror_store.get_active_snapshot()

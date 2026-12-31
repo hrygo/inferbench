@@ -216,7 +216,8 @@ async function _restoreActiveUpgradeRollout(forceRefresh) {
 }
 
 async function loadUpgradePlan(force) {
-  if (!state.connected || !upgradeIsAdmin() || upgradeUi.planLoading) return upgradeUi.plan;
+  const isOffline = String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
+  if (!state.connected || !upgradeIsAdmin() || isOffline || upgradeUi.planLoading) return upgradeUi.plan;
   if (!force && upgradeUi.planLoadedAt && Date.now() - upgradeUi.planLoadedAt < 10000) return upgradeUi.plan;
   upgradeUi.planLoading = true;
   try {
@@ -225,6 +226,10 @@ async function loadUpgradePlan(force) {
     await _restoreActiveUpgradeRollout(Boolean(force));
     renderUpgradeBanner();
     if (typeof puRefreshCenterAgentsIfOpen === "function") puRefreshCenterAgentsIfOpen();
+    const puDlg = $("platform-upgrade-dialog");
+    if (puDlg && puDlg.open && typeof platformUpgradeState !== "undefined" && platformUpgradeState.activeTab === "control" && typeof renderPlatformUpgradeStatus === "function") {
+      renderPlatformUpgradeStatus();
+    }
     if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
   } catch (_err) {
     renderUpgradeBanner();
@@ -331,7 +336,7 @@ function openUpgradeConfirmDialog(nodeId) {
     '<div class="upgrade-options">' +
       '<label><input id="upgrade-canary-first" type="checkbox" checked> 金丝雀优先（先升 1 台）</label>' +
       '<label>并发 <select id="upgrade-max-concurrency"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select></label>' +
-      '<label>忙碌策略 <select id="upgrade-busy-policy"><option value="skip" selected>跳过忙节点</option><option value="drain_wait">等待租约释放（排空）</option></select></label>' +
+      '<label>忙碌策略 <select id="upgrade-busy-policy"><option value="skip">跳过忙节点</option><option value="drain_wait" selected>等待租约释放（排空）</option></select></label>' +
       '<label><input id="upgrade-pause-on-failure" type="checkbox" checked> 遇错暂停</label>' +
     '</div>' +
     '<p class="upgrade-warning" id="upgrade-confirm-warning" hidden></p>';
@@ -364,7 +369,7 @@ async function submitUpgradeRollout() {
     target_version: String(plan.target_version || upgradeTargetVersion()),
     canary_first: Boolean($("upgrade-canary-first") && $("upgrade-canary-first").checked),
     max_concurrency: Number($("upgrade-max-concurrency") ? $("upgrade-max-concurrency").value : 2),
-    busy_policy: String($("upgrade-busy-policy") ? $("upgrade-busy-policy").value : "skip"),
+    busy_policy: String($("upgrade-busy-policy") ? $("upgrade-busy-policy").value : "drain_wait"),
     drain_timeout_sec: 1800,
     failure_threshold: ($("upgrade-pause-on-failure") && !$("upgrade-pause-on-failure").checked) ? 99 : 1,
     allow_downgrade: false
@@ -652,22 +657,18 @@ function wireUpgradeEvents() {
       renderUpgradeBanner();
     });
   }
-  document.addEventListener("click", (ev) => {
-    const el = ev.target instanceof Element ? ev.target : null;
-    if (!el) return;
-    const nodeButton = el.closest("[data-upgrade-node]");
-    if (nodeButton) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      openUpgradeConfirmDialog(nodeButton.getAttribute("data-upgrade-node") || "");
-    }
-  }, true);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("inferbench:auth-expired", () => resetUpgradeUiState());
   }
 }
 
 function renderUpgradeUi() {
+  const isOffline = String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
+  if (isOffline) {
+    const banner = $("upgrade-drift-banner");
+    if (banner) banner.hidden = true;
+    return;
+  }
   renderUpgradeBanner();
   if (state.connected && upgradeIsAdmin() && state.view === "nodes") void loadUpgradePlan(false);
   const progress = $("upgrade-progress-dialog");

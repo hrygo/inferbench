@@ -3759,7 +3759,7 @@
   </dialog>
 
   <!-- Dialog: Unified Platform & Cluster Update Center -->
-  <dialog id="platform-upgrade-dialog" class="action-dialog modal--lg upgrade-dialog pu-dialog" aria-labelledby="platform-upgrade-title">
+  <dialog id="platform-upgrade-dialog" class="action-dialog modal--lg upgrade-dialog pu-dialog" closedby="any" aria-labelledby="platform-upgrade-title">
     <div class="modal-shell">
       <header class="modal-header">
         <div class="modal-head-main">
@@ -3776,17 +3776,17 @@
         </button>
       </header>
       <div class="pu-tabs" role="tablist" aria-label="更新中心视图">
-        <button class="pu-tab is-active" type="button" role="tab" aria-selected="true" data-pu-tab-btn="control">
+        <button class="pu-tab is-active" id="pu-tab-control" type="button" role="tab" aria-selected="true" aria-controls="pu-pane-control" tabindex="0" data-pu-tab-btn="control">
           <span>控制面 / All-in-One 升级</span>
           <span class="pu-tab-badge" id="pu-tab-badge-control" hidden></span>
         </button>
-        <button class="pu-tab" type="button" role="tab" aria-selected="false" data-pu-tab-btn="agents">
+        <button class="pu-tab" id="pu-tab-agents" type="button" role="tab" aria-selected="false" aria-controls="pu-pane-agents" tabindex="-1" data-pu-tab-btn="agents">
           <span>节点 Agent 版本与 OTA</span>
           <span class="pu-tab-badge" id="pu-tab-badge-agents" hidden></span>
         </button>
       </div>
       <div class="modal-body modal-body--form pu-modal-body">
-        <div id="pu-pane-control" class="pu-pane" role="tabpanel">
+        <div id="pu-pane-control" class="pu-pane" role="tabpanel" aria-labelledby="pu-tab-control">
           <ol id="pu-stepper" class="pu-stepper" aria-label="一键更新步骤"></ol>
 
           <section class="deploy-panel pu-panel" id="pu-panel-pkg">
@@ -3909,7 +3909,7 @@
           </section>
         </div>
 
-        <div id="pu-pane-agents" class="pu-pane" role="tabpanel" hidden></div>
+        <div id="pu-pane-agents" class="pu-pane" role="tabpanel" aria-labelledby="pu-tab-agents" hidden></div>
       </div>
       <div id="pu-confirm-bar" class="pu-confirm-bar" role="region" aria-label="确认平台原地升级影响" hidden></div>
       <footer class="modal-footer" id="pu-footer-control">

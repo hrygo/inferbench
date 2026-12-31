@@ -29,7 +29,7 @@ const platformUpgradeState = {
   pollTimer: null,
   readinessTimer: null,
   elapsedTimer: null,
-  pollInFlight: false,
+  pollInFlight: false, pollQueued: false,
   disconnectedCount: 0,
   monitorInitialized: false,
 };
@@ -168,12 +168,14 @@ function renderPlatformInstallerList() {
   const pkgs = platformUpgradeState.packages || [];
   const hostArch = platformUpgradeState.hostArch || "";
   const curVer = platformUpgradeState.currentVersion || "";
-  if (pkgs.length && (!platformUpgradeState.selectedFilename || !pkgs.some((p) => p.filename === platformUpgradeState.selectedFilename))) {
+  const prevSel = platformUpgradeState.selectedFilename;
+  if (pkgs.length && (!prevSel || !pkgs.some((p) => p.filename === prevSel))) {
     const rec = typeof _puPickRecommendedPackage === "function"
       ? _puPickRecommendedPackage(pkgs, curVer, hostArch)
       : (pkgs.find((p) => !hostArch || p.arch === hostArch) || pkgs[0]);
     platformUpgradeState.selectedFilename = rec ? rec.filename : "";
   }
+  if (platformUpgradeState.selectedFilename !== prevSel) platformUpgradeState.confirmOpen = false;
   const activePkg = _puIsActiveStatus(platformUpgradeState.status) ? String(platformUpgradeState.status.package_filename || "") : "";
   const pkgOpts = { activePkgFilename: activePkg, armedDeleteFilename: platformUpgradeState.armedDeleteFilename, deletingFilename: platformUpgradeState.deletingFilename };
   container.innerHTML = typeof puRenderPackageList === "function"
@@ -301,6 +303,11 @@ function renderPlatformUpgradeStatus() {
 
 function syncPlatformUpgradeEntry() {
   const btn = $("btn-open-platform-upgrade");
+  if ((typeof isAdmin === "function" && !isAdmin()) || (typeof puIsOfflineRuntime === "function" && puIsOfflineRuntime())) {
+    if (btn) btn.hidden = true;
+    const b = $("pu-global-banner"); if (b) { b.hidden = true; b.innerHTML = ""; }
+    return;
+  }
   const badge = $("pu-entry-badge");
   const planRows = _puPlanRows();
   const driftedCount = planRows.filter((r) => r.classification === "eligible").length;
@@ -335,7 +342,7 @@ function _puStopReadinessPoll() {
 function _puSyncReadinessPoll() {
   const dlg = $("platform-upgrade-dialog");
   const blocked = Boolean(platformUpgradeState.readinessError || (platformUpgradeState.readiness && platformUpgradeState.readiness.ready === false));
-  const shouldPoll = Boolean(dlg && dlg.open && blocked && !_puIsActiveStatus(platformUpgradeState.status));
+  const shouldPoll = Boolean(dlg && dlg.open && platformUpgradeState.activeTab === "control" && blocked && !_puIsActiveStatus(platformUpgradeState.status));
   if (shouldPoll && !platformUpgradeState.readinessTimer) {
     platformUpgradeState.readinessTimer = window.setInterval(() => { void refreshPlatformUpgradeReadiness(); }, 5000);
   } else if (!shouldPoll) {
@@ -374,7 +381,7 @@ async function refreshPlatformUpgradePackages({ silent = false } = {}) {
 }
 
 async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
-  if (platformUpgradeState.pollInFlight) return;
+  if (platformUpgradeState.pollInFlight) { platformUpgradeState.pollQueued = true; return; }
   platformUpgradeState.pollInFlight = true;
   const wasActive = _puIsActiveStatus(platformUpgradeState.status);
   const wasOtaActive = _puIsOtaInFlight(platformUpgradeState.status);
@@ -442,6 +449,10 @@ async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
     }
   } finally {
     platformUpgradeState.pollInFlight = false;
+    if (platformUpgradeState.pollQueued) {
+      platformUpgradeState.pollQueued = false;
+      void refreshPlatformUpgradeStatus({ silent: true });
+    }
   }
 }
 
@@ -476,7 +487,9 @@ function handlePlatformInstallerUpload(file) {
   }
   if (platformUpgradeState.uploading) { showToast("已有安装包正在上传，请等待完成。", "info"); return; }
   platformUpgradeState.uploading = true;
+  platformUpgradeState.confirmOpen = false;
   platformUpgradeState.uploadStartedAt = Date.now();
+  let lastLoaded = 0;
   _puSyncDropzoneCompact();
   _puSyncStartButton();
   _puSetProgress(0, `准备上传 ${file.name}（${_puFormatBytes(file.size)}）…`);
@@ -494,6 +507,7 @@ function handlePlatformInstallerUpload(file) {
   _puArmUploadStall(xhr, 60000);
 
   xhr.upload.onprogress = (ev) => {
+    if (ev.loaded > lastLoaded) { lastLoaded = ev.loaded; _puArmUploadStall(xhr, 60000); }
     if (!ev.lengthComputable || ev.total <= 0) return;
     const pct = (ev.loaded / ev.total) * 100;
     const elapsedSec = Math.max(0.2, (Date.now() - platformUpgradeState.uploadStartedAt) / 1000);
@@ -501,7 +515,6 @@ function handlePlatformInstallerUpload(file) {
       _puArmUploadStall(xhr, 180000);
       _puSetProgress(100, `上传完成，正在校验 ${file.name} 完整性与 SHA-256（大包约 5–20 秒，可取消）…`, { indeterminate: true });
     } else {
-      _puArmUploadStall(xhr, 60000);
       _puSetProgress(pct, `正在上传 ${file.name}：${Math.round(pct)}%（${_puFormatBytes(ev.loaded)} / ${_puFormatBytes(ev.total)} · ${_puFormatBytes(ev.loaded / elapsedSec)}/s）`);
     }
   };
@@ -554,6 +567,7 @@ function handlePlatformInstallerUpload(file) {
 
 async function handleStartPlatformUpgrade(confirmed) {
   if (platformUpgradeState.starting) return;
+  if (confirmed && (platformUpgradeState.uploading || isPlatformUpgradeActive())) return;
   const selectedPkg = _puSelectedPkg();
   if (!selectedPkg) { showToast("请先选择一个已上传的 All-in-One 安装包。", "error"); return; }
   const hostArch = platformUpgradeState.hostArch || "";
@@ -624,8 +638,9 @@ function resetPlatformUpgradeState() {
     status: null, preflight: null, readiness: null, readinessError: "",
     activeTab: "control", confirmOpen: false, expandConfig: false, draftNewRun: false,
     uploading: false, starting: false, deletingFilename: "", uploadStallAborted: false,
-    uploadStartedAt: 0, needsPageReload: false, disconnectedCount: 0, monitorInitialized: false,
+    uploadStartedAt: 0, needsPageReload: false, disconnectedCount: 0, monitorInitialized: false, pollQueued: false,
   });
+  _puSetProgress(null); _puSetUploadNotice("", "");
   const dlg = $("platform-upgrade-dialog");
   if (dlg && dlg.open) dlg.close();
   syncPlatformUpgradeEntry();
@@ -647,9 +662,11 @@ async function initPlatformUpgradeMonitor() {
 }
 
 async function openPlatformUpgradeModal(preferredTab) {
+  if ((typeof isAdmin === "function" && !isAdmin()) || (typeof puIsOfflineRuntime === "function" && puIsOfflineRuntime())) return;
   const dlg = $("platform-upgrade-dialog");
   if (!dlg) return;
   _puSetUploadNotice("", "");
+  if (!platformUpgradeState.uploading) _puSetProgress(null);
   platformUpgradeState.confirmOpen = false;
   if (!dlg.open) dlg.showModal();
   await Promise.all([
@@ -676,6 +693,7 @@ async function openPlatformUpgradeModal(preferredTab) {
 
 function handlePlatformUpgradeEvent(ev) {
   if (!ev || !ev.type) return;
+  if ((typeof isAdmin === "function" && !isAdmin()) || (typeof puIsOfflineRuntime === "function" && puIsOfflineRuntime())) return;
   if (ev.type === "installer_package_uploaded" || ev.type === "installer_package_deleted") {
     void refreshPlatformUpgradePackages({ silent: true });
     return;
@@ -731,6 +749,8 @@ function wirePlatformUpgradeEvents() {
     _puClearDeleteArm();
     _puStopReadinessPoll();
     if (!$("upgrade-progress-dialog")?.open && typeof stopUpgradePoll === "function") stopUpgradePoll();
+    const roActive = typeof upgradeUi !== "undefined" && upgradeUi.rollout && ["running", "paused", "cancelling"].includes(String(upgradeUi.rollout.status || "").toLowerCase());
+    if (!roActive && typeof puCenterState !== "undefined") { puCenterState.showRolloutId = ""; puCenterState.selectedIds = null; }
     if (!_puIsActiveStatus(platformUpgradeState.status) && !_puIsOtaInFlight(platformUpgradeState.status)) _puStopPolling();
     if (platformUpgradeState.elapsedTimer) { window.clearInterval(platformUpgradeState.elapsedTimer); platformUpgradeState.elapsedTimer = null; }
   });

@@ -724,6 +724,42 @@ def test_p0_2_control_upgrade_gate_self_upgrade_bypass_and_fail_closed(tmp_path:
     assert r_busy.returncode == 3
     assert "running_experiments=1" in r_busy.stderr
 
+    # 5. Matching self-upgrade with active_studies -> fails closed (exit 3)
+    r_study = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+            "active_studies": [{"study_id": "st-1"}],
+            "incomplete_study_rollbacks": False,
+        },
+        "plat_abc",
+    )
+    assert r_study.returncode == 3
+    assert "active_studies=1" in r_study.stderr
+
+    # 6. Matching self-upgrade with incomplete_study_rollbacks -> fails closed (exit 3)
+    r_rb = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+            "active_studies": [],
+            "incomplete_study_rollbacks": True,
+        },
+        "plat_abc",
+    )
+    assert r_rb.returncode == 3
+    assert "incomplete_study_rollbacks=1" in r_rb.stderr
+
 
 def test_egm_b1_reconcile_waits_for_live_worker_lock_and_applies_fallback(tmp_path: Path) -> None:
     import fcntl
@@ -2228,6 +2264,8 @@ sandbox.puSyncGlobalBanner({ status: { status: "succeeded", new_version: "2.7.0"
 assert.ok(makeEl("pu-global-banner").innerHTML.includes("立即刷新页面"));
 
 // 7. Structured confirm bar & delete button guard on active package
+sandbox.__platformUpgradeTest.platformUpgradeState.readiness = { ready: true };
+sandbox.__platformUpgradeTest.platformUpgradeState.preflight = { disk_ok: true, privilege_ok: true };
 sandbox.puRenderConfirmBar({ open: true, selectedPkg: pkg, currentVersion: "2.6.0", hostArch: "x86_64", autoAgents: true, canary: true, concurrency: 2, busyPolicy: "drain_wait", planRows: [{ co_located: true, classification: "eligible" }] });
 assert.strictEqual(makeEl("pu-confirm-bar").hidden, false);
 assert.ok(makeEl("pu-confirm-bar").innerHTML.includes("60s 自动回滚"));
@@ -2314,7 +2352,7 @@ upgUi.plan = {
 const paneEl = makeEl("pu-pane-agents");
 const cb1 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n1" : "" };
 const cb2 = { checked: false, getAttribute: (k) => k === "data-pu-agent-select" ? "n2" : "" };
-paneEl.querySelectorAll = (sel) => sel === "[data-pu-agent-select]" ? [cb1, cb2] : (sel === "[data-pu-agent-select]:checked" ? [cb1, cb2].filter((c) => c.checked) : []);
+paneEl.querySelectorAll = (sel) => (sel === "[data-pu-agent-select]" || sel === "[data-pu-agent-select]:not(:disabled)") ? [cb1, cb2] : (sel === "[data-pu-agent-select]:checked" ? [cb1, cb2].filter((c) => c.checked) : []);
 makeEl("pu-agent-canary").checked = false;
 makeEl("pu-agent-concurrency").value = "4";
 makeEl("pu-agent-busy").value = "skip";
@@ -2367,12 +2405,18 @@ upgUi.rollout = mockRolloutActive;
 sandbox.puSetCenterTab("agents");
 assert.ok(intervalCount > prevTabPoll, "puSetCenterTab('agents') should start polling for active rollout");
 
-// Default all-checked preserves selectedIds === null so newly online node n3 stays checked
+// Default all-checked preserves selectedIds === null (even with disabled checkboxes present) so newly online node n3 stays checked
 sandbox.puResetCenterState();
 upgUi.rollout = null;
-const cbAll1 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n1" : "" };
-const cbAll2 = { checked: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n2" : "" };
-paneEl.querySelectorAll = (sel) => sel === "[data-pu-agent-select]" ? [cbAll1, cbAll2] : [cbAll1, cbAll2];
+const cbAll1 = { checked: true, disabled: false, getAttribute: (k) => k === "data-pu-agent-select" ? "n1" : "" };
+const cbAll2 = { checked: true, disabled: false, getAttribute: (k) => k === "data-pu-agent-select" ? "n2" : "" };
+const cbDisabled = { checked: false, disabled: true, getAttribute: (k) => k === "data-pu-agent-select" ? "n-off" : "" };
+paneEl.querySelectorAll = (sel) => {
+  if (sel === "[data-pu-agent-select]:not(:disabled)") return [cbAll1, cbAll2];
+  if (sel === "[data-pu-agent-select]") return [cbAll1, cbAll2, cbDisabled];
+  if (sel === "[data-pu-agent-select]:checked") return [cbAll1, cbAll2];
+  return [];
+};
 sandbox.puSyncAgentDraftFromDom();
 assert.strictEqual(centerSt.selectedIds, null);
 sandbox.puRenderAgentsTab({
@@ -2396,6 +2440,61 @@ const otaErrBanner = sandbox.puRenderCompleteBanner(
 assert.ok(otaErrBanner.html.includes("前往节点 OTA 处理"));
 assert.ok(!otaErrBanner.html.includes("前往重试失败节点"));
 
+// 14. EGM Plan A frontend assertions
+// 14a. Armed delete inside historical packages (> index 3) keeps <details open>
+const pkgs4 = [1, 2, 3, 4].map((i) => ({ filename: `inferbench-installer-x86_64-2.7.${i}.tar.gz`, arch: "x86_64", inferbench_version: `2.7.${i}`, size_bytes: 100 }));
+const histHtml = sandbox.puRenderPackageList(pkgs4, pkgs4[0].filename, "2.6.0", "x86_64", { armedDeleteFilename: pkgs4[3].filename });
+assert.ok(histHtml.includes('<details class="pu-pkg-more" open>'));
+
+// 14b. Active rollout rendered via tab latches showRolloutId so terminal transition doesn't hide board
+sandbox.puResetCenterState();
+upgUi.rollout = mockRolloutActive;
+sandbox.puRenderAgentsTab({ rollout: mockRolloutActive });
+assert.strictEqual(centerSt.showRolloutId, mockRolloutActive.rollout_id);
+sandbox.puRenderAgentsTab({ rollout: { ...mockRolloutActive, status: "partial_failed" } });
+assert.ok(paneEl.innerHTML.includes(mockRolloutActive.rollout_id));
+
+// 14c. Confirm bar hides while uploading even if confirmOpen=true
+puSt.confirmOpen = true;
+puSt.uploading = true;
+sandbox.puRenderConfirmBar({ open: true, selectedPkg: pkg, currentVersion: "2.6.0", hostArch: "x86_64", autoAgents: true, planRows: [] });
+assert.strictEqual(makeEl("pu-confirm-bar").hidden, true);
+puSt.uploading = false;
+puSt.confirmOpen = false;
+
+// 14d. Non-admin & offline SSE events trigger zero fetch calls
+const callsBeforeGuard = fetchCalls.length;
+sandbox.isAdmin = () => false;
+sandbox.handlePlatformUpgradeEvent({ type: "platform_upgrade_started" });
+sandbox.isAdmin = () => true;
+sandbox.state.health = { version: "2.6.0", runtime_mode: "offline" };
+sandbox.handlePlatformUpgradeEvent({ type: "installer_package_uploaded" });
+assert.strictEqual(fetchCalls.length, callsBeforeGuard);
+sandbox.state.health = { version: "2.6.0", runtime_mode: "online" };
+
+// 14e. rolloutBtn hidden when otaEmbed visible, shown when fallback; liveLogDetails auto-opens only once per upgrade_id
+const sEls = {
+  phaseEl: makeEl("p2"), msgEl: makeEl("m2"), metaEl: makeEl("mt2"),
+  timelineEl: makeEl("tl2"), liveLogDetails: makeEl("ld2"), liveLogPre: makeEl("lp2"),
+  errEl: makeEl("e2"), copyLogBtn: makeEl("c2"), otaEmbed: makeEl("o2"), completeBanner: makeEl("b2"), rolloutBtn: makeEl("r2"),
+};
+sandbox.puPaintStatusPanel(sEls, { status: "succeeded", upgrade_id: "plat_e1", rollout_id: "upg_e1", agent_rollout: { rollout_id: "upg_e1", status: "running", summary: { total: 1 } } }, { currentVersion: "2.6.0" });
+assert.strictEqual(sEls.rolloutBtn.hidden, true);
+sandbox.puPaintStatusPanel(sEls, { status: "succeeded", upgrade_id: "plat_e1", rollout_id: "upg_e1" }, { currentVersion: "2.6.0" });
+assert.strictEqual(sEls.rolloutBtn.hidden, false);
+sandbox.puPaintStatusPanel(sEls, { status: "failed", upgrade_id: "plat_log_1", live_output_tail: "err line 1" }, { currentVersion: "2.6.0" });
+assert.strictEqual(sEls.liveLogDetails.open, true);
+sEls.liveLogDetails.open = false;
+sandbox.puPaintStatusPanel(sEls, { status: "failed", upgrade_id: "plat_log_1", live_output_tail: "err line 1" }, { currentVersion: "2.6.0" });
+assert.strictEqual(sEls.liveLogDetails.open, false);
+
+// 14f. Multi-admin delete changing selectedFilename clears confirmOpen
+puSt.packages = [pkgs4[1]];
+puSt.selectedFilename = pkgs4[0].filename;
+puSt.confirmOpen = true;
+sandbox.renderPlatformInstallerList();
+assert.strictEqual(puSt.confirmOpen, false);
+
 console.log("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -2416,3 +2515,198 @@ console.log("OK");
     )
     assert res.returncode == 0, res.stderr or res.stdout
     assert res.stdout.strip() == "OK"
+
+
+def test_egm_plan_a_backend_hardening_and_milestones(tmp_path: Path, monkeypatch: Any) -> None:
+    import asyncio
+    import subprocess
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from inferbench.application.platform_upgrade import (
+        _INSTALLER_PHASE_MILESTONES,
+        PlatformUpgradeError,
+    )
+    from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+    # 1. Every milestone needle MUST exist literally in deploy/install-inferbench.sh or deploy/install-control.sh
+    scripts_text = (
+        (REPO_ROOT / "deploy" / "install-inferbench.sh").read_text(encoding="utf-8")
+        + "\n"
+        + (REPO_ROOT / "deploy" / "install-control.sh").read_text(encoding="utf-8")
+    )
+    missing = [needle for needle, _phase, _detail in _INSTALLER_PHASE_MILESTONES if needle not in scripts_text]
+    assert missing == [], f"Milestone needles missing from installer scripts: {missing}"
+
+    # 2. Same-version reinstall crash without fallback/lock must NOT auto-succeed or fire Agent OTA
+    svc = _make_service(tmp_path / "same_ver")
+    ota_calls: list[dict[str, Any]] = []
+    svc.platform_upgrade._trigger_agent_ota_fn = lambda payload, actor, idem: (  # type: ignore[method-assign]
+        ota_calls.append(dict(payload)) or {"rollout_id": "r_bad"},
+        True,
+    )
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    svc.platform_upgrade._save_state(
+        {
+            "upgrade_id": "plat_same_ver_crash",
+            "status": "running",
+            "phase": "installing",
+            "from_version": __version__,
+            "target_version": __version__,
+            "auto_upgrade_agents": True,
+            "started_at": now_iso,
+            "updated_at": now_iso,
+        }
+    )
+    assert svc.reconcile_platform_upgrade_on_startup() is None
+    st_same = svc.get_platform_upgrade_status()
+    assert st_same["status"] == "running"
+    assert ota_calls == []
+
+    # 3. systemd without systemd-run fails closed with SYSTEMD_RUN_REQUIRED
+    try:
+        svc.platform_upgrade._build_launch_command(
+            "plat_no_sdrun",
+            tmp_path / "w.py",
+            is_root=True,
+            has_systemd=True,
+            systemd_run_bin=None,
+            sudo_bin="/usr/bin/sudo",
+            py_exec="/usr/bin/python3",
+        )
+        raise AssertionError("Expected SYSTEMD_RUN_REQUIRED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "SYSTEMD_RUN_REQUIRED"
+
+    # 4. systemd-run --no-block non-zero exit records UPGRADE_LAUNCH_FAILED
+    arch = _host_arch()
+    pkg_name = f"inferbench-installer-{arch}-2.9.0.tar.gz"
+    pkg_bytes = _build_installer_tarball(version="2.9.0", arch=arch)
+    svc_launch = _make_service(tmp_path / "launch_fail")
+    (svc_launch.platform_upgrade.installer_dir / pkg_name).write_bytes(pkg_bytes)
+    svc_launch.platform_upgrade._build_launch_command = lambda *a, **kw: (  # type: ignore[method-assign]
+        ["systemd-run", "--no-block", "false"],
+        True,
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="access denied"),
+    )
+    try:
+        svc_launch.start_platform_upgrade({"package_filename": pkg_name}, actor_name="ops")
+        raise AssertionError("Expected UPGRADE_LAUNCH_FAILED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UPGRADE_LAUNCH_FAILED"
+    assert svc_launch.get_platform_upgrade_status()["error_code"] == "UPGRADE_LAUNCH_FAILED"
+
+    # 5. active_upgrade_id() reconciles fallback/stale automatically & OSError keeps fallback file
+    svc_fb = _make_service(tmp_path / "fb_guard")
+    svc_fb.platform_upgrade._save_state(
+        {
+            "upgrade_id": "plat_fb_1",
+            "status": "running",
+            "phase": "installing",
+            "target_version": "9.9.9",
+            "started_at": now_iso,
+        }
+    )
+    fb_path = svc_fb.platform_upgrade._worker_fallback_path("plat_fb_1")
+    fb_path.write_text(json.dumps({"upgrade_id": "plat_fb_1", "status": "failed", "error_code": "X"}), encoding="utf-8")
+    orig_read_text = Path.read_text
+
+    def _boom_read(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == fb_path:
+            raise OSError("transient read error")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _boom_read)
+    assert svc_fb.platform_upgrade.active_upgrade_id() == "plat_fb_1"
+    assert fb_path.exists()
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    assert svc_fb.platform_upgrade.active_upgrade_id() == ""
+    assert svc_fb.get_platform_upgrade_status()["status"] == "failed"
+
+    # 6. Upload in-use guard, symlink refusal, disconnect abort, offline mode 409, and persistent audits
+    svc_sec = _make_service(tmp_path / "sec")
+    svc_sec.platform_upgrade._save_state(
+        {
+            "upgrade_id": "plat_use_1",
+            "status": "running",
+            "phase": "installing",
+            "package_filename": pkg_name,
+            "started_at": now_iso,
+        }
+    )
+
+    async def _chunks(data: bytes):
+        yield data
+
+    try:
+        asyncio.run(svc_sec.platform_upgrade.save_installer_package_stream(pkg_name, _chunks(pkg_bytes)))
+        raise AssertionError("Expected INSTALLER_IN_USE")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "INSTALLER_IN_USE"
+
+    sym_name = f"inferbench-installer-{arch}-3.0.0.tar.gz"
+    target_outside = tmp_path / "outside.tar.gz"
+    target_outside.write_bytes(b"keep-me")
+    (svc_sec.platform_upgrade.installer_dir / sym_name).symlink_to(target_outside)
+    try:
+        svc_sec.platform_upgrade.delete_installer_package(sym_name)
+        raise AssertionError("Expected UNSAFE_INSTALLER_PATH")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UNSAFE_INSTALLER_PATH"
+    try:
+        asyncio.run(svc_sec.platform_upgrade.save_installer_package_stream(sym_name, _chunks(pkg_bytes)))
+        raise AssertionError("Expected UNSAFE_INSTALLER_PATH")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UNSAFE_INSTALLER_PATH"
+
+    disc_name = f"inferbench-installer-{arch}-3.1.0.tar.gz"
+
+    async def _always_disc() -> bool:
+        return True
+
+    try:
+        asyncio.run(
+            svc_sec.platform_upgrade.save_installer_package_stream(
+                disc_name, _chunks(pkg_bytes), is_disconnected_fn=_always_disc
+            )
+        )
+        raise AssertionError("Expected UPLOAD_CANCELLED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UPLOAD_CANCELLED"
+    assert not (svc_sec.platform_upgrade.installer_dir / disc_name).exists()
+
+    # Upload + delete + audit persistence via HTTP routes
+    svc_aud = _make_service(tmp_path / "aud")
+    client_aud = TestClient(create_control_fastapi_app(svc_aud))
+    admin_hdr = {"X-Cluster-Token": "cluster-secret-token", "X-Actor": "ops"}
+    up_name = f"inferbench-installer-{arch}-3.2.0.tar.gz"
+    r_up = client_aud.post(
+        f"/v1/system/installer-packages/upload?filename={up_name}",
+        content=pkg_bytes,
+        headers={**admin_hdr, "Content-Type": "application/octet-stream"},
+    )
+    assert r_up.status_code == 200
+    assert any(e.action == "installer_package_uploaded" for e in svc_aud.repo.list_audit_events(target_id=up_name))
+    r_del = client_aud.delete(f"/v1/system/installer-packages/{up_name}", headers=admin_hdr)
+    assert r_del.status_code == 200
+    assert any(e.action == "installer_package_deleted" for e in svc_aud.repo.list_audit_events(target_id=up_name))
+
+    # Offline runtime rejects all /v1/system/* upgrade endpoints with 409
+    svc_off = _make_service(tmp_path / "off")
+    svc_off.runtime_mode = "offline"
+    client_off = TestClient(create_control_fastapi_app(svc_off))
+    assert client_off.get("/v1/system/installer-packages", headers=admin_hdr).status_code == 409
+    assert client_off.get("/v1/system/platform-upgrade/status", headers=admin_hdr).status_code == 409
+    assert client_off.delete(f"/v1/system/installer-packages/{up_name}", headers=admin_hdr).status_code == 409
+
+    # 7. EventHub.current_seq() resets stale client after_seq after restart
+    assert svc_aud.events_current_seq() >= 2
+    assert svc_aud.events_since(after_seq=999999, limit=10) == []
+    # Stream check logic directly: initial_seq > current_seq() becomes 0
+    assert (999999 > svc_aud.events_current_seq()) is True

@@ -10,6 +10,10 @@ const puCenterState = {
   busyPolicy: "drain_wait",
 };
 
+function puIsOfflineRuntime() {
+  return String((typeof state !== "undefined" && state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
+}
+
 function _puClearDeleteArm() {
   if (typeof platformUpgradeState === "undefined") return;
   if (platformUpgradeState.armedDeleteTimer) { window.clearTimeout(platformUpgradeState.armedDeleteTimer); platformUpgradeState.armedDeleteTimer = 0; }
@@ -36,7 +40,7 @@ async function handleDeletePlatformInstaller(filename) {
     if (res && res.preflight) platformUpgradeState.preflight = res.preflight;
     if (platformUpgradeState.selectedFilename === name) platformUpgradeState.selectedFilename = "";
     platformUpgradeState.confirmOpen = false;
-    showToast(`已删除更新包 ${name}（释放 ${_puFormatBytes(res && res.freed_bytes)}）`, "ok");
+    showToast(`已删除更新包 ${name}（释放 ${_puFmtBytes(res && res.freed_bytes)}）`, "ok");
     await refreshPlatformUpgradePackages({ silent: true });
     return true;
   } catch (err) {
@@ -62,7 +66,7 @@ function puResetCenterState() {
 function puSyncAgentDraftFromDom() {
   const pane = $("pu-pane-agents");
   if (!pane) return;
-  const boxes = Array.from(pane.querySelectorAll("[data-pu-agent-select]"));
+  const boxes = Array.from(pane.querySelectorAll("[data-pu-agent-select]:not(:disabled)"));
   if (!boxes.length) return;
   const checkedIds = boxes
     .filter((el) => el.checked)
@@ -138,6 +142,7 @@ function puSetCenterTab(tab) {
       const on = btn.getAttribute("data-pu-tab-btn") === target;
       btn.classList.toggle("is-active", on);
       btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.setAttribute("tabindex", on ? "0" : "-1");
     });
   }
   const ctrlPane = $("pu-pane-control");
@@ -150,6 +155,7 @@ function puSetCenterTab(tab) {
     if (typeof puRenderAgentsTab === "function") puRenderAgentsTab();
     if (typeof startUpgradePoll === "function") startUpgradePoll();
   }
+  if (typeof _puSyncReadinessPoll === "function") _puSyncReadinessPoll();
   if (typeof puRenderConfirmBar === "function") puRenderConfirmBar();
 }
 
@@ -195,6 +201,26 @@ function puRenderConfirmBar(ctx) {
     bar.hidden = true;
     bar.innerHTML = "";
     return;
+  }
+  if (st && typeof puComputeActionSummary === "function") {
+    const decision = puComputeActionSummary({
+      active: typeof _puIsActiveStatus === "function" ? _puIsActiveStatus(st.status) : false,
+      uploading: Boolean(st.uploading),
+      starting: Boolean(st.starting),
+      selectedPkg: c.selectedPkg,
+      currentVersion: c.currentVersion,
+      hostArch: c.hostArch,
+      allowDowngrade: Boolean(c.allowDowngrade),
+      autoAgents: Boolean(c.autoAgents),
+      preflight: st.preflight,
+      readiness: st.readiness,
+      readinessError: st.readinessError,
+    });
+    if (decision.disabled) {
+      bar.hidden = true;
+      bar.innerHTML = "";
+      return;
+    }
   }
   const pkg = c.selectedPkg;
   const toVer = String(pkg.inferbench_version || pkg.version || "?");
@@ -285,6 +311,7 @@ function puRenderAgentsTab(ctx) {
   );
 
   if (showBoard) {
+    if (isActiveRollout && rolloutId) puCenterState.showRolloutId = rolloutId;
     const tasks = Array.isArray(rollout.tasks) ? rollout.tasks : [];
     const summary = rollout.summary && typeof rollout.summary === "object" ? rollout.summary : {};
     const statusMap = (typeof UPGRADE_ROLLOUT_STATUS_ZH !== "undefined" && UPGRADE_ROLLOUT_STATUS_ZH) || {
@@ -525,6 +552,7 @@ function puHandleCenterDialogClick(ev, dlg) {
     puCenterState.showRolloutId = "";
     if (typeof _clearUpgradeArm === "function") _clearUpgradeArm();
     if (typeof upgradeUi !== "undefined") upgradeUi.rollout = null;
+    if (typeof renderUpgradeBanner === "function") renderUpgradeBanner();
     puRenderAgentsTab({ showRollout: false });
     return;
   }

@@ -67,7 +67,7 @@ async function connectSSE() {
     if (eventSource !== current) return;
     const parsed = pushActivityEvent(ev.data);
     const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
-    if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
+    if (Number.isFinite(seq) && seq > 0) sseLastSeq = seq;
     if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);
     if (typeof handleUpgradeEvent === "function") handleUpgradeEvent(parsed);
     if (typeof handlePlatformUpgradeEvent === "function") handlePlatformUpgradeEvent(parsed);

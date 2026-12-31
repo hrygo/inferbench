@@ -103,7 +103,7 @@ flowchart LR
     OTA --> Verify["GET /v1/nodes + inferbench-observability<br/>全量 online 且版本一致"]
 ```
 
-- **控制面原地升级与维护**：先查 `GET /v1/system/installer-packages`（按需 `POST /v1/system/installer-packages/upload`）与 `GET /v1/system/upgrade-readiness`（确认无在途实验/升级/部署/导出阻塞），获确认后触发 `POST /v1/system/platform-upgrade`（或宿主机重跑 `deploy/install-inferbench.sh --kit-tar <archive>`），轮询 `GET /v1/system/platform-upgrade/status` 并核验 `GET /v1/health`；日常巡检用 `inferbench-service control status|logs|restart` 与 `inferbench doctor --strict`。
+- **控制面原地升级与维护**：先查 `GET /v1/system/installer-packages`（按需 `POST /v1/system/installer-packages/upload` 或 `DELETE /v1/system/installer-packages/{filename}` 清理旧包）与 `GET /v1/system/upgrade-readiness`（确认无在途实验/升级/部署/导出阻塞），获确认后触发 `POST /v1/system/platform-upgrade`（或宿主机重跑 `deploy/install-inferbench.sh --kit-tar <archive>`），轮询 `GET /v1/system/platform-upgrade/status` 并核验 `GET /v1/health`；日常巡检用 `inferbench-service control status|logs|restart` 与 `inferbench doctor --strict`。
 - **算力节点 Agent 批量 OTA 与维护**：通过 `GET /v1/nodes/upgrade-plan` 盘点后，向管理员展示金丝雀（`canary_first`）、并发度、忙节点策略（`skip` / `drain_wait`）与熔断阈值，获确认后带 `X-Actor` + `Idempotency-Key` 发起 `POST /v1/nodes/upgrade-rollouts`，短轮询 `<= 95s`，异常用 `pause` / `resume` / `cancel` / `retry-failed` 干预；`co_located` 同宿节点随控制面升级，`offline` 节点恢复后重试或走 `deploy-agent` / `bootstrap-command`；日常巡检关注心跳（超 90s 离线）、时钟漂移（`< 100ms`）、S0 预检（`POST /v1/nodes/{node_id}/preflight`）及受租约保护的节点下线（`DELETE /v1/nodes/{node_id}`）。
 
 ## 3. 项目背景与运行时架构

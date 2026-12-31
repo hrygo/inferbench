@@ -43,7 +43,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | `GET /v1/agent/manifest` | 服务版本、协议、`content_sha256`/`bundle_digest`/`etag`、skills 索引（含每技能 `sha256`）、`files_sha256` 与 `sync` 元信息（支持 `If-None-Match` → `304`） |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的运行时 AGENTS.md 内容（源 `.agents/AGENTS.md`） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 116 工具契约 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 117 工具契约 |
 | `GET /v1/agent/bundle` | 运行时 `AGENTS.md`、全部 11 个 skills、`tool_contract.json` 与 `manifest.json` 的纯文本 zip 包（带版本号文件名、`ETag`/`If-None-Match` → `304`） |
 
 ### 2.0 版本感知与自动同步协议
@@ -55,7 +55,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
 
 - **个人 Token**：`INFERBENCH_TOKEN` 是使用者个人 Token 的首选环境变量；CLI 优先级为显式 `--token-file`（`--cluster-token` 仅兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量）。共享 `dsh-client.env` 不写入管理员 Token。
-- **管理员/服务 Token 与权限分层**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。**34 个 `admin_only_tools`**（用户管理、节点纳管/部署/注册码/OTA/删除、手工服务增删改与 `rediscover`、拓扑强制刷新、采样器启停、控制面与节点升级）仅接受管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）；**17 个 `owner_or_admin_tools`**（`confirm_experiment`、`abort_experiment`、`activate_mirror_batch`、`delete_mirror_batch` 及 13 个 Study 生命周期变更工具）仅限创建人/导入者或管理员。`sync_services`、`create_study` 与 `aggregate_study` 接受普通个人 Token。显示名必须唯一且不能与管理员显示名相同。
+- **管理员/服务 Token 与权限分层**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。**35 个 `admin_only_tools`**（用户管理、节点纳管/部署/注册码/OTA/删除、手工服务增删改与 `rediscover`、拓扑强制刷新、采样器启停、控制面与节点升级）仅接受管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）；**17 个 `owner_or_admin_tools`**（`confirm_experiment`、`abort_experiment`、`activate_mirror_batch`、`delete_mirror_batch` 及 13 个 Study 生命周期变更工具）仅限创建人/导入者或管理员。`sync_services`、`create_study` 与 `aggregate_study` 接受普通个人 Token。显示名必须唯一且不能与管理员显示名相同。
 - **SSE 认证**：浏览器 `EventSource` 不能自定义请求头，Web UI 先用认证头调用 `POST /v1/events/ticket` 换取 120s 短期票据，再连接 `GET /v1/events?ticket=<ticket>`；个人 Token 不进入 URL 或访问日志。
 - **技能目录发现**：控制面依次查找 `--skills-dir`、`INFERBENCH_SKILLS_DIR`、安装根 `.agents/skills` 与 `inferbench/interfaces/dsh_skills/skills`；缺失时 `manifest.skills_available=false` 并在 skill 端点返回 404。
 
@@ -76,7 +76,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 | Web UI 视图（分组） | 主责 Skills | 代表性 HTTP API 工具 |
 |---|---|---|
-| `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`get_observability_overview`、`list_nodes`、`list_experiments`、`list_observability_events`、`get_upgrade_readiness`、`list_installer_packages`、`upload_installer_package`、`start_platform_upgrade`、`get_platform_upgrade_status` |
+| `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`get_observability_overview`、`list_nodes`、`list_experiments`、`list_observability_events`、`get_upgrade_readiness`、`list_installer_packages`、`upload_installer_package`、`delete_installer_package`、`start_platform_upgrade`、`get_platform_upgrade_status` |
 | `compose`（单次压测 · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `list_atoms`、`probe_node_models`、`compose_experiment`、`plan_experiment` |
 | `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个工具（完整权限与字段见第 5.1 节与 `tool_contract.json`） |
 | `runs`（实验记录 · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `list_experiments`、`get_experiment`、`confirm_experiment`、`abort_experiment`、`get_run`、`get_run_environment`、`get_run_telemetry`、`get_job`、`wait_job`、`create_export`、`get_export`、`download_export` |
@@ -109,7 +109,7 @@ inferbench-operator（Agent-First 主控编排）
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **107 个 `tools` + 10 个 `node_deploy_tools` = 117 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
-### 5.1 `tools`（106 个）
+### 5.1 `tools`（107 个）
 
 | 工具名 | HTTP | 权限 | 归属 Skill |
 |---|---|---|---|

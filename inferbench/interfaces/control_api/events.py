@@ -27,6 +27,10 @@ class EventHub:
             self._events.append(ev)
             return ev
 
+    def current_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._events)[-limit:]
