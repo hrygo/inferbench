@@ -343,6 +343,43 @@ class TestEngineScopeResolution(unittest.TestCase):
         index = build_node_endpoint_index(ambiguous_snapshot, [_NODE_IP])
         self.assertEqual(len(index.host_port_index[31002]), 2)
 
+    def test_ext_k8s_node_ports_mapping_resolves_physical_port(self) -> None:
+        cont_a = _container("pod-a", "10.244.1.11", ({"container_port": 8000, "host_port": None},))
+        cont_a["ext"] = {"k8s": {"node_ports": {"8000": 31001}}}
+        cont_b = _container("pod-b", "10.244.1.12", ({"container_port": 8000, "host_port": None},))
+        cont_b["ext"] = {"k8s": {"node_ports": {"8000": 31002}}}
+        snapshot = _snapshot(
+            services=[
+                _service(
+                    "inst-a",
+                    [_metrics_ep("inst-a", f"http://{_NODE_IP}:31001/metrics")],
+                    container_id="pod-a",
+                ),
+                _service(
+                    "inst-b",
+                    [_metrics_ep("inst-b", f"http://{_NODE_IP}:31002/metrics")],
+                    container_id="pod-b",
+                ),
+            ],
+            containers=[cont_a, cont_b],
+        )
+        sample = _sample(
+            [
+                _entry("http://127.0.0.1:31001/metrics", 4, 0),
+                _entry("http://127.0.0.1:31002/metrics", 0, 0),
+            ],
+            running=4,
+        )
+        usage = resolve_service_engine_usage(
+            sample,
+            node={"host_ip": _NODE_IP},
+            scope={"metrics_urls": [f"http://{_NODE_IP}:31002/metrics"]},
+            topology_snapshot=snapshot,
+        )
+        self.assertTrue(usage.scoped)
+        self.assertEqual(usage.running_requests, 0)
+        self.assertEqual(usage.matched_instance_ids, ("inst-b",))
+
     def test_host_network_pod_aliases_share_identity(self) -> None:
         snapshot = _snapshot(
             services=[

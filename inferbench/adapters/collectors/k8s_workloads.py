@@ -437,7 +437,21 @@ def _service_records(
             elif isinstance(target, str) and target.strip():
                 stripped = target.strip()
                 target_port = int(stripped) if stripped.isdigit() else stripped[:64]
-            ports.append({"name": str(port_obj.get("name") or "")[:64], "port": port, "target_port": target_port})
+            raw_node_port = port_obj.get("nodePort")
+            try:
+                node_port = int(raw_node_port) if raw_node_port is not None else None
+            except (TypeError, ValueError):
+                node_port = None
+            if node_port is not None and not 1 <= node_port <= 65535:
+                node_port = None
+            ports.append(
+                {
+                    "name": str(port_obj.get("name") or "")[:64],
+                    "port": port,
+                    "target_port": target_port,
+                    "node_port": node_port,
+                }
+            )
         ep = endpoint_map.get((namespace, name), {})
         records.append(
             {
@@ -468,6 +482,71 @@ def _matched_services(
                 continue
         matched.append(record["name"])
     return sorted(set(matched))
+
+
+def _resolve_target_container_port(
+    container_ports: tuple[dict[str, Any], ...],
+    *,
+    target_port: int | str | None,
+    service_port: int,
+) -> int | None:
+    declared = {int(p["container_port"]) for p in container_ports}
+    if isinstance(target_port, int):
+        return target_port if target_port in declared else None
+    if isinstance(target_port, str) and target_port.strip():
+        text = target_port.strip()
+        if text.isdigit():
+            port_num = int(text)
+            return port_num if port_num in declared else None
+        for port_entry in container_ports:
+            if str(port_entry.get("name") or "") == text:
+                return int(port_entry["container_port"])
+        return None
+    return service_port if service_port in declared else None
+
+
+def _node_port_mappings(
+    container_ports: tuple[dict[str, Any], ...],
+    matched_services: list[str],
+    service_records: list[dict[str, Any]],
+    pod_ip: str,
+) -> dict[str, int]:
+    """Return an unambiguous ``container_port -> nodePort`` map for this pod.
+
+    A Service NodePort is attributed to the pod only when the Service Endpoints
+    contain exactly this pod's IP (otherwise the NodePort may route to another
+    pod) and a container port resolves to a single NodePort. Conflicts are
+    dropped so the preflight attribution fails closed to node-level totals.
+    """
+    by_name = {str(rec.get("name") or ""): rec for rec in service_records}
+    candidates: dict[int, set[int]] = {}
+    for svc_name in matched_services:
+        rec = by_name.get(svc_name)
+        if not rec:
+            continue
+        ep_ips = set(rec.get("ready_ips") or ()) | set(rec.get("not_ready_ips") or ())
+        if not pod_ip or ep_ips != {pod_ip}:
+            continue
+        for port_entry in rec.get("ports") or ():
+            if not isinstance(port_entry, Mapping):
+                continue
+            node_port = port_entry.get("node_port")
+            if not isinstance(node_port, int):
+                continue
+            service_port = port_entry.get("port")
+            container_port = _resolve_target_container_port(
+                container_ports,
+                target_port=port_entry.get("target_port"),
+                service_port=service_port if isinstance(service_port, int) else 0,
+            )
+            if container_port is None:
+                continue
+            candidates.setdefault(container_port, set()).add(node_port)
+    mapping: dict[str, int] = {}
+    for container_port, node_ports in sorted(candidates.items()):
+        if len(node_ports) == 1:
+            mapping[str(container_port)] = next(iter(node_ports))
+    return mapping
 
 
 def _primary_and_extra_ports(
@@ -663,6 +742,9 @@ def discover_k8s_inference_workloads(
                     "services": matched,
                 }
             }
+            node_ports = _node_port_mappings(ports, matched, service_records, pod_ip)
+            if node_ports:
+                safe_ext["k8s"]["node_ports"] = node_ports
             if safe_env:
                 safe_ext["env"] = safe_env
             cid = f"k8s-{host_uid}-{container_name}"[:80]
