@@ -776,7 +776,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for tname in ("list_mirror_studies", "get_mirror_study", "get_mirror_study_scorecard"):
             self.assertIn(tname, ui_parity["offline"]["tools"])
 
-        # 3. Verify OpenAPI query params & Pydantic requestBody field parity across all 116 tools
+        # 3. Verify OpenAPI query params & Pydantic requestBody field parity across all 117 tools
         exempt_body_fields = {"get_bootstrap_command": {"cluster_token"}}
         with tempfile.TemporaryDirectory() as td:
             svc = ControlPlaneService(state_dir=Path(td), cluster_token="t", auto_start_fleet_observer=False)

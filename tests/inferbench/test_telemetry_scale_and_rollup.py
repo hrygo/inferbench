@@ -244,6 +244,11 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                         (i for i, line in enumerate(details) if "MATERIALIZE inst_agg" in line),
                         len(details),
                     )
+                    self.assertLess(
+                        inst_idx,
+                        len(details),
+                        f"{label} plan missing MATERIALIZE inst_agg boundary:\n{joined}",
+                    )
                     scalar_joined = "\n".join(details[:inst_idx])
                     self.assertNotIn(
                         "TEMP B-TREE FOR ORDER BY",
@@ -996,14 +1001,14 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
             store = SqliteTelemetryStore(db_path)
             try:
                 base_ns = (1_700_600_000 * NS_PER_SEC // NS_PER_15M) * NS_PER_15M
-                step_ns = 5 * NS_PER_SEC
                 node_id = "node-mixed-01"
                 ep_url = "http://127.0.0.1:30000/metrics"
                 # Insert 8 rows within one 1m/15m bucket mixing scalar, NULLs, reset, multi-instance,
+                # whitespace-padded empty array (' [ ] '), non-object array elements ('[null, 123]'),
                 # malformed JSON ('{bad-json'), and non-array JSON ('{}').
-                # Scalar path (per_instance_json not a JSON array):
+                # Scalar path (per_instance_json not a non-empty JSON array):
                 #   t=0s  ('[]'):       ret=10, prompt=100, gen=1000, status='ok'
-                #   t=5s  ('[]'):       ret=NULL, prompt=NULL, gen=1500, status='error'
+                #   t=5s  (' [ ] '):    ret=NULL, prompt=NULL, gen=1500, status='error'
                 #   t=10s ('{bad-json'):ret=14, prompt=400, gen=NULL, status='ok'
                 #   t=15s ('{}'):       ret=2,  prompt=200, gen=2500, status='ok'
                 #   Scalar deltas:
@@ -1011,9 +1016,9 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                 #     prompt: (100->400)=+300, (400->200)=reset=>0 => 300 (prompt_cnt=2)
                 #     gen:    (1000@0s->1500@5s)=+500 (100 tok/s),
                 #             (1500@5s->2500@15s)=+1000 (100 tok/s) => 1500 (span 0s..15s)
-                # Multi-instance path (per_instance_json is JSON array):
+                # Multi-instance path (per_instance_json is a non-empty JSON array):
                 #   t=20s ([ep: ret=5, prompt=1000, gen=5000]): first point, no delta
-                #   t=25s ([ep: ret=7, prompt=1600, gen=6000]): ret +2, prompt +600, gen +1000 (200 tok/s), status='degraded'
+                #   t=25s ([ep: ret=7, prompt=1600, gen=6000], null, 123): ret +2, prompt +600, gen +1000 (200 tok/s), status='degraded'
                 #   t=30s ([ep: ret=7, prompt=2200, gen=7500]): ret +0, prompt +600, gen +1500 (300 tok/s), status='ok'
                 #   t=35s ('[]'):       ret=2, prompt=200, gen=2500 -> same as t=15s => +0 deltas (extends gen span to 35s)
                 # Combined:
@@ -1025,7 +1030,7 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                 #   max_step_tok_s = max(100, 300, 114.286) = 300.0
                 rows = [
                     (0, 10, 100, 1000, "ok", "[]"),
-                    (5, None, None, 1500, "error", "[]"),
+                    (5, None, None, 1500, "error", " [ ] "),
                     (10, 14, 400, None, "ok", "{bad-json"),
                     (15, 2, 200, 2500, "ok", "{}"),
                     (
@@ -1042,7 +1047,7 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                         1600,
                         6000,
                         "degraded",
-                        f'[{{"metrics_url":"{ep_url}","retracted_total":7,"prompt_tokens_total":1600,"generation_tokens_total":6000}}]',
+                        f'[{{"metrics_url":"{ep_url}","retracted_total":7,"prompt_tokens_total":1600,"generation_tokens_total":6000}}, null, 123]',
                     ),
                     (
                         30,
@@ -1076,7 +1081,6 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                             for sec, ret, prompt, gen, status, pj in rows
                         ],
                     )
-                _ = step_ns
                 store.run_rollup_and_retention(now_ns=base_ns + NS_PER_MIN)
 
                 for gran, span in (("1m", NS_PER_MIN), ("15m", NS_PER_15M)):
@@ -1095,6 +1099,104 @@ class TestTelemetryScaleAndRollup(unittest.TestCase):
                     self.assertEqual(bucket["engine_generation_tokens_delta"], 4000)
                     self.assertAlmostEqual(bucket["engine_output_tok_s_avg"], round(4000.0 / 35.0, 3), places=3)
                     self.assertAlmostEqual(bucket["engine_output_tok_s_max"], 300.0, places=3)
+            finally:
+                store.close()
+
+    def test_multi_instance_100_node_incremental_rollup_correctness_and_perf(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "telemetry_multi_100n.db"
+            store = SqliteTelemetryStore(db_path)
+            try:
+                base_ns = (1_700_700_000 * NS_PER_SEC // NS_PER_15M) * NS_PER_15M
+                step_ns = 5 * NS_PER_SEC
+                with store._pool.write_tx() as conn:
+                    conn.execute(
+                        """
+                        WITH RECURSIVE nodes(n) AS (
+                            SELECT 0 UNION ALL SELECT n + 1 FROM nodes WHERE n < 99
+                        )
+                        INSERT INTO node_runtime_snapshot (node_id, ts_ns, updated_at, last_synced_ts_ns)
+                        SELECT printf('node-%03d', n), ?, '2026-12-31T00:00:00+00:00', ?
+                        FROM nodes
+                        """,
+                        (base_ns, base_ns + 29 * step_ns),
+                    )
+                    conn.execute(
+                        """
+                        WITH RECURSIVE
+                        nodes(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM nodes WHERE n < 99),
+                        seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 29)
+                        INSERT INTO node_telemetry_raw (
+                            node_id, ts_ns, vendor, source_mode,
+                            hbm_peak_pct, cpu_util_pct,
+                            engine_retracted_total, engine_prompt_tokens_total, engine_generation_tokens_total,
+                            collector_status, per_instance_json
+                        )
+                        SELECT
+                            printf('node-%03d', nodes.n),
+                            ? + seq.i * ?,
+                            'hygon',
+                            'idle',
+                            55.0,
+                            30.0,
+                            (seq.i / 10) * 2,
+                            seq.i * 1000,
+                            seq.i * 240,
+                            'ok',
+                            printf(
+                                '[{"metrics_url":"http://127.0.0.1:30000/metrics","retracted_total":%d,"prompt_tokens_total":%d,"generation_tokens_total":%d},{"metrics_url":"http://127.0.0.1:30001/metrics","retracted_total":%d,"prompt_tokens_total":%d,"generation_tokens_total":%d}]',
+                                seq.i / 10, seq.i * 500, seq.i * 120,
+                                seq.i / 10, seq.i * 500, seq.i * 120
+                            )
+                        FROM nodes CROSS JOIN seq
+                        """,
+                        (base_ns, step_ns),
+                    )
+
+                t0 = time.perf_counter()
+                stats = store.run_rollup_and_retention(
+                    now_ns=base_ns + 29 * step_ns,
+                    raw_idle_ttl_sec=30 * 86400,
+                    raw_exp_ttl_sec=30 * 86400,
+                )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+                self.assertEqual(stats["rollup_1m_rows"], 300)
+                self.assertEqual(stats["rollup_15m_rows"], 100)
+                self.assertLess(
+                    elapsed_ms,
+                    1500.0,
+                    f"100-node multi-instance rollup exceeded 1500ms budget: {elapsed_ms:.2f}ms",
+                )
+
+                r1m = store.query_node_telemetry(
+                    "node-042",
+                    since_ts_ns=base_ns,
+                    until_ts_ns=base_ns + 3 * NS_PER_MIN - 1,
+                    granularity="1m",
+                )["samples"]
+                self.assertEqual(len(r1m), 3)
+                self.assertEqual(r1m[0]["engine_retracted_delta"], 2)
+                self.assertEqual(r1m[0]["engine_prompt_tokens_delta"], 11_000)
+                self.assertEqual(r1m[0]["engine_generation_tokens_delta"], 2_640)
+                self.assertAlmostEqual(r1m[0]["engine_output_tok_s_avg"], 48.0, places=3)
+                self.assertAlmostEqual(r1m[0]["engine_output_tok_s_max"], 48.0, places=3)
+                self.assertEqual(r1m[2]["engine_retracted_delta"], 0)
+                self.assertEqual(r1m[2]["engine_generation_tokens_delta"], 1_200)
+
+                r15m = store.query_node_telemetry(
+                    "node-042",
+                    since_ts_ns=base_ns,
+                    until_ts_ns=base_ns + NS_PER_15M - 1,
+                    granularity="15m",
+                )["samples"]
+                self.assertEqual(len(r15m), 1)
+                self.assertEqual(r15m[0]["sample_count"], 30)
+                self.assertEqual(r15m[0]["engine_retracted_delta"], 4)
+                self.assertEqual(r15m[0]["engine_prompt_tokens_delta"], 29_000)
+                self.assertEqual(r15m[0]["engine_generation_tokens_delta"], 6_960)
+                self.assertAlmostEqual(r15m[0]["engine_output_tok_s_avg"], 48.0, places=3)
+                self.assertAlmostEqual(r15m[0]["engine_output_tok_s_max"], 48.0, places=3)
             finally:
                 store.close()
 

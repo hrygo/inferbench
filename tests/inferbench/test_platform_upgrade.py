@@ -2710,3 +2710,214 @@ def test_egm_plan_a_backend_hardening_and_milestones(tmp_path: Path, monkeypatch
     assert svc_aud.events_since(after_seq=999999, limit=10) == []
     # Stream check logic directly: initial_seq > current_seq() becomes 0
     assert (999999 > svc_aud.events_current_seq()) is True
+
+
+def test_egm_round2_p0_p1_fixes(tmp_path: Path, monkeypatch: Any) -> None:
+    import asyncio
+    import hashlib
+    import shutil
+    import subprocess
+    from pathlib import Path as _Path
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
+    from inferbench.application.platform_upgrade import PlatformUpgradeError
+    from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+    arch = _host_arch()
+    pkg_name = f"inferbench-installer-{arch}-3.5.0.tar.gz"
+    pkg_bytes_a = _build_installer_tarball(version="3.5.0", arch=arch)
+    pkg_bytes_b = _build_installer_tarball(
+        version="3.5.0",
+        arch=arch,
+        extra_entries={"inferbench-installer/extra.bin": b"variant-b" * 1024},
+    )
+
+    # 1. [P0-1] Concurrent async uploads for the same filename use unique .part / .meta.tmp files
+    svc_up = _make_service(tmp_path / "conc_up")
+
+    async def _run_concurrent_uploads() -> list[dict[str, Any]]:
+        gate = asyncio.Event()
+        started = 0
+
+        async def _interleaved_chunks(data: bytes):
+            nonlocal started
+            mid = len(data) // 2
+            yield data[:mid]
+            started += 1
+            if started >= 2:
+                gate.set()
+            await gate.wait()
+            yield data[mid:]
+
+        return await asyncio.gather(
+            svc_up.platform_upgrade.save_installer_package_stream(pkg_name, _interleaved_chunks(pkg_bytes_a)),
+            svc_up.platform_upgrade.save_installer_package_stream(pkg_name, _interleaved_chunks(pkg_bytes_b)),
+        )
+
+    results = asyncio.run(_run_concurrent_uploads())
+    assert len(results) == 2
+    saved_path = svc_up.platform_upgrade.installer_dir / pkg_name
+    actual_sha = hashlib.sha256(saved_path.read_bytes()).hexdigest()
+    meta = json.loads(svc_up.platform_upgrade._metadata_path(saved_path).read_text(encoding="utf-8"))
+    assert meta["sha256"] == actual_sha
+    assert actual_sha in {
+        hashlib.sha256(pkg_bytes_a).hexdigest(),
+        hashlib.sha256(pkg_bytes_b).hexdigest(),
+    }
+    assert list(svc_up.platform_upgrade.installer_dir.glob(".*.part")) == []
+    assert list(svc_up.platform_upgrade.installer_dir.glob(".*.meta.tmp")) == []
+
+    # 2. [P1-1] _default_launch_upgrade cleans up plaintext token, worker script & lock on failure
+    svc_tok = _make_service(tmp_path / "tok_cleanup")
+    (svc_tok.platform_upgrade.installer_dir / pkg_name).write_bytes(pkg_bytes_a)
+    svc_tok.platform_upgrade._build_launch_command = lambda *a, **kw: (  # type: ignore[method-assign]
+        ["systemd-run", "--no-block", "false"],
+        True,
+    )
+    orig_subproc_run = subprocess.run
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="denied"),
+    )
+    try:
+        svc_tok.start_platform_upgrade({"package_filename": pkg_name}, actor_name="ops")
+        raise AssertionError("Expected UPGRADE_LAUNCH_FAILED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UPGRADE_LAUNCH_FAILED"
+    assert list(svc_tok.platform_upgrade.state_dir.glob(".plat_token_*")) == []
+    assert list(svc_tok.platform_upgrade.state_dir.glob(".plat_worker_*.py")) == []
+    assert list(svc_tok.platform_upgrade.state_dir.glob(".plat_worker_*.lock")) == []
+    monkeypatch.setattr(subprocess, "run", orig_subproc_run)
+
+    # Also verify Popen OSError cleanup path
+    svc_popen = _make_service(tmp_path / "popen_cleanup")
+    (svc_popen.platform_upgrade.installer_dir / pkg_name).write_bytes(pkg_bytes_a)
+    svc_popen.platform_upgrade._build_launch_command = lambda *a, **kw: (  # type: ignore[method-assign]
+        ["python3", "worker.py"],
+        False,
+    )
+
+    def _boom_popen(*_a: Any, **_kw: Any) -> Any:
+        raise OSError("exec failed")
+
+    orig_popen = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", _boom_popen)
+    try:
+        svc_popen.start_platform_upgrade({"package_filename": pkg_name}, actor_name="ops")
+        raise AssertionError("Expected UPGRADE_LAUNCH_FAILED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "UPGRADE_LAUNCH_FAILED"
+    assert list(svc_popen.platform_upgrade.state_dir.glob(".plat_token_*")) == []
+    assert list(svc_popen.platform_upgrade.state_dir.glob(".plat_worker_*.py")) == []
+    assert list(svc_popen.platform_upgrade.state_dir.glob(".plat_worker_*.lock")) == []
+    monkeypatch.setattr(subprocess, "Popen", orig_popen)
+
+    # 3. [P1-2] _default_privilege_check checks systemd-run & pre-launch PlatformUpgradeError rolls back state
+    orig_is_dir = _Path.is_dir
+    orig_which = shutil.which
+
+    monkeypatch.setattr(
+        _Path,
+        "is_dir",
+        lambda self: True if str(self) == "/run/systemd/system" else orig_is_dir(self),
+    )
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: None if name == "systemd-run" else orig_which(name),
+    )
+    assert svc_up.platform_upgrade._default_privilege_check() is False
+    monkeypatch.setattr(_Path, "is_dir", orig_is_dir)
+    monkeypatch.setattr(shutil, "which", orig_which)
+
+    svc_pre = _make_service(tmp_path / "prelaunch_err")
+    (svc_pre.platform_upgrade.installer_dir / pkg_name).write_bytes(pkg_bytes_a)
+
+    def _raise_sdrun(_state: dict[str, Any], _pkg: Path) -> None:
+        raise PlatformUpgradeError("SYSTEMD_RUN_REQUIRED", "missing systemd-run", status_code=403)
+
+    svc_pre.platform_upgrade._launcher_fn = _raise_sdrun  # type: ignore[method-assign]
+    try:
+        svc_pre.start_platform_upgrade({"package_filename": pkg_name}, actor_name="ops")
+        raise AssertionError("Expected SYSTEMD_RUN_REQUIRED")
+    except PlatformUpgradeError as exc:
+        assert exc.code == "SYSTEMD_RUN_REQUIRED"
+        assert exc.status_code == 403
+    assert svc_pre.get_platform_upgrade_status()["status"] == "idle"
+    assert not svc_pre.platform_upgrade._state_path.exists()
+
+    # 4. [P1-3] GET /v1/system/upgrade-readiness returns 409 OFFLINE_MODE_UNSUPPORTED in offline mode
+    svc_off = _make_service(tmp_path / "off_ready")
+    svc_off.runtime_mode = "offline"
+    client_off = TestClient(create_control_fastapi_app(svc_off))
+    admin_hdr = {"X-Cluster-Token": "cluster-secret-token", "X-Actor": "ops"}
+    r_off_ready = client_off.get("/v1/system/upgrade-readiness", headers=admin_hdr)
+    assert r_off_ready.status_code == 409
+    assert r_off_ready.json()["code"] == "OFFLINE_MODE_UNSUPPORTED"
+
+    # 5. [P1-4] SSE boot_id in ticket + events + stream reconnect reset + JS activity dedup
+    svc_sse = _make_service(tmp_path / "sse_boot")
+    client_sse = TestClient(create_control_fastapi_app(svc_sse))
+    boot_id = svc_sse.events_boot_id()
+    assert boot_id.startswith("boot_")
+    r_ticket = client_sse.post("/v1/events/ticket", headers=admin_hdr)
+    assert r_ticket.status_code == 200
+    assert r_ticket.json()["boot_id"] == boot_id
+    for i in range(5):
+        svc_sse._event_hub.publish({"type": "test_ev", "idx": i})
+    evs = svc_sse.events_since(after_seq=0, limit=10)
+    assert len(evs) == 5
+    assert all(ev.get("boot_id") == boot_id for ev in evs)
+
+    # Invoke stream_events directly with stale boot_id & after_seq=2 (< current_seq=5)
+    from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
+
+    exp_router = build_experiments_router(svc_sse, auth_dependencies=[])
+    ev_route = next(r for r in exp_router.routes if getattr(r, "path", "") == "/v1/events")
+
+    class _FakeReq:
+        headers: dict[str, str] = {}
+        query_params = {"after_seq": "2", "boot_id": "boot_stale00", "limit": "20"}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def _read_first_sse_chunk() -> list[str]:
+        resp = await ev_route.endpoint(_FakeReq())
+        out: list[str] = []
+        async for chunk in resp.body_iterator:
+            out.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+            if len(out) >= 5:
+                break
+        return out
+
+    chunks = asyncio.run(_read_first_sse_chunk())
+    assert [json.loads(c.split("data: ", 1)[1].strip())["seq"] for c in chunks] == [1, 2, 3, 4, 5]
+
+    # Verify JS pushActivityEvent deduplicates by (boot_id, seq)
+    js_path = Path(__file__).resolve().parents[2] / "inferbench" / "interfaces" / "web_ui" / "app-activity.js"
+    js_check = (
+        "const fs = require('fs'), vm = require('vm'), assert = require('assert');\n"
+        f"const src = fs.readFileSync({json.dumps(str(js_path))}, 'utf8');\n"
+        "const ctx = vm.createContext({\n"
+        "  state: { view: 'overview' }, ui: { eventsLog: null, navActivityBadge: null, eventFilters: null, eventsCount: null },\n"
+        "  actorLabel: (a) => String(a),\n"
+        "  ingestTelemetrySampleEvent: () => {}, ingestNodeTelemetryEvent: () => {}, ingestLiveProgressEvent: () => {},\n"
+        "  Date, Math, JSON, String, Number, Array,\n"
+        "});\n"
+        "vm.runInContext(src, ctx);\n"
+        "vm.runInContext('activityPaused = true;', ctx);\n"
+        "ctx.pushActivityEvent(JSON.stringify({ seq: 1, boot_id: 'boot_old', type: 'node_registered' }));\n"
+        "ctx.pushActivityEvent(JSON.stringify({ seq: 1, boot_id: 'boot_new', type: 'platform_upgrade_finalized' }));\n"
+        "ctx.pushActivityEvent(JSON.stringify({ seq: 1, boot_id: 'boot_new', type: 'platform_upgrade_finalized' }));\n"
+        "const items = vm.runInContext('activityItems', ctx);\n"
+        "assert.strictEqual(items.length, 2);\n"
+        "const keys = items.map((x) => x.bootId + ':' + x.seq);\n"
+        "assert.deepStrictEqual(JSON.stringify(keys), JSON.stringify(['boot_new:1', 'boot_old:1']));\n"
+        "console.log('OK');\n"
+    )
+    res = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"JS boot_id dedup failed:\n{res.stdout}\n{res.stderr}"

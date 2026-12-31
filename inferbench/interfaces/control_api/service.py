@@ -1148,7 +1148,7 @@ class ControlPlaneService:
 
         if principal is None:
             raise PermissionError("Authentication required to issue an SSE ticket")
-        return self.sse_tickets.issue(principal)
+        return {**self.sse_tickets.issue(principal), "boot_id": self._event_hub.boot_id()}
 
     def authenticate_sse_ticket(self, ticket: str | None) -> Principal | None:
         """Resolve a short-lived SSE ticket; personal tokens never enter URLs."""
@@ -1204,6 +1204,9 @@ class ControlPlaneService:
     def events_current_seq(self) -> int:
         return self._event_hub.current_seq()
 
+    def events_boot_id(self) -> str:
+        return self._event_hub.boot_id()
+
     def health(self) -> dict[str, Any]:
         active_batch = self.mirror_store.get_active_snapshot()
         info: dict[str, Any] = {
@@ -1240,8 +1243,9 @@ class ControlPlaneService:
                 for deploy_id, rec in self._deploys.items()
                 if str(rec.get("status") or "").lower() == "running"
             ]
+            mem_exports = list(self._exports.values())
         active_exports: list[str] = []
-        for rec in [*self.repo.list_exports(status="running"), *self._exports.values()]:
+        for rec in [*self.repo.list_exports(status="running"), *mem_exports]:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)

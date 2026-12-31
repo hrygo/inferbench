@@ -363,7 +363,7 @@ sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<versio
 
 控制面升级按五步执行：
 
-1. **磁盘与在途门禁**：预检 `INSTALL_ROOT` 与 `STATE_DIR` 可用空间，并调用 `GET /v1/system/upgrade-readiness` 检查在途实验、升级批次、部署与导出。有在途工作或探测失败时默认拒绝升级（退出码 3）；如确认可中断，追加 `--force-restart-running`。
+1. **磁盘与在途门禁**：预检 `INSTALL_ROOT` 与 `STATE_DIR` 可用空间，并调用 `GET /v1/system/upgrade-readiness` 检查在途实验、活跃 Study（`active_studies`）、未完成 Study 回滚日志（`incomplete_study_rollbacks`）、升级批次、部署与导出。有在途工作或探测失败时默认拒绝升级（退出码 3）；如确认可中断，追加 `--force-restart-running`。
 2. **武装回滚并停旧服**：置 `ROLLBACK_ARMED=1` 并停止旧控制面；脚本确认原始 PID 已退出（zombie 视为退出）且 systemd unit 不再 active，否则拒绝在可能仍写入的数据库上做快照。
 3. **静态快照**：先停服再以 `0700` 权限、`umask 077` 将 `inferbench.db`、`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env` 备份到 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`，并校验清单后进入下一步。
 4. **原子切换与启动**：切 `current` 软链并启动新控制面。

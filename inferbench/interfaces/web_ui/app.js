@@ -4,6 +4,7 @@
 let sseGeneration = 0;
 let sseRetryTimer = 0;
 let sseLastSeq = 0;
+let sseBootId = "";
 let sseReconnectPending = false;
 
 async function connectSSE() {
@@ -29,6 +30,11 @@ async function connectSSE() {
       headers: { "X-Actor": "human" }
     });
     ticket = resp && resp.ticket ? String(resp.ticket) : "";
+    const ticketBootId = resp && resp.boot_id ? String(resp.boot_id) : "";
+    if (ticketBootId) {
+      if (sseBootId && sseBootId !== ticketBootId) sseLastSeq = 0;
+      sseBootId = ticketBootId;
+    }
   } catch (err) {
     if (gen === sseGeneration && err && err.status === 401) {
       setSseStatus("idle");
@@ -48,8 +54,9 @@ async function connectSSE() {
     return;
   }
   try {
+    const boot = sseBootId ? "&boot_id=" + encodeURIComponent(sseBootId) : "";
     const resume = sseLastSeq > 0 ? "&after_seq=" + encodeURIComponent(String(sseLastSeq)) : "";
-    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + "&limit=100" + resume);
+    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + "&limit=100" + boot + resume);
   } catch (err) {
     setSseStatus("reconnecting");
     return;
@@ -66,6 +73,7 @@ async function connectSSE() {
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
     const parsed = pushActivityEvent(ev.data);
+    if (parsed && parsed.boot_id) sseBootId = String(parsed.boot_id);
     const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
     if (Number.isFinite(seq) && seq > 0) sseLastSeq = seq;
     if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);

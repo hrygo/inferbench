@@ -126,7 +126,8 @@ function pushActivityEvent(raw) {
   }
   const meta = classifyEvent(parsed);
   const item = {
-    id: (parsed && parsed.seq) || (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),
+    id: (parsed && parsed.seq !== undefined) ? ((parsed.boot_id ? parsed.boot_id + ":" : "") + parsed.seq) : (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),
+    bootId: parsed && parsed.boot_id ? String(parsed.boot_id) : "",
     seq: parsed && parsed.seq,
     ts: (parsed && parsed.ts) || new Date().toISOString(),
     type: String((parsed && parsed.type) || "event"),
@@ -143,7 +144,7 @@ function pushActivityEvent(raw) {
     status: parsed && parsed.status ? String(parsed.status) : "",
     raw: typeof raw === "string" ? raw : JSON.stringify(parsed, null, 2)
   };
-  if (item.seq !== undefined && activityItems.some((x) => x.seq === item.seq)) return parsed;
+  if (item.seq !== undefined && activityItems.some((x) => x.seq === item.seq && (x.bootId || "") === (item.bootId || ""))) return parsed;
   activityItems.unshift(item);
   if (activityItems.length > MAX_ACTIVITY_ITEMS) activityItems.length = MAX_ACTIVITY_ITEMS;
   if (ui.eventsLog) ui.eventsLog.textContent = (item.raw + "\n" + ui.eventsLog.textContent).slice(0, 8000);

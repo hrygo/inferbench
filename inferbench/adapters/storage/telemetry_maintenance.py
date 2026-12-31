@@ -29,7 +29,7 @@ def _sql_nonneg_json_int(path: str) -> str:
 
 def _sql_coalesce_nonneg_json_int(*paths: str) -> str:
     checks = ", ".join(_sql_nonneg_json_int(p) for p in paths)
-    return f"CASE WHEN json_type(je.value) = 'object' THEN COALESCE({checks}) ELSE NULL END"
+    return f"COALESCE({checks})"
 
 
 _INST_RET_EXPR = _sql_coalesce_nonneg_json_int("$.retracted_total", "$.engine_retracted_total")
@@ -40,7 +40,8 @@ _INST_GEN_EXPR = _sql_coalesce_nonneg_json_int("$.generation_tokens_total", "$.e
 def _sql_has_instances_expr(col: str = "per_instance_json") -> str:
     return (
         f"CASE WHEN {col} IS NULL OR {col} IN ('', '[]', 'null') THEN 0 "
-        f"WHEN json_valid({col}) THEN CASE WHEN json_type({col}) = 'array' THEN 1 ELSE 0 END "
+        f"WHEN substr(ltrim({col}, ' ' || char(9, 10, 13)), 1, 1) = '[' "
+        f"AND json_valid({col}) THEN CASE WHEN json_array_length({col}) > 0 THEN 1 ELSE 0 END "
         f"ELSE 0 END"
     )
 
@@ -189,6 +190,7 @@ inst_raw AS (
     WHERE b.node_id IN (SELECT node_id FROM target_nodes)
       AND b.ts_ns >= ?3
       AND ({_HAS_INSTANCES_B_EXPR}) = 1
+      AND je.type = 'object'
 ),
 inst_points AS (
     SELECT

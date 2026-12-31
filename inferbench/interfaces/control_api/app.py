@@ -14,6 +14,7 @@ except ImportError:  # pragma: no cover
     Request = Any
 
 from inferbench import __version__
+from inferbench.domain.models import ErrorEnvelope, ErrorLayer
 from inferbench.interfaces.control_api.routes_agent import (
     build_agent_router,
     get_skills_version_headers,
@@ -46,6 +47,7 @@ def create_control_fastapi_app(
 ) -> Any:
     try:
         from fastapi import Depends, FastAPI, Header, HTTPException
+        from fastapi.responses import JSONResponse
         from fastapi.staticfiles import StaticFiles
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError("FastAPI is required to run the HTTP control plane server") from exc
@@ -201,7 +203,15 @@ def create_control_fastapi_app(
         return service.health()
 
     @app.get("/v1/system/upgrade-readiness", dependencies=admin_deps)
-    def upgrade_readiness() -> dict[str, Any]:
+    def upgrade_readiness() -> Any:
+        if str(getattr(service, "runtime_mode", "online") or "online").lower() == "offline":
+            envelope = ErrorEnvelope(
+                layer=ErrorLayer.CONTROL_PLANE,
+                code="OFFLINE_MODE_UNSUPPORTED",
+                message="Platform upgrade and installer management are disabled in offline analysis mode",
+                retryable=False,
+            )
+            return JSONResponse(status_code=409, content=envelope.to_dict())
         return service.upgrade_readiness()
 
     @app.post("/v1/nodes/enrollment-codes/verify")

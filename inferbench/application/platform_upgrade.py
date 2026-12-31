@@ -404,11 +404,14 @@ class PlatformUpgradeService:
                 "mtime": float(st.st_mtime),
             }
             try:
-                tmp = meta_path.with_name(f".{package_path.name}.{os.getpid()}.{threading.get_ident()}.meta.tmp")
+                tmp = meta_path.with_name(f".{package_path.name}.{generate_id('meta')}.meta.tmp")
                 tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 os.replace(tmp, meta_path)
             except OSError:
-                pass
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
         rec = dict(meta)
         rec["matches_host_arch"] = rec.get("arch") == self._host_arch
         return rec
@@ -564,7 +567,7 @@ class PlatformUpgradeService:
                 f"Installer destination escapes installer directory: {raw_name}",
                 status_code=422,
             )
-        tmp = dest.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.part")
+        tmp = dest.with_name(f".{raw_name}.{generate_id('part')}.part")
         hasher = hashlib.sha256()
         total_bytes = 0
         try:
@@ -632,12 +635,15 @@ class PlatformUpgradeService:
                     "matches_host_arch": inspected["arch"] == self._host_arch,
                 }
                 meta_path = self._metadata_path(raw_path)
+                meta_tmp = meta_path.with_name(f".{raw_name}.{generate_id('meta')}.meta.tmp")
                 try:
-                    meta_tmp = meta_path.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.meta.tmp")
                     meta_tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                     os.replace(meta_tmp, meta_path)
                 except OSError:
-                    pass
+                    try:
+                        meta_tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         except Exception:
             if tmp.exists():
                 tmp.unlink(missing_ok=True)
@@ -655,6 +661,8 @@ class PlatformUpgradeService:
 
     @staticmethod
     def _default_privilege_check() -> bool:
+        if Path("/run/systemd/system").is_dir() and not shutil.which("systemd-run"):
+            return False
         geteuid = getattr(os, "geteuid", None)
         if callable(geteuid) and geteuid() == 0:
             return True
@@ -832,10 +840,20 @@ class PlatformUpgradeService:
                 "error_message": "",
                 "output_tail": "",
             }
+            prev_state = self._load_state()
             self._save_state(state)
 
         try:
             self._launcher_fn(dict(state), package_path)
+        except PlatformUpgradeError:
+            with self._lock:
+                current = self._load_state()
+                if current and str(current.get("upgrade_id") or "") == upgrade_id:
+                    if prev_state is not None:
+                        self._save_state(prev_state)
+                    else:
+                        self._state_path.unlink(missing_ok=True)
+            raise
         except Exception as exc:
             with self._lock:
                 current = self._load_state()
@@ -1324,69 +1342,80 @@ class PlatformUpgradeService:
         config = self._build_worker_config(state, package_path, detached_as_root=detached_as_root)
         private_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         token_file = Path(str(config["token_file"]))
-        tok_fd = os.open(str(token_file), private_flags, 0o600)
-        try:
-            os.fchmod(tok_fd, 0o600)
-        except OSError:
-            pass
-        with os.fdopen(tok_fd, "w", encoding="utf-8") as tfh:
-            tfh.write(self._cluster_token)
-
-        # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
         lock_path = Path(str(config["lock_file"]))
+        launched = False
         try:
-            lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            os.close(lock_fd)
-        except OSError:
-            pass
+            tok_fd = os.open(str(token_file), private_flags, 0o600)
+            try:
+                os.fchmod(tok_fd, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(tok_fd, "w", encoding="utf-8") as tfh:
+                tfh.write(self._cluster_token)
 
-        helper_fd = os.open(str(helper_path), private_flags, 0o700)
-        try:
-            os.fchmod(helper_fd, 0o700)
-        except OSError:
-            pass
-        with os.fdopen(helper_fd, "w", encoding="utf-8") as hfh:
-            hfh.write(self._render_worker_script(config))
+            # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
+            try:
+                lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                os.close(lock_fd)
+            except OSError:
+                pass
 
-        if has_systemd and systemd_run_bin and shutil.which("systemctl"):
-            unit_name = f"inferbench-plat-{upgrade_id}.service"
-            reset_cmd = (
-                ["systemctl", "reset-failed", unit_name]
-                if is_root
-                else ([sudo_bin, "-n", "systemctl", "reset-failed", unit_name] if sudo_bin else None)
-            )
-            if reset_cmd:
-                subprocess.run(
-                    reset_cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+            helper_fd = os.open(str(helper_path), private_flags, 0o700)
+            try:
+                os.fchmod(helper_fd, 0o700)
+            except OSError:
+                pass
+            with os.fdopen(helper_fd, "w", encoding="utf-8") as hfh:
+                hfh.write(self._render_worker_script(config))
+
+            if has_systemd and systemd_run_bin and shutil.which("systemctl"):
+                unit_name = f"inferbench-plat-{upgrade_id}.service"
+                reset_cmd = (
+                    ["systemctl", "reset-failed", unit_name]
+                    if is_root
+                    else ([sudo_bin, "-n", "systemctl", "reset-failed", unit_name] if sudo_bin else None)
+                )
+                if reset_cmd:
+                    subprocess.run(
+                        reset_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+
+            if "--no-block" in cmd:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=15.0,
                     check=False,
                 )
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout or "").strip()[:300]
+                    raise RuntimeError(
+                        f"systemd-run failed with exit code {proc.returncode}"
+                        + (f": {detail}" if detail else "")
+                    )
+                launched = True
+                return
 
-        if "--no-block" in cmd:
-            proc = subprocess.run(
+            subprocess.Popen(
                 cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=15.0,
-                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
             )
-            if proc.returncode != 0:
-                detail = (proc.stderr or proc.stdout or "").strip()[:300]
-                raise RuntimeError(
-                    f"systemd-run failed with exit code {proc.returncode}"
-                    + (f": {detail}" if detail else "")
-                )
-            return
-
-        subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
+            launched = True
+        finally:
+            if not launched:
+                for artifact in (token_file, helper_path, lock_path):
+                    try:
+                        artifact.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     def _maybe_trigger_agent_ota(self, state: dict[str, Any]) -> None:
         if not state.get("auto_upgrade_agents") or state.get("rollout_id"):

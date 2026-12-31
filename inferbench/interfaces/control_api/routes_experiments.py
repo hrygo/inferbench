@@ -219,7 +219,8 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
     async def stream_events(request: Request) -> StreamingResponse:
         raw_last = request.headers.get("last-event-id") or request.query_params.get("after_seq") or "0"
         initial_seq = int(raw_last) if raw_last.isdigit() else 0
-        if initial_seq > service.events_current_seq():
+        req_boot_id = str(request.query_params.get("boot_id") or "").strip()
+        if (req_boot_id and req_boot_id != service.events_boot_id()) or initial_seq > service.events_current_seq():
             initial_seq = 0
         event_limit = _parse_event_limit(request.query_params.get("limit"))
 
