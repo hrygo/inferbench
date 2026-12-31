@@ -6,6 +6,7 @@ import platform
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
 from inferbench.adapters.collectors.host_psutil import collect_host_metrics
@@ -121,6 +122,26 @@ def summarize_cards(cards: Sequence[CardTelemetry]) -> CardSummary:
     )
 
 
+def _per_instance_identity_fields(meta: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Optional identity fields attached to one ``per_instance`` row."""
+    if not isinstance(meta, Mapping):
+        return {}
+    instance_id = str(meta.get("instance_id") or "").strip()
+    if not instance_id:
+        return {}
+    out: dict[str, Any] = {"instance_id": instance_id}
+    for key in ("pod_ip", "container_port", "host_port", "node_port"):
+        val = meta.get(key)
+        if val is not None and val != "":
+            out[key] = val
+    alias_urls = meta.get("alias_urls")
+    if isinstance(alias_urls, (list, tuple)):
+        cleaned = [str(u) for u in alias_urls if str(u).strip()]
+        if cleaned:
+            out["alias_urls"] = cleaned
+    return out
+
+
 def build_telemetry_sample(
     *,
     node_id: str,
@@ -131,15 +152,25 @@ def build_telemetry_sample(
     error: str,
     metrics_urls: tuple[str, ...] = (),
     netns_pid_by_url: Mapping[str, int] | None = None,
+    endpoint_identities: Mapping[str, Mapping[str, Any]] | None = None,
     summary: CardSummary | None = None,
     ts_ns: int | None = None,
 ) -> TelemetrySample:
     """Assemble a complete ``TelemetrySample`` with host & engine Prometheus metrics."""
     host = collect_host_metrics()
-    em = aggregate_engine_metrics(metrics_urls, netns_pid_by_url=netns_pid_by_url)
+    em = aggregate_engine_metrics(
+        metrics_urls,
+        netns_pid_by_url=netns_pid_by_url,
+        endpoint_identities=endpoint_identities,
+    )
     agg = summary if summary is not None else summarize_cards(cards)
+    ident_map = endpoint_identities or {}
     per_instance = tuple(
-        {"metrics_url": url, **snap.to_dict()}
+        {
+            "metrics_url": url,
+            **snap.to_dict(),
+            **_per_instance_identity_fields(ident_map.get(url)),
+        }
         for url, snap in (em.per_endpoint or {}).items()
     )
     return TelemetrySample(

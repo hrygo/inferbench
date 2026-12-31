@@ -31,6 +31,7 @@ from inferbench.adapters.collectors.host_psutil import collect_listening_process
 from inferbench.adapters.collectors.inference_discovery import collect_node_topology
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.transport.engine_cache_cleaner import HttpEngineCacheCleaner
+from inferbench.domain.engine_scope import build_node_endpoint_index, resolve_endpoint_identities
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadGenEngine, LoadMode, StageSpec
 from inferbench.domain.protocol import is_protocol_compatible
 from inferbench.domain.targeting import normalize_target_host
@@ -348,6 +349,7 @@ class NodeAgentService:
         self._topology_netns_pids: dict[str, int] = {}
         self._topology_allowed_hosts: frozenset[str] = frozenset()
         self._collector_accepts_netns = _accepts_kwarg(collector.collect, "netns_pid_by_url")
+        self._collector_accepts_identities = _accepts_kwarg(collector.collect, "endpoint_identities")
         self._telemetry_buffer = TelemetryRingBuffer(capacity=telemetry_buffer_capacity)
         self._telemetry_sampler = BackgroundTelemetrySampler(
             buffer=self._telemetry_buffer,
@@ -389,15 +391,27 @@ class NodeAgentService:
     def latest_telemetry(self) -> dict[str, Any] | None:
         return self._telemetry_buffer.latest()
 
+    def _topology_endpoint_identities(self, metrics_urls: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+        """Map scraped metrics URLs to instance identity metadata from cached topology."""
+        snapshot = self._cached_topology_snapshot()
+        if not snapshot or not metrics_urls:
+            return {}
+        node_hosts = (self._host_ip,) if self._host_ip else ()
+        index = build_node_endpoint_index(snapshot, node_hosts)
+        if not index.instances:
+            return {}
+        return resolve_endpoint_identities(metrics_urls, index)
+
     def _collect_sample(self, metrics_urls: tuple[str, ...]) -> dict[str, Any]:
         """Collect one sample, letting engine scrapes reach container netns endpoints."""
         netns_pids = {url: self._topology_netns_pids[url] for url in metrics_urls if url in self._topology_netns_pids}
+        identities = self._topology_endpoint_identities(metrics_urls)
+        kwargs: dict[str, Any] = {"node_id": self._node_id, "metrics_urls": metrics_urls}
         if netns_pids and self._collector_accepts_netns:
-            sample = self._collector.collect(
-                node_id=self._node_id, metrics_urls=metrics_urls, netns_pid_by_url=netns_pids
-            )
-        else:
-            sample = self._collector.collect(node_id=self._node_id, metrics_urls=metrics_urls)
+            kwargs["netns_pid_by_url"] = netns_pids
+        if identities and self._collector_accepts_identities:
+            kwargs["endpoint_identities"] = identities
+        sample = self._collector.collect(**kwargs)
         return sample.to_dict()
 
     def _allowed_flush_hosts(self) -> frozenset[str]:

@@ -474,19 +474,51 @@ def _add_opt_float(acc: float | None, val: float | None) -> float | None:
     return (acc or 0.0) + val
 
 
+def _sum_gauge_dedup_by_instance(
+    samples: list[tuple[str | None, int | None]],
+) -> int | None:
+    """Sum gauge values, counting an instance's URL aliases once.
+
+    Samples with an ``instance_id`` are grouped and reduced with the
+    conservative maximum across aliases. Samples without an identity keep the
+    legacy per-URL additive behavior. Only gauges (running/queue) use this:
+    cumulative counters stay additive to avoid baseline drops (#235).
+    """
+    anonymous: int | None = None
+    by_instance: dict[str, int] = {}
+    for instance_id, value in samples:
+        if value is None:
+            continue
+        if instance_id:
+            prev = by_instance.get(instance_id)
+            by_instance[instance_id] = value if prev is None else max(prev, value)
+        else:
+            anonymous = (anonymous or 0) + value
+    if anonymous is None and not by_instance:
+        return None
+    return (anonymous or 0) + sum(by_instance.values())
+
+
 def aggregate_engine_metrics(
     metrics_urls: tuple[str, ...],
     *,
     timeout_sec: float = 3.0,
     netns_pid_by_url: Mapping[str, int] | None = None,
+    endpoint_identities: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> EngineMetricsSnapshot:
-    """Scrape one or more local /metrics endpoints and combine counters/gauges accurately."""
+    """Scrape one or more local /metrics endpoints and combine counters/gauges accurately.
+
+    ``endpoint_identities`` optionally maps each URL to its topology instance
+    metadata; when present, ``running_requests``/``queue_depth`` are deduped
+    across URL aliases of the same instance. ``per_instance`` keeps one row per
+    scraped URL.
+    """
     if not metrics_urls:
         return EngineMetricsSnapshot()
 
     retracted_total: int | None = None
-    queue_depth: int | None = None
-    running_requests: int | None = None
+    queue_samples: list[tuple[str | None, int | None]] = []
+    running_samples: list[tuple[str | None, int | None]] = []
     prompt_tokens_total: int | None = None
     generation_tokens_total: int | None = None
     cached_tokens_total: int | None = None
@@ -519,9 +551,14 @@ def aggregate_engine_metrics(
         if em.raw_metrics:
             for k, v in em.raw_metrics.items():
                 combined_raw[k] = combined_raw.get(k, 0.0) + v
+        identity = ""
+        ident_meta = (endpoint_identities or {}).get(murl)
+        if isinstance(ident_meta, Mapping):
+            identity = str(ident_meta.get("instance_id") or "").strip()
+        identity_key = identity or None
+        queue_samples.append((identity_key, em.queue_depth))
+        running_samples.append((identity_key, em.running_requests))
         retracted_total = _add_opt(retracted_total, em.retracted_total)
-        queue_depth = _add_opt(queue_depth, em.queue_depth)
-        running_requests = _add_opt(running_requests, em.running_requests)
         prompt_tokens_total = _add_opt(prompt_tokens_total, em.prompt_tokens_total)
         generation_tokens_total = _add_opt(generation_tokens_total, em.generation_tokens_total)
         cached_tokens_total = _add_opt(cached_tokens_total, em.cached_tokens_total)
@@ -574,8 +611,8 @@ def aggregate_engine_metrics(
     return EngineMetricsSnapshot(
         retracted_total=retracted_total,
         cache_hit_rate=round(agg_cache_hit, 4) if agg_cache_hit is not None else None,
-        queue_depth=queue_depth,
-        running_requests=running_requests,
+        queue_depth=_sum_gauge_dedup_by_instance(queue_samples),
+        running_requests=_sum_gauge_dedup_by_instance(running_samples),
         kv_cache_usage_pct=round(max(kv_usages), 2) if kv_usages else None,
         prompt_tokens_total=prompt_tokens_total,
         generation_tokens_total=generation_tokens_total,

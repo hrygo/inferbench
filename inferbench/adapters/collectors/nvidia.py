@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 from inferbench.adapters.collectors.smi_resolver import (
@@ -104,6 +105,7 @@ class NvidiaCollector:
         node_id: str,
         metrics_urls: tuple[str, ...] = (),
         netns_pid_by_url: Mapping[str, int] | None = None,
+        endpoint_identities: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> TelemetrySample:
         driver = self._smi_bin()
         res = self._runner.run((driver, *_NVIDIA_QUERY_ARGS), timeout_sec=self._timeout)
@@ -163,6 +165,7 @@ class NvidiaCollector:
             error=err_msg,
             metrics_urls=metrics_urls,
             netns_pid_by_url=netns_pid_by_url,
+            endpoint_identities=endpoint_identities,
         )
 
     def preflight(self, *, node_id: str, output_dir: Path) -> Path:

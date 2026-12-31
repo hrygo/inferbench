@@ -131,6 +131,9 @@ class InstanceEndpointInfo:
     host_ports: tuple[int, ...] = ()
     known_ports: tuple[int, ...] = ()
     metrics_urls: tuple[str, ...] = ()
+    node_ports: tuple[int, ...] = ()
+    container_port_by_host_port: dict[int, int] = field(default_factory=dict)
+    container_port_by_node_port: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -154,6 +157,9 @@ class _InstanceAccumulator:
     known_ports: set[int] = field(default_factory=set)
     endpoint_urls: list[str] = field(default_factory=list)
     metrics_urls: list[str] = field(default_factory=list)
+    node_ports: set[int] = field(default_factory=set)
+    container_port_by_host_port: dict[int, int] = field(default_factory=dict)
+    container_port_by_node_port: dict[int, int] = field(default_factory=dict)
 
 
 def _parse_container(raw: Any, local_hosts: set[str]) -> dict[str, Any] | None:
@@ -168,6 +174,9 @@ def _parse_container(raw: Any, local_hosts: set[str]) -> dict[str, Any] | None:
         pod_ip = ""
     container_ports: set[int] = set()
     host_ports: set[int] = set()
+    node_ports: set[int] = set()
+    container_port_by_host_port: dict[int, int] = {}
+    container_port_by_node_port: dict[int, int] = {}
     for item in raw.get("ports") or ():
         if not isinstance(item, Mapping):
             continue
@@ -180,23 +189,36 @@ def _parse_container(raw: Any, local_hosts: set[str]) -> dict[str, Any] | None:
                 host_ports.add(cport)
         if hport is not None:
             host_ports.add(hport)
+            if cport is not None:
+                container_port_by_host_port.setdefault(hport, cport)
         if node_port is not None:
             host_ports.add(node_port)
-    # Forward-compatible with the K8s discovery phase that publishes
-    # container_port -> nodePort mappings (Phase 2 of #240).
+            node_ports.add(node_port)
+            if cport is not None:
+                container_port_by_node_port.setdefault(node_port, cport)
+    # K8s discovery publishes container_port -> nodePort mappings in
+    # ``container.ext["k8s"]["node_ports"]`` (Phase 2 of #240).
     ext = raw.get("ext")
     k8s_ext = ext.get("k8s") if isinstance(ext, Mapping) and isinstance(ext.get("k8s"), Mapping) else {}
     raw_node_ports = k8s_ext.get("node_ports") if isinstance(k8s_ext, Mapping) else None
+    mapped_pairs: list[tuple[int | None, Any]] = []
     if isinstance(raw_node_ports, Mapping):
-        node_port_values: Sequence[Any] = list(raw_node_ports.values())
+        for key, val in raw_node_ports.items():
+            ckey = _int_or_none(key)
+            if isinstance(val, (list, tuple, set, frozenset)):
+                mapped_pairs.extend((ckey, item) for item in val)
+            else:
+                mapped_pairs.append((ckey, val))
     elif isinstance(raw_node_ports, (list, tuple, set, frozenset)):
-        node_port_values = list(raw_node_ports)
-    else:
-        node_port_values = []
-    for val in node_port_values:
+        mapped_pairs.extend((None, item) for item in raw_node_ports)
+    for ckey, val in mapped_pairs:
         nport = _int_or_none(val)
-        if nport is not None:
-            host_ports.add(nport)
+        if nport is None:
+            continue
+        host_ports.add(nport)
+        node_ports.add(nport)
+        if ckey is not None:
+            container_port_by_node_port.setdefault(nport, ckey)
     return {
         "container_id": cid,
         "pod_ip": pod_ip,
@@ -205,6 +227,9 @@ def _parse_container(raw: Any, local_hosts: set[str]) -> dict[str, Any] | None:
         "host_ports": host_ports,
         "pod_name": str(raw.get("k8s_pod_name") or "").strip(),
         "namespace": str(raw.get("k8s_namespace") or "").strip(),
+        "node_ports": node_ports,
+        "container_port_by_host_port": container_port_by_host_port,
+        "container_port_by_node_port": container_port_by_node_port,
     }
 
 
@@ -268,6 +293,11 @@ def build_node_endpoint_index(
             acc.host_ports.update(container["host_ports"])
             acc.known_ports.update(container["container_ports"])
             acc.known_ports.update(container["host_ports"])
+            acc.node_ports.update(container["node_ports"])
+            for hport, cport in container["container_port_by_host_port"].items():
+                acc.container_port_by_host_port.setdefault(hport, cport)
+            for nport, cport in container["container_port_by_node_port"].items():
+                acc.container_port_by_node_port.setdefault(nport, cport)
         for raw_port in raw.get("listen_ports") or ():
             port = _int_or_none(raw_port)
             if port is not None:
@@ -306,6 +336,9 @@ def build_node_endpoint_index(
             host_ports=tuple(sorted(acc.host_ports)),
             known_ports=tuple(sorted(acc.known_ports)),
             metrics_urls=tuple(acc.metrics_urls),
+            node_ports=tuple(sorted(acc.node_ports)),
+            container_port_by_host_port=dict(acc.container_port_by_host_port),
+            container_port_by_node_port=dict(acc.container_port_by_node_port),
         )
         for url in acc.endpoint_urls:
             url_owners.setdefault(url, set()).add(iid)
@@ -440,6 +473,64 @@ def resolve_endpoint_identity(
     if canonical:
         return EndpointResolution(identity=f"url:{canonical}", canonical_url=canonical, host=host, port=port)
     return EndpointResolution(canonical_url=canonical, host=host, port=port, ambiguous=True, reason="invalid_url")
+
+
+def resolve_endpoint_identities(
+    urls: Sequence[Any],
+    index: NodeEndpointIndex,
+) -> dict[str, dict[str, Any]]:
+    """Describe scraped URLs with optional instance identity metadata.
+
+    Returns ``{url: metadata}`` preserving input order. ``metadata`` carries
+    ``identity`` and, when the URL resolves to a topology instance,
+    ``instance_id`` plus ``pod_ip`` / ``container_port`` / ``host_port`` /
+    ``node_port`` / ``alias_urls``. Unresolved URLs keep only a conservative
+    identity string so callers preserve per-URL aggregation.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for raw in urls or ():
+        url = str(raw or "").strip()
+        if not url or url in results:
+            continue
+        res = resolve_endpoint_identity(url, index)
+        meta: dict[str, Any] = {"identity": res.identity}
+        if res.instance_id:
+            meta["instance_id"] = res.instance_id
+            info = index.instances.get(res.instance_id)
+            if info is not None:
+                meta["pod_ip"] = info.pod_ip
+                meta["container_port"] = None
+                meta["host_port"] = None
+                meta["node_port"] = None
+                port = res.port
+                if port is not None:
+                    if (
+                        not info.host_network
+                        and info.pod_ip
+                        and res.host == info.pod_ip
+                        and port in info.container_ports
+                    ):
+                        meta["container_port"] = port
+                    elif port in info.node_ports:
+                        meta["node_port"] = port
+                        meta["container_port"] = info.container_port_by_node_port.get(port)
+                    elif res.host in index.local_hosts and port in info.host_ports:
+                        meta["host_port"] = port
+                        meta["container_port"] = info.container_port_by_host_port.get(port)
+                        if info.host_network and port in info.container_ports and meta["container_port"] is None:
+                            meta["container_port"] = port
+                    elif port in info.container_ports:
+                        meta["container_port"] = port
+        results[url] = meta
+    groups: dict[str, list[str]] = {}
+    for url, meta in results.items():
+        key = str(meta.get("instance_id") or "")
+        if key:
+            groups.setdefault(key, []).append(url)
+    for url, meta in results.items():
+        key = str(meta.get("instance_id") or "")
+        meta["alias_urls"] = list(groups.get(key, [])) if key else [url]
+    return results
 
 
 @dataclass(frozen=True)
