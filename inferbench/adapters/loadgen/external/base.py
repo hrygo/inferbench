@@ -562,9 +562,10 @@ def _apply_external_evidence_lineage(
                 "tpot_p50_ms": normalized.tpot_p50_ms,
             }
 
-        has_ttft = any(t.ttft_ms is not None for t in traces)
+        ok_traces = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
+        has_ttft = any(t.ttft_ms is not None for t in ok_traces)
         ttft_gt_120s = (
-            sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
+            sum(1 for t in ok_traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
             if has_ttft
             else None
         )

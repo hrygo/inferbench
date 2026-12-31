@@ -17,15 +17,33 @@ TOPOLOGY_SCHEMA_VERSION = "2.0"
 _VOLATILE_FINGERPRINT_KEYS = frozenset(
     {
         "collected_at",
+        "discovered_at",
+        "probed_at",
+        "last_probed_at",
+        "updated_at",
         "probe_duration_ms",
         "latency_ms",
         "received_at",
         "started_at",
         "freshness",
+        "lifecycle_state",
         "age_sec",
         "fingerprint",
         "warnings",
+        "sample_metrics",
         "revision_no",
+        "inferbench_relevant",
+    }
+)
+
+_UNORDERED_STRING_SET_KEYS = frozenset(
+    {
+        "models",
+        "served_model_names",
+        "allocated_devices",
+        "upstream_targets",
+        "rdma_interfaces",
+        "host_ips",
     }
 )
 
@@ -42,15 +60,21 @@ def _known_values(
 _SORT_IDENTITY_KEYS = ("instance_id", "container_id", "endpoint_id", "device_id")
 
 
-def _strip_volatile(value: Any) -> Any:
+def _strip_volatile(value: Any, *, _field_name: str = "") -> Any:
     if isinstance(value, Mapping):
+        preserve_keys = _field_name == "runtime_config"
         return {
-            str(k): _strip_volatile(v)
+            str(k): _strip_volatile(v, _field_name="runtime_config" if preserve_keys else str(k))
             for k, v in value.items()
-            if str(k) not in _VOLATILE_FINGERPRINT_KEYS
+            if preserve_keys or str(k) not in _VOLATILE_FINGERPRINT_KEYS
         }
     if isinstance(value, (list, tuple)):
-        items = [_strip_volatile(v) for v in value]
+        child_field = "runtime_config" if _field_name == "runtime_config" else ""
+        items = [_strip_volatile(v, _field_name=child_field) for v in value]
+        if _field_name in _UNORDERED_STRING_SET_KEYS and all(
+            not isinstance(x, (Mapping, list, tuple)) for x in items
+        ):
+            return sorted({str(x) for x in items if x is not None and str(x)})
         if items and all(isinstance(x, Mapping) for x in items):
             for key_name in _SORT_IDENTITY_KEYS:
                 if all(key_name in x for x in items):
@@ -589,8 +613,8 @@ class NodeTopologySnapshot:
         v["ext"] = _any_dict(v.get("ext"))
         snap = cls(**v)
         if not snap.fingerprint:
-            fp = canonical_topology_fingerprint(snap.to_dict())
-            snap = NodeTopologySnapshot(**{**snap.__dict__, "fingerprint": fp[:24]})
+            fp = inference_topology_fingerprint(snap)
+            snap = NodeTopologySnapshot(**{**snap.__dict__, "fingerprint": fp})
         return snap
 
 
@@ -711,6 +735,169 @@ class GlobalTopologyGraph:
 _INFERENCE_METRICS_FORMATS = frozenset({"sglang", "vllm", "mindie", "trtllm", "router", "dcgm"})
 _GENERIC_PROXY_ENGINES = frozenset({"envoy_gateway", "nginx_gateway"})
 _CONFORMING_EXPLICIT_ROLES = frozenset({"router", "coordinator", "prefill", "decode"})
+_ACCEL_VISIBLE_ENV_KEYS = (
+    "ASCEND_RT_VISIBLE_DEVICES",
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "NVIDIA_VISIBLE_DEVICES",
+    "HABANA_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
+)
+_INFERENCE_CONTAINER_HINTS = (
+    "sglang",
+    "vllm",
+    "mindie",
+    "trtllm",
+    "tensorrt-llm",
+    "tritonserver",
+    "text-generation-inference",
+    "npu-exporter",
+    "dcgm-exporter",
+    "hygon-exporter",
+    "rocm-exporter",
+    "smi-exporter",
+)
+_INFERENCE_LABEL_KEYS = (
+    "inferbench.io/engine",
+    "inferbench.io/role",
+    "inferbench.io/cluster",
+    "leaderworkerset.sigs.k8s.io/name",
+)
+
+
+def _container_id_matches(cid_a: str, cid_b: str) -> bool:
+    a = str(cid_a or "").strip()
+    b = str(cid_b or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    short = min(len(a), len(b))
+    return short >= 12 and a[:short] == b[:short]
+
+
+def canonical_service_fingerprint(inst: InferenceServiceInstance) -> str:
+    """Compute deterministic 16-hex structural fingerprint for an InferenceServiceInstance."""
+    return canonical_topology_fingerprint(inst.to_dict())[:16]
+
+
+def _container_declared_ports(container: ContainerWorkload) -> set[int]:
+    out: set[int] = set()
+    for pm in container.ports:
+        if not isinstance(pm, Mapping):
+            continue
+        for pkey in ("container_port", "port", "host_port"):
+            raw_p = pm.get(pkey)
+            if raw_p is not None and not isinstance(raw_p, bool):
+                try:
+                    pval = int(raw_p)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= pval <= 65535:
+                    out.add(pval)
+    return out
+
+
+def _container_matches_service_name(container: ContainerWorkload, svc: InferenceServiceInstance) -> bool:
+    cname = container.name.strip()
+    return bool(cname and (cname == svc.process_name.strip() or f":{cname}:" in svc.instance_id))
+
+
+def _pod_container_matches_service(
+    container: ContainerWorkload,
+    svc: InferenceServiceInstance,
+    pod_peers: list[ContainerWorkload],
+) -> bool:
+    if len(pod_peers) <= 1:
+        return True
+    svc_ports = set(svc.listen_ports)
+    if svc_ports:
+        ctr_ports = _container_declared_ports(container)
+        if ctr_ports & svc_ports:
+            return True
+        if any(_container_declared_ports(peer) & svc_ports for peer in pod_peers if peer is not container):
+            return False
+    if _container_matches_service_name(container, svc):
+        return True
+    if any(_container_matches_service_name(peer, svc) for peer in pod_peers if peer is not container):
+        return False
+    return True
+
+
+def is_inference_relevant_container(
+    container: ContainerWorkload,
+    snap: NodeTopologySnapshot,
+) -> bool:
+    """Return True if container backs an inference instance, accelerator device, or inference workload.
+
+    Co-located non-inference containers (e.g. logging/monitoring sidecars or ops
+    daemons without accelerator bindings or inference services) remain visible in
+    snapshots, but their CrashLoop/restart churn must not bump node topology
+    revisions or emit container_restarted events.
+    """
+    if isinstance(container.ext, Mapping) and bool(container.ext.get("inferbench_relevant")):
+        return True
+    pod_peers: list[ContainerWorkload] | None = None
+    for svc in snap.services:
+        if not is_conforming_topology_instance(svc):
+            continue
+        if _container_id_matches(container.container_id, svc.container_id):
+            return True
+        if (
+            container.pid is not None
+            and svc.pid is not None
+            and int(container.pid) > 0
+            and int(container.pid) == int(svc.pid)
+        ):
+            return True
+        if (
+            not svc.container_id
+            and container.k8s_pod_name
+            and (container.k8s_namespace, container.k8s_pod_name)
+            == (svc.k8s_namespace, svc.k8s_pod_name)
+        ):
+            if pod_peers is None:
+                pod_peers = [
+                    c
+                    for c in snap.containers
+                    if (c.k8s_namespace, c.k8s_pod_name) == (container.k8s_namespace, container.k8s_pod_name)
+                ]
+            if _pod_container_matches_service(container, svc, pod_peers):
+                return True
+
+    if container.allocated_devices:
+        return True
+    for dev in snap.hardware.devices:
+        if _container_id_matches(container.container_id, dev.assigned_container_id):
+            return True
+        if container.pid is not None and int(container.pid) > 0 and int(container.pid) in dev.assigned_pids:
+            return True
+
+    ext_env = container.ext.get("env") if isinstance(container.ext, Mapping) else None
+    if isinstance(ext_env, Mapping):
+        for env_key in _ACCEL_VISIBLE_ENV_KEYS:
+            val = str(ext_env.get(env_key) or "").strip().lower()
+            if val and val not in ("none", "void", "-1", "no", "false"):
+                return True
+
+    for meta_map in (container.labels, container.annotations):
+        if isinstance(meta_map, Mapping):
+            for lkey in _INFERENCE_LABEL_KEYS:
+                if str(meta_map.get(lkey) or "").strip():
+                    return True
+
+    haystack = f"{container.image} {container.name}".lower()
+    return any(token in haystack for token in _INFERENCE_CONTAINER_HINTS)
+
+
+def inference_topology_fingerprint(snap: NodeTopologySnapshot) -> str:
+    """Compute 24-hex node revision fingerprint excluding co-located non-inference container churn."""
+    payload = snap.to_dict()
+    payload["containers"] = [
+        c.to_dict() for c in snap.containers if is_inference_relevant_container(c, snap)
+    ]
+    return canonical_topology_fingerprint(payload)[:24]
 
 
 def is_conforming_topology_instance(instance: InferenceServiceInstance | Mapping[str, Any]) -> bool:

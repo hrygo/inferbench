@@ -513,7 +513,8 @@ def aggregate_engine_metrics(
     across URL aliases of the same instance. ``per_instance`` keeps one row per
     scraped URL.
     """
-    if not metrics_urls:
+    unique_urls = tuple(dict.fromkeys(str(u).strip() for u in (metrics_urls or ()) if str(u).strip()))
+    if not unique_urls:
         return EngineMetricsSnapshot()
 
     retracted_total: int | None = None
@@ -541,7 +542,7 @@ def aggregate_engine_metrics(
     combined_raw: dict[str, float] = {}
     per_endpoint: dict[str, EngineMetricsSnapshot] = {}
 
-    for murl in metrics_urls:
+    for murl in unique_urls:
         try:
             netns_pid = (netns_pid_by_url or {}).get(murl)
             em = fetch_engine_metrics(murl, timeout_sec=timeout_sec, netns_pid=netns_pid)

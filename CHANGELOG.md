@@ -8,6 +8,12 @@
 
 ## Unreleased
 
+### 修复
+- **多实例单端口采集超时恢复与重启引发的累计计数器虚假跳变修复（#235）**：新增按实例端点键（`metrics_url` / `instance_id`）对齐的增量计算与跨丢帧基线追踪机制（`compute_aligned_instance_counter_delta`、`merge_telemetry_counter_baseline`、`RetractionDeltaTracker`），统一接入 `evaluate_telemetry_alerts`、`FleetObservabilityService` 与 `AutonomousRunUseCase` 单节点/多节点实时监控及阶段后置合并，避免单端口采集超时恢复或单容器重启归零时跨实例错减产生虚假的 `engine_retracted_spike` 告警、误熔断或漏报跨拍真实回退；去重 `aggregate_engine_metrics` 中的重复 `metrics_urls`；重构 `telemetry_maintenance.py` 的 `1m` / `15m` Rollup SQL，对多实例数组样本按 `(node_id, inst_key)` 去重并做独立窗口单调差分与活跃生成时间跨度速率归并（完整保留 `WITHOUT ROWID` 主键范围索引与标量回退），消除采集恢复拍的百万级虚假 `tok/s` 与回退毛刺。
+- **SGLang Worker URL 端口与 `@<dp_rank>` 后缀误脱敏修复（#236）**：收紧 `inferbench/domain/policies.py` 中 `redact_text` 与 `scan_text_for_secrets` 共享的 `_DSN_PASSWORD_RE` 匹配边界，对合法主机与 `<0..999>` DP Rank 的 `<http|https>://<host>:<1..65535>@<dp_rank>` 路由地址（含尾部 `/` 路径与前导连字符场景）精确豁免，完整保留 SGLang Router `--worker-urls` 端口号并通过离线镜像密钥扫描，同时确保纯数字密码、空用户名凭据、十进制/简写 IPv4 Basic Auth 及前导连字符凭据地址 100% 脱敏。
+- **EvalScope 1.x SQLite `benchmark_data.db` 逐请求轨迹解析支持（#237）**：在 `EvalScopeAdapter.parse_traces` 中新增零外部依赖标准库 `sqlite3` 只读解析 `benchmark_data.db` 回退路径（锚定主 `benchmark_summary.json` 同目录避免 `--sla-auto-tune` 多轮拼接，支持只读目录下无 `-wal` 残留文件的 `?mode=ro&immutable=1` 回退），动态探测结果表与安全标量列（跳过 `request`/`response_messages` 原始负载列并对错误文本先执行 `redact_text` 脱敏），将秒级延迟归一化为毫秒级 `RequestTraceRecord`（逐请求 `itl_ms` 对齐 P95 口径，`ttft_gt_120s_count` 对齐 2xx 成功请求口径，`trace_source="evalscope_sqlite_db"`），消除 `evalscope` 与 `httpx` 混合引擎实验因退化为 `generic` 聚合级引发的误判 `WARN`。
+- **非推理旁路容器 CrashLoop 重启与瞬态探测元数据引发的拓扑版本号高频空转抑制（#238）**：扩充拓扑指纹瞬态剥离集（保护引擎 `runtime_config` 自身配置键不被误删）并对无序集合字段做确定性排序，补齐全量结构化服务变更字段与 Agent 回环地址归一化前原始指纹比对（消除 `needs_sync` 心跳同步死循环）；新增 `is_inference_relevant_container`（含多容器 Pod 旁路容器端口/名称精细区分及跨快照推理容器 CrashLoop 关联连续性）与 `inference_topology_fingerprint`，在完整保留所有容器快照可见性的前提下抑制同节点非推理容器重启抖动。
+
 ## 2.5.0 — 2026-12-31
 
 ### 新增

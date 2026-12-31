@@ -11,36 +11,28 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from inferbench.application.topology_graph_utils import UnionFind as _UnionFind
 from inferbench.application.topology_graph_utils import (
-    UnionFind as _UnionFind,
+    canonicalize_snapshot_services as _canonicalize_snapshot_services,
+)
+from inferbench.application.topology_graph_utils import (
+    carry_relevant_container_continuity as _carry_relevant_container_continuity,
 )
 from inferbench.application.topology_graph_utils import (
     deterministic_cluster_id as _deterministic_cluster_id,
 )
-from inferbench.application.topology_graph_utils import (
-    diff_snapshots as _diff_snapshots,
-)
-from inferbench.application.topology_graph_utils import (
-    is_routable_host as _is_routable_host,
-)
+from inferbench.application.topology_graph_utils import diff_snapshots as _diff_snapshots
+from inferbench.application.topology_graph_utils import is_routable_host as _is_routable_host
 from inferbench.application.topology_graph_utils import (
     is_routable_rendezvous_addr as _is_routable_rendezvous_addr,
 )
-from inferbench.application.topology_graph_utils import (
-    is_wildcard_host as _is_wildcard_host,
-)
+from inferbench.application.topology_graph_utils import is_wildcard_host as _is_wildcard_host
 from inferbench.application.topology_graph_utils import (
     normalize_snapshot_hosts as _normalize_snapshot_hosts,
 )
-from inferbench.application.topology_graph_utils import (
-    parse_host_port as _parse_host_port,
-)
-from inferbench.application.topology_graph_utils import (
-    strip_target_tag as _strip_target_tag,
-)
-from inferbench.application.topology_graph_utils import (
-    summarize_snapshot as _summarize_snapshot,
-)
+from inferbench.application.topology_graph_utils import parse_host_port as _parse_host_port
+from inferbench.application.topology_graph_utils import strip_target_tag as _strip_target_tag
+from inferbench.application.topology_graph_utils import summarize_snapshot as _summarize_snapshot
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.topology import (
     TOPOLOGY_SCHEMA_VERSION,
@@ -48,8 +40,8 @@ from inferbench.domain.topology import (
     InferenceClusterTopology,
     NodeTopologySnapshot,
     TopologyEdge,
-    canonical_topology_fingerprint,
     compute_effective_dp_size,
+    inference_topology_fingerprint,
     is_conforming_topology_instance,
 )
 from inferbench.ports.storage import ExperimentRepoPort
@@ -237,6 +229,9 @@ class TopologyService:
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
         received_at = _now_iso()
+        raw_fp_hint = str(raw_snapshot.get("fingerprint") or "").strip() or NodeTopologySnapshot.from_dict(
+            raw_snapshot, defaults={"node_id": node_id}
+        ).fingerprint
         snap = NodeTopologySnapshot.from_dict(
             raw_snapshot,
             defaults={
@@ -246,21 +241,34 @@ class TopologyService:
                 "collected_at": received_at,
             },
         )
-        # Normalize loopback hosts (e.g. pull refresh when agent omitted --host-ip)
+        existing = self._repo.get_node_topology(node_id)
+        old_snap: NodeTopologySnapshot | None = None
+        if existing and existing.get("snapshot"):
+            old_raw = NodeTopologySnapshot.from_dict(existing["snapshot"], defaults={"node_id": node_id})
+            old_snap, _ = _canonicalize_snapshot_services(_normalize_snapshot_hosts(old_raw, node.host_ip), node_id=node_id)
+
+        raw_canon, _ = _carry_relevant_container_continuity(
+            old_snap, _canonicalize_snapshot_services(snap, node_id=node_id)[0]
+        )
+        agent_raw_fp = inference_topology_fingerprint(raw_canon)
         snap = _normalize_snapshot_hosts(snap, node.host_ip)
-        # Enforce topology conformance at ingest so non-conforming noise from
-        # legacy agents never enters snapshots, revisions, or change events.
-        conforming_services = tuple(s for s in snap.services if is_conforming_topology_instance(s))
-        filtered_count = len(snap.services) - len(conforming_services)
-        snap = NodeTopologySnapshot(**{**snap.__dict__, "node_id": node_id, "services": conforming_services})
-        # Recompute canonical fingerprint deterministically
-        fp = canonical_topology_fingerprint(snap.to_dict())[:24]
+        snap, filtered_count = _canonicalize_snapshot_services(snap, node_id=node_id)
+        snap, carried_rel = _carry_relevant_container_continuity(old_snap, snap)
+        raw_fps = [agent_raw_fp] if carried_rel else [x for x in dict.fromkeys((raw_fp_hint, agent_raw_fp)) if x]
+        fp = inference_topology_fingerprint(snap)
         snap = NodeTopologySnapshot(**{**snap.__dict__, "node_id": node_id, "fingerprint": fp})
         summary = _summarize_snapshot(snap)
         summary["filtered_instance_count"] = filtered_count
-
-        existing = self._repo.get_node_topology(node_id)
-        if existing and existing.get("fingerprint") == fp:
+        summary["agent_raw_fingerprint"] = raw_fps[0] if raw_fps else ""
+        summary["agent_raw_fingerprints"] = raw_fps
+        is_unchanged = bool(
+            existing
+            and (
+                existing.get("fingerprint") == fp
+                or (old_snap is not None and inference_topology_fingerprint(old_snap) == fp)
+            )
+        )
+        if is_unchanged and existing is not None:
             self._repo.upsert_node_topology(
                 node_id,
                 schema_version=snap.schema_version,
@@ -279,12 +287,6 @@ class TopologyService:
                 "changes": [],
                 "summary": summary,
             }
-
-        old_snap = NodeTopologySnapshot.from_dict(existing["snapshot"]) if existing and existing.get("snapshot") else None
-        if old_snap is not None:
-            old_conforming = tuple(s for s in old_snap.services if is_conforming_topology_instance(s))
-            if len(old_conforming) != len(old_snap.services):
-                old_snap = NodeTopologySnapshot(**{**old_snap.__dict__, "services": old_conforming})
         next_rev = int(existing.get("revision_no", 0)) + 1 if existing else 1
         changes = _diff_snapshots(node_id, old_snap, snap, received_at)
         diff_summary = {
@@ -372,11 +374,11 @@ class TopologyService:
 
     def needs_sync(self, node_id: str, reported_fingerprint: str | None) -> bool:
         rec = self._repo.get_node_topology(node_id)
-        if rec is None:
+        if rec is None or not reported_fingerprint:
             return True
-        if not reported_fingerprint or rec.get("fingerprint") != reported_fingerprint:
-            return True
-        return False
+        summary = rec.get("summary") or {}
+        known = {rec.get("fingerprint"), summary.get("agent_raw_fingerprint"), *(summary.get("agent_raw_fingerprints") or ())}
+        return reported_fingerprint not in known
 
     def build_global_topology(self) -> dict[str, Any]:
         nodes = self._repo.list_nodes()

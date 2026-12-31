@@ -23,6 +23,7 @@ from inferbench.domain.observability import (
     ObservabilityEvent,
     ObservabilitySeverity,
     evaluate_telemetry_alerts,
+    merge_telemetry_counter_baseline,
 )
 from inferbench.ports.storage import (
     LeaseRepoPort,
@@ -707,10 +708,10 @@ class FleetObservabilityService:
                     # and evaluate without backward time delta.
                     eff_prev = None
                 else:
-                    self._last_samples[node_id] = sample
+                    self._last_samples[node_id] = merge_telemetry_counter_baseline(prev, sample)
                     eff_prev = prev
             else:
-                self._last_samples[node_id] = sample
+                self._last_samples[node_id] = merge_telemetry_counter_baseline(prev, sample)
                 eff_prev = prev
         raw_alerts = evaluate_telemetry_alerts(sample, prev_sample=eff_prev, node_id=node_id, run_id=run_id)
         if not raw_alerts:

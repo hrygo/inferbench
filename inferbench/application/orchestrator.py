@@ -59,8 +59,11 @@ from inferbench.domain.observability import (
     CARD_IMBALANCE_ACTIVE_AVG_PCT,
     ObservabilityEvent,
     ObservabilitySeverity,
+    RetractionDeltaTracker,
     RunProgressSample,
+    compute_aligned_instance_counter_delta,
     evaluate_telemetry_alerts,
+    merge_telemetry_counter_baseline,
 )
 from inferbench.domain.policies import (
     DEFAULT_MAX_STAGE_RETRIES,
@@ -411,7 +414,7 @@ class AutonomousRunUseCase:
             with self._obs_lock:
                 key = (run_id, node_id)
                 prev = self._last_obs_sample.get(key)
-                self._last_obs_sample[key] = sample
+                self._last_obs_sample[key] = merge_telemetry_counter_baseline(prev, sample)
             raw_alerts = evaluate_telemetry_alerts(
                 sample,
                 prev_sample=prev,
@@ -1447,6 +1450,7 @@ class AutonomousRunUseCase:
         member_metrics_urls: dict[str, tuple[str, ...]] | None = None,
         member_roles: dict[str, str] | None = None,
         baseline_retracted: int | None = None,
+        retraction_tracker: RetractionDeltaTracker | None = None,
         retracted_delta_abort_max: int | None = None,
         card_role_symmetric: bool | None = None,
         hbm_abort_pct: float | None = None,
@@ -1660,9 +1664,20 @@ class AutonomousRunUseCase:
                                         "threshold_pct": HBM_LIVE_ABORT_PCT,
                                     },
                                 )
-                        cur_retracted = agg.engine_retracted_total
-                        if baseline_retracted is not None and cur_retracted is not None:
-                            delta = int(cur_retracted) - int(baseline_retracted)
+                        delta = (
+                            retraction_tracker.observe_aggregate(
+                                service_id or primary_node_id,
+                                agg.records,
+                                agg.engine_retracted_total,
+                            )
+                            if retraction_tracker is not None
+                            else (
+                                max(0, int(agg.engine_retracted_total) - int(baseline_retracted))
+                                if (baseline_retracted is not None and agg.engine_retracted_total is not None)
+                                else None
+                            )
+                        )
+                        if delta is not None:
                             if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
                                 _trip(f"RETRACTED_DELTA:{delta}")
                                 break
@@ -1780,9 +1795,16 @@ class AutonomousRunUseCase:
                                 "threshold_pct": HBM_LIVE_ABORT_PCT,
                             },
                         )
-                    cur_retracted = sample.engine_retracted_total
-                    if baseline_retracted is not None and cur_retracted is not None:
-                        delta = int(cur_retracted) - int(baseline_retracted)
+                    delta = (
+                        retraction_tracker.observe_sample(node.node_id, sample)
+                        if retraction_tracker is not None
+                        else (
+                            max(0, int(sample.engine_retracted_total) - int(baseline_retracted))
+                            if (baseline_retracted is not None and sample.engine_retracted_total is not None)
+                            else None
+                        )
+                    )
+                    if delta is not None:
                         if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
                             _trip(f"RETRACTED_DELTA:{delta}")
                             break
@@ -1979,6 +2001,7 @@ class AutonomousRunUseCase:
                 sample_before: Any = None
                 agg_before: Any = None
                 baseline_retracted: int | None = None
+                retraction_tracker = RetractionDeltaTracker()
                 if use_fanout and eff_nodes:
                     agg_before = collect_service_telemetry(
                         eff_nodes,
@@ -2029,6 +2052,11 @@ class AutonomousRunUseCase:
                     hbm_baseline_pct = max(hbm_base_vals) if hbm_base_vals else None
                     ram_baseline_pct = max(ram_base_vals) if ram_base_vals else None
                     baseline_retracted = agg_before.engine_retracted_total
+                    retraction_tracker.observe_aggregate(
+                        spec.service_id or node_id,
+                        agg_before.records,
+                        agg_before.engine_retracted_total,
+                    )
                     if agg_before.records:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
@@ -2073,6 +2101,7 @@ class AutonomousRunUseCase:
                             sample=enriched,
                         )
                         baseline_retracted = sample_before.engine_retracted_total
+                        retraction_tracker.observe_sample(node_id, sample_before)
 
                 def _stop_active_stage(
                     _reason: str,
@@ -2154,6 +2183,7 @@ class AutonomousRunUseCase:
                     member_metrics_urls=member_metrics_urls,
                     member_roles=member_roles,
                     baseline_retracted=baseline_retracted,
+                    retraction_tracker=retraction_tracker,
                     retracted_delta_abort_max=retracted_delta_abort_max,
                     card_role_symmetric=card_role_symmetric,
                     hbm_abort_pct=hbm_abort,
@@ -2318,8 +2348,12 @@ class AutonomousRunUseCase:
                         )
                 if agg_after is not None:
                     svc_updates: dict[str, Any] = {}
-                    if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
-                        delta = max(0, int(agg_after.engine_retracted_total) - int(agg_before.engine_retracted_total))
+                    delta = retraction_tracker.observe_aggregate(
+                        spec.service_id or node_id,
+                        agg_after.records,
+                        agg_after.engine_retracted_total,
+                    )
+                    if delta is not None:
                         svc_updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), delta)
                     if agg_after.hbm_peak_pct is not None:
                         cur_hbm = normalized.hbm_peak_pct
@@ -2332,8 +2366,19 @@ class AutonomousRunUseCase:
                         svc_updates["ram_peak_pct"] = max(float(cur_ram), peak_state["ram_peak_pct"]) if cur_ram is not None else peak_state["ram_peak_pct"]
                     svc_updates["extra"] = {**normalized.extra, "service_telemetry": agg_after.to_dict()}
                     normalized = replace(normalized, **svc_updates)
-                elif sample_before is not None and sample_after is not None:
-                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after, peak_state)
+                elif sample_before is not None or sample_after is not None:
+                    tracked_ret_delta = (
+                        retraction_tracker.observe_sample(node_id, sample_after)
+                        if sample_after is not None
+                        else retraction_tracker.delta
+                    )
+                    normalized = self._merge_engine_metrics(
+                        normalized,
+                        sample_before,
+                        sample_after,
+                        peak_state,
+                        tracked_retracted_delta=tracked_ret_delta,
+                    )
                 normalized = _attach_memory_result_context(
                     normalized,
                     hbm_baseline_pct=hbm_baseline_pct,
@@ -3054,12 +3099,22 @@ class AutonomousRunUseCase:
         sample_before: Any,
         sample_after: Any,
         peak_state: Mapping[str, float] | None = None,
+        *,
+        tracked_retracted_delta: int | None = None,
     ) -> NormalizedBenchResult:
         updates: dict[str, Any] = {}
-        before_retracted = getattr(sample_before, "engine_retracted_total", None)
-        after_retracted = getattr(sample_after, "engine_retracted_total", None)
-        if before_retracted is not None and after_retracted is not None:
-            engine_delta = max(0, int(after_retracted) - int(before_retracted))
+        engine_delta = (
+            tracked_retracted_delta
+            if tracked_retracted_delta is not None
+            else compute_aligned_instance_counter_delta(
+                getattr(sample_before, "per_instance", ()) or (),
+                getattr(sample_after, "per_instance", ()) or (),
+                counter_keys=("retracted_total", "engine_retracted_total"),
+                fallback_prev=getattr(sample_before, "engine_retracted_total", None),
+                fallback_curr=getattr(sample_after, "engine_retracted_total", None),
+            )
+        )
+        if engine_delta is not None:
             updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), engine_delta)
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
         extra_updates: dict[str, Any] = {}
