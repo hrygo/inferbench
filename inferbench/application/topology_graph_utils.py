@@ -10,12 +10,17 @@ from typing import Any
 
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.topology import (
+    ContainerWorkload,
     DiscoveredEndpoint,
     InferenceServiceInstance,
     NodeTopologySnapshot,
     ParallelismSpec,
     TopologyChangeEvent,
+    _container_id_matches,
+    canonical_service_fingerprint,
     canonical_topology_fingerprint,
+    is_conforming_topology_instance,
+    is_inference_relevant_container,
 )
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "::", ""})
@@ -180,10 +185,32 @@ def normalize_snapshot_hosts(snap: NodeTopologySnapshot, node_host_ip: str) -> N
         )
         new_services.append(
             InferenceServiceInstance(
-                **{**updated.__dict__, "fingerprint": canonical_topology_fingerprint(updated.to_dict())[:16]}
+                **{**updated.__dict__, "fingerprint": canonical_service_fingerprint(updated)}
             )
         )
     return NodeTopologySnapshot(**{**snap.__dict__, "host_ip": eff_host_ip, "services": tuple(new_services)})
+
+
+def canonicalize_snapshot_services(
+    snap: NodeTopologySnapshot,
+    *,
+    node_id: str | None = None,
+) -> tuple[NodeTopologySnapshot, int]:
+    """Filter conforming topology instances and refresh canonical service fingerprints."""
+    eff_node_id = node_id if node_id is not None else snap.node_id
+    conforming: list[InferenceServiceInstance] = []
+    for svc in snap.services:
+        if not is_conforming_topology_instance(svc):
+            continue
+        base = InferenceServiceInstance(**{**svc.__dict__, "node_id": eff_node_id, "fingerprint": ""})
+        conforming.append(
+            InferenceServiceInstance(**{**base.__dict__, "fingerprint": canonical_service_fingerprint(base)})
+        )
+    filtered_count = len(snap.services) - len(conforming)
+    updated = NodeTopologySnapshot(
+        **{**snap.__dict__, "node_id": eff_node_id, "services": tuple(conforming)}
+    )
+    return updated, filtered_count
 
 
 class UnionFind:
@@ -222,6 +249,103 @@ def summarize_snapshot(snap: NodeTopologySnapshot) -> dict[str, Any]:
     }
 
 
+def _diff_service_structural_fields(
+    a: InferenceServiceInstance,
+    b: InferenceServiceInstance,
+) -> list[str]:
+    changed_fields: list[str] = []
+    if a.engine != b.engine:
+        changed_fields.append(f"engine:{a.engine}→{b.engine}")
+    if a.engine_version != b.engine_version:
+        changed_fields.append("engine_version")
+    if a.role != b.role:
+        changed_fields.append(f"role:{a.role}→{b.role}")
+    if a.deployment_pattern != b.deployment_pattern:
+        changed_fields.append("deployment_pattern")
+    if tuple(sorted(set(a.models))) != tuple(sorted(set(b.models))):
+        changed_fields.append("models")
+    if tuple(sorted(set(a.served_model_names))) != tuple(sorted(set(b.served_model_names))):
+        changed_fields.append("served_model_names")
+    if a.bind_host != b.bind_host:
+        changed_fields.append("bind_host")
+    if a.listen_ports != b.listen_ports:
+        changed_fields.append("ports")
+    if a.parallelism.to_dict() != b.parallelism.to_dict():
+        changed_fields.append("parallelism")
+    if a.health_status != b.health_status:
+        changed_fields.append(f"health:{a.health_status}→{b.health_status}")
+    if tuple(sorted(set(a.upstream_targets))) != tuple(sorted(set(b.upstream_targets))):
+        changed_fields.append("upstreams")
+    if a.k8s_namespace != b.k8s_namespace:
+        changed_fields.append("k8s_namespace")
+    if a.k8s_pod_name != b.k8s_pod_name:
+        changed_fields.append(f"pod:{a.k8s_pod_name}→{b.k8s_pod_name}")
+    if a.container_id != b.container_id:
+        changed_fields.append("container")
+    if a.cluster_hint != b.cluster_hint:
+        changed_fields.append("cluster_hint")
+    if (
+        a.physical_device_indices != b.physical_device_indices
+        or tuple(sorted(set(a.allocated_devices))) != tuple(sorted(set(b.allocated_devices)))
+        or a.device_attribution_source != b.device_attribution_source
+    ):
+        changed_fields.append("devices")
+    if a.runtime_config != b.runtime_config or a.key_flags != b.key_flags:
+        changed_fields.append("runtime_config")
+    ep_fp_a = canonical_topology_fingerprint({"endpoints": [ep.to_dict() for ep in a.endpoints]})
+    ep_fp_b = canonical_topology_fingerprint({"endpoints": [ep.to_dict() for ep in b.endpoints]})
+    if ep_fp_a != ep_fp_b:
+        changed_fields.append("endpoints")
+    if a.process_name != b.process_name:
+        changed_fields.append("process_name")
+    if a.pid != b.pid:
+        changed_fields.append("pid")
+    if canonical_topology_fingerprint({"ext": a.ext}) != canonical_topology_fingerprint({"ext": b.ext}):
+        changed_fields.append("ext")
+    return changed_fields
+
+
+def _pod_slot_key(c: ContainerWorkload) -> tuple[str, str, str] | None:
+    if c.k8s_pod_name and c.name:
+        return (c.k8s_namespace, c.k8s_pod_name, c.name)
+    return None
+
+
+def carry_relevant_container_continuity(
+    old_snap: NodeTopologySnapshot | None,
+    new_snap: NodeTopologySnapshot,
+) -> tuple[NodeTopologySnapshot, bool]:
+    """Propagate inference container relevance across consecutive empty-services CrashLoopBackOff ticks."""
+    if old_snap is None or not old_snap.containers or not new_snap.containers:
+        return new_snap, False
+    old_rel_cids = {
+        c.container_id for c in old_snap.containers if is_inference_relevant_container(c, old_snap)
+    }
+    if not old_rel_cids:
+        return new_snap, False
+    old_rel_slots = {
+        slot
+        for c in old_snap.containers
+        if c.container_id in old_rel_cids and (slot := _pod_slot_key(c)) is not None
+    }
+    updated_ctrs: list[ContainerWorkload] = []
+    carried = False
+    for nc in new_snap.containers:
+        slot = _pod_slot_key(nc)
+        matches_prev = (
+            nc.container_id in old_rel_cids
+            or any(_container_id_matches(nc.container_id, ocid) for ocid in old_rel_cids)
+            or (slot is not None and slot in old_rel_slots)
+        )
+        if matches_prev and not is_inference_relevant_container(nc, new_snap):
+            nc = ContainerWorkload(**{**nc.__dict__, "ext": {**nc.ext, "inferbench_relevant": True}})
+            carried = True
+        updated_ctrs.append(nc)
+    if not carried:
+        return new_snap, False
+    return NodeTopologySnapshot(**{**new_snap.__dict__, "containers": tuple(updated_ctrs)}), True
+
+
 def diff_snapshots(
     node_id: str,
     old_snap: NodeTopologySnapshot | None,
@@ -258,44 +382,64 @@ def diff_snapshots(
         ))
     for sid in sorted(set(old_svcs) & set(new_svcs)):
         a, b = old_svcs[sid], new_svcs[sid]
-        if a.fingerprint != b.fingerprint:
-            changed_fields: list[str] = []
-            if a.role != b.role:
-                changed_fields.append(f"role:{a.role}→{b.role}")
-            if a.models != b.models:
-                changed_fields.append("models")
-            if a.listen_ports != b.listen_ports:
-                changed_fields.append("ports")
-            if a.parallelism.to_dict() != b.parallelism.to_dict():
-                changed_fields.append("parallelism")
-            if a.health_status != b.health_status:
-                changed_fields.append(f"health:{a.health_status}→{b.health_status}")
-            if a.upstream_targets != b.upstream_targets:
-                changed_fields.append("upstreams")
-            if a.k8s_pod_name != b.k8s_pod_name:
-                changed_fields.append(f"pod:{a.k8s_pod_name}→{b.k8s_pod_name}")
-            if a.physical_device_indices != b.physical_device_indices:
-                changed_fields.append("devices")
-            if a.runtime_config != b.runtime_config:
-                changed_fields.append("runtime_config")
-            if not changed_fields:
-                changed_fields.append("metadata")
+        if canonical_service_fingerprint(a) != canonical_service_fingerprint(b):
+            changed_fields = _diff_service_structural_fields(a, b) or ["config"]
             events.append(TopologyChangeEvent(
                 event_id=generate_id("tchg"), ts=ts, node_id=node_id, change_type="service_changed", entity_id=sid,
                 summary=f"服务变更 {b.engine}/{b.role}：{', '.join(changed_fields)}",
                 detail={"changed_fields": changed_fields},
             ))
 
-    old_ctrs = {c.container_id: c for c in old_snap.containers}
-    new_ctrs = {c.container_id: c for c in new_snap.containers}
-    for cid in sorted(set(new_ctrs) - set(old_ctrs)):
+    old_rel_cids = {c.container_id for c in old_snap.containers if is_inference_relevant_container(c, old_snap)}
+    new_rel_cids = {c.container_id for c in new_snap.containers if is_inference_relevant_container(c, new_snap)}
+    rel_cids = old_rel_cids | new_rel_cids
+    rel_slots = {
+        slot
+        for c in (*old_snap.containers, *new_snap.containers)
+        if c.container_id in rel_cids and (slot := _pod_slot_key(c)) is not None
+    }
+    old_ctrs = {
+        c.container_id: c
+        for c in old_snap.containers
+        if c.container_id in rel_cids or ((slot := _pod_slot_key(c)) is not None and slot in rel_slots)
+    }
+    new_ctrs = {
+        c.container_id: c
+        for c in new_snap.containers
+        if c.container_id in rel_cids or ((slot := _pod_slot_key(c)) is not None and slot in rel_slots)
+    }
+    added_cids = set(new_ctrs) - set(old_ctrs)
+    removed_cids = set(old_ctrs) - set(new_ctrs)
+
+    # Match CRI container recreations inside the same K8s Pod slot as container_restarted
+    old_by_slot = {
+        slot: cid
+        for cid in sorted(removed_cids)
+        if (slot := _pod_slot_key(old_ctrs[cid])) is not None
+    }
+    for cid in sorted(list(added_cids)):
+        nc = new_ctrs[cid]
+        slot = _pod_slot_key(nc)
+        if slot is not None and slot in old_by_slot:
+            oc_id = old_by_slot.pop(slot)
+            oc = old_ctrs[oc_id]
+            if nc.restart_count > oc.restart_count:
+                added_cids.discard(cid)
+                removed_cids.discard(oc_id)
+                events.append(TopologyChangeEvent(
+                    event_id=generate_id("tchg"), ts=ts, node_id=node_id, change_type="container_restarted", entity_id=cid,
+                    summary=f"容器重启 {nc.k8s_pod_name or nc.name} ({oc.restart_count}→{nc.restart_count})",
+                    detail={"old": oc.restart_count, "new": nc.restart_count, "previous_container_id": oc_id},
+                ))
+
+    for cid in sorted(added_cids):
         c = new_ctrs[cid]
         events.append(TopologyChangeEvent(
             event_id=generate_id("tchg"), ts=ts, node_id=node_id, change_type="container_added", entity_id=cid,
             summary=f"新增容器 {c.k8s_pod_name or c.name} ({c.image})",
             detail={"namespace": c.k8s_namespace, "runtime": c.runtime},
         ))
-    for cid in sorted(set(old_ctrs) - set(new_ctrs)):
+    for cid in sorted(removed_cids):
         c = old_ctrs[cid]
         events.append(TopologyChangeEvent(
             event_id=generate_id("tchg"), ts=ts, node_id=node_id, change_type="container_removed", entity_id=cid,

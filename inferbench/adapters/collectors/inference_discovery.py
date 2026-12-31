@@ -48,8 +48,9 @@ from inferbench.domain.topology import (
     InferenceServiceInstance,
     NodeTopologySnapshot,
     ParallelismSpec,
-    canonical_topology_fingerprint,
+    canonical_service_fingerprint,
     compute_effective_dp_size,
+    inference_topology_fingerprint,
     is_conforming_topology_instance,
     parse_openai_models_payload,
 )
@@ -979,7 +980,7 @@ def _probe_instance_endpoints(
         "runtime_config": runtime_config, "health_status": health_status, "fingerprint": "",
         "ext": final_ext,
     })
-    fp = canonical_topology_fingerprint(updated.to_dict())[:16]
+    fp = canonical_service_fingerprint(updated)
     return InferenceServiceInstance(**{**updated.__dict__, "fingerprint": fp})
 
 
@@ -1197,5 +1198,5 @@ def collect_node_topology(
         collected_at=collected_at, probe_duration_ms=dur_ms, fingerprint="", hardware=fabric,
         k8s=k8s_ctx, containers=containers, services=tuple(conforming), warnings=tuple(warnings),
     )
-    fp = canonical_topology_fingerprint(draft.to_dict())[:24]
+    fp = inference_topology_fingerprint(draft)
     return NodeTopologySnapshot(**{**draft.__dict__, "fingerprint": fp})
