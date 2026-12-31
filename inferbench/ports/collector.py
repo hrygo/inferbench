@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from inferbench.domain.models import NodeCapabilities, TelemetrySample
 
@@ -26,6 +26,7 @@ class CollectorPort(Protocol):
         node_id: str,
         metrics_urls: tuple[str, ...] = (),
         netns_pid_by_url: Mapping[str, int] | None = None,
+        endpoint_identities: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> TelemetrySample:
         """Collect one point-in-time telemetry sample with hard timeout semantics."""
         ...
