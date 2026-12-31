@@ -3503,6 +3503,123 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_topology_host_grouped_swimlane_rendering(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const canvasEl = { innerHTML: "" };
+const inspectorEl = { innerHTML: "" };
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON, RegExp,
+  esc: (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  iconSvg: () => "",
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  state: {
+    view: "topology",
+    nodes: [
+      { node_id: "node-01", status: "online", gpu_count: 8, telemetry_summary: { hbm_peak_pct: 93, card_temp_max_c: 68 } },
+      { node_id: "node-02", status: "online", gpu_count: 8, telemetry_summary: { hbm_peak_pct: 62, card_temp_max_c: 51 } },
+      { node_id: "node-03", status: "online", gpu_count: 8, telemetry_summary: { hbm_peak_pct: 91, card_temp_max_c: 64 } },
+    ],
+  },
+  ui: { topoCanvas: canvasEl, topoInspector: inspectorEl, topoFilterMeta: { textContent: "" } },
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__t = { setData: (d, sel) => { topoData = d; topoSelectedInstanceId = sel; }, renderTopoGraphPanel, renderTopoInspector, _topoFormatGpuRange, _topoInstanceProcessHealth };",
+  context,
+);
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const T = context.__t;
+assert(T._topoFormatGpuRange([0, 1, 2, 3]) === "GPU 0–3", "contiguous GPU range failed");
+assert(T._topoFormatGpuRange([0, 2, 3]) === "GPU 0,2–3", "mixed GPU range failed");
+assert(T._topoInstanceProcessHealth({ health_status: "healthy", freshness: "fresh" }).level === "ok", "healthy process must stay ok");
+
+const makeInst = (id, node, role, engine, port, rank, devs, pod, eps) => ({
+  instance_id: id, node_id: node, role, engine, engine_version: "0.4.6",
+  listen_ports: [port], health_status: "healthy", freshness: "fresh", lifecycle_state: "active",
+  parallelism: { tp_size: 4, dp_size: 4, ep_size: 4, dp_rank: rank },
+  physical_device_indices: devs, device_attribution_source: "smi",
+  k8s_namespace: "llm-serving", k8s_pod_name: pod, models: ["DeepSeek-V3-671B"],
+  endpoints: eps || [{ url: "http://" + node + ":" + port + "/metrics", is_metrics_target: true }],
+  key_flags: { "tp-size": 4, "mem-fraction-static": 0.88 },
+});
+const topoPayload = {
+  clusters: [
+    {
+      cluster_id: "dp-1", name: "DeepSeek-V3-671B", architecture: "multi_node_dp", primary_engine: "sglang",
+      models: ["DeepSeek-V3-671B"], k8s_namespace: "llm-serving", node_ids: ["node-01", "node-02", "node-03"],
+      router_ids: ["r-1", "r-2"], unified_ids: ["w-0", "w-1", "w-2", "w-3"], prefill_ids: [], decode_ids: [],
+      recommended_loadgen_endpoints: [{ url: "http://node-01:29001", node_id: "node-01", recommended: true, models: ["DeepSeek-V3-671B"] }],
+      edge_ids: ["e1"],
+    },
+    {
+      cluster_id: "pd-1", name: "Qwen3-235B", architecture: "pd_dp_disaggregated", primary_engine: "sglang",
+      transfer_backend: "rdma", models: ["Qwen3-235B"], node_ids: ["node-01", "node-03"],
+      router_ids: ["pr-1"], prefill_ids: ["pp-0"], decode_ids: ["pd-0"], unified_ids: [],
+      recommended_loadgen_endpoints: [], edge_ids: [],
+    },
+  ],
+  instances: [
+    makeInst("r-1", "node-01", "router", "sglang_router", 29001, null, [], "router-uuid-9f8e7d6c", [
+      { url: "http://node-01:29001", is_loadgen_target: true }, { url: "http://node-01:29001/metrics", is_metrics_target: true },
+    ]),
+    makeInst("r-2", "node-02", "router", "sglang_router", 29001, null, [], "router-uuid-1a2b3c4d", [
+      { url: "http://node-02:29001", is_loadgen_target: true }, { url: "http://node-02:29001/metrics", is_metrics_target: true },
+    ]),
+    makeInst("w-0", "node-01", "unified", "sglang", 8000, 0, [0, 1, 2, 3], "deepseek-worker-0-7f9c8d6b4c-x9k2m"),
+    makeInst("w-1", "node-01", "unified", "sglang", 8000, 1, [4, 5, 6, 7], "deepseek-worker-1-2a3b4c5d6e-p8q1n"),
+    makeInst("w-2", "node-03", "unified", "sglang", 8000, 2, [0, 1, 2, 3], "deepseek-worker-2-3c4d5e6f7g-m2z4w"),
+    makeInst("w-3", "node-03", "unified", "sglang", 8000, 3, [4, 5, 6, 7], "deepseek-worker-3-4d5e6f7g8h-k7v9b"),
+    makeInst("pr-1", "node-01", "router", "sglang_router", 30000, null, [], "qwen-router-1"),
+    makeInst("pp-0", "node-01", "prefill", "sglang", 8100, 0, [0, 1, 2, 3], "qwen-prefill-0"),
+    makeInst("pd-0", "node-03", "decode", "sglang", 8200, 0, [0, 1, 2, 3], "qwen-decode-0"),
+  ],
+  edges: [],
+};
+T.setData(topoPayload, "w-0");
+T.renderTopoGraphPanel();
+T.renderTopoInspector();
+const html = canvasEl.innerHTML;
+const insp = inspectorEl.innerHTML;
+
+// 1. Host groups lift HBM/temp alerts into header while healthy workers stay clean white.
+assert(html.includes('data-host-id="node-01"') && html.includes('is-host-danger'), "node-01 host group must carry is-host-danger");
+assert(html.includes('data-host-id="node-03"') && html.includes('is-host-warn'), "node-03 host group must carry is-host-warn");
+assert(html.includes("HBM 93% · 68°C 告警"), "host alert pill missing for node-01");
+assert(!html.includes("is-proc-danger"), "healthy workers must NOT be painted is-proc-danger due to host HBM");
+assert(html.includes("sglang_router"), "full router engine name must not be truncated");
+assert(html.includes("GPU 0–3") && html.includes("GPU 4–7"), "GPU range rack labels missing");
+assert((html.match(/topo-gpu-slot is-on is-unified/g) || []).length === 16, "expected 16 active unified GPU slots across 4 workers");
+
+// 2. Single HTTP trunk pill per DP cluster (no 8 overlapping HTTP labels).
+const dpBlock = html.slice(html.indexOf('data-cluster-id="dp-1"'), html.indexOf('data-cluster-id="pd-1"'));
+assert((dpBlock.match(/topo-trunk-pill--http/g) || []).length === 1, "DP cluster must have exactly one HTTP trunk pill");
+assert(!dpBlock.includes("deepseek-worker-0-7f9c8d6b4c-x9k2m"), "long Pod UUID must not pollute main topology canvas");
+
+// 3. PD cluster renders Prefill, RDMA KV trunk, and Decode swimlanes.
+const pdBlock = html.slice(html.indexOf('data-cluster-id="pd-1"'));
+assert(pdBlock.includes("Prefill 计算池") && pdBlock.includes("Decode 生成池") && pdBlock.includes("RDMA KV 总线"), "PD swimlane columns or RDMA KV trunk missing");
+
+// 4. Inspector isolates process health from host alert and keeps full Pod name.
+assert(insp.includes("进程健康"), "Inspector must display process health separately");
+assert(insp.includes("宿主阈值告警") && insp.includes("HBM 93% · 68°C 告警"), "Inspector must isolate host threshold alert tile");
+assert(insp.includes("llm-serving/deepseek-worker-0-7f9c8d6b4c-x9k2m"), "Inspector must keep full Pod identifier");
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-node-observe-alerts.js",
+            _WEB_UI / "app-topology-helpers.js",
+            _WEB_UI / "app-topology.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

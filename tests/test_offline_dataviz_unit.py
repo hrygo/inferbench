@@ -497,3 +497,100 @@ vm.runInContext(`(async () => {{
     }, data
     assert data["afterEmpty"] == {"metricsBatch": "", "itemsLen": 0}, data
 
+
+def test_offline_topology_host_grouped_swimlane_view() -> None:
+    """Verify Option B host-grouped swimlane rendering, host alert elevation, keyboard jump, and PD KV trunk."""
+    js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const base = path.join(process.cwd(), 'inferbench', 'interfaces', 'web_ui');
+class FakeElement {}
+const hostEl = { innerHTML: '', dataset: {}, listeners: {}, addEventListener(ev, fn) { this.listeners[ev] = fn; } };
+const jumped = [];
+const escFn = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+const topoPayload = {
+  clusters: [
+    { cluster_id: 'cls-dp', name: 'DeepSeek-DP', models: ['DeepSeek-V3-671B'], member_instance_ids: ['r-1', 'w-1', 'w-2'] },
+    { cluster_id: 'cls-pd', name: 'Qwen-PD', transfer_backend: 'rdma', prefill_ids: ['p-1'], decode_ids: ['d-1'] },
+  ],
+  instances: [
+    { instance_id: 'r-1', node_id: 'node-01', host_ip: '203.0.113.10', engine: 'sglang_router', role: 'router', listen_ports: [29001], health_status: 'healthy' },
+    { instance_id: 'w-1', node_id: 'node-01', host_ip: '203.0.113.10', engine: 'sglang', role: 'unified', listen_ports: [8000], health_status: 'healthy', parallelism: { tp_size: 4, dp_size: 2, dp_rank: 0 }, physical_device_indices: [0, 1, 2, 3] },
+    { instance_id: 'w-2', node_id: 'node-01', host_ip: '203.0.113.10', engine: 'sglang', role: 'unified', listen_ports: [8001], health_status: 'healthy', parallelism: { tp_size: 4, dp_size: 2, dp_rank: 1 }, physical_device_indices: [4, 5, 6, 7] },
+    { instance_id: 'p-1', node_id: 'node-02', host_ip: '203.0.113.11', engine: 'vllm', role: 'prefill', listen_ports: [8100], health_status: 'healthy', parallelism: { tp_size: 4 }, physical_device_indices: [0, 1, 2, 3] },
+    { instance_id: 'd-1', node_id: 'node-03', host_ip: '203.0.113.12', engine: 'vllm', role: 'decode', listen_ports: [8200], health_status: 'healthy', parallelism: { tp_size: 4 }, physical_device_indices: [0, 1, 2, 3] },
+  ],
+  edges: [{ source_id: 'p-1', target_id: 'd-1', protocol: 'rdma', kind: 'kv_transfer', verified: true }],
+};
+const nodesPayload = {
+  nodes: [
+    { node_id: 'node-01', status: 'online', card_count: 8, runtime_summary: { hbm_peak_pct: 96, card_temp_max_c: 78 } },
+    { node_id: 'node-02', status: 'online', card_count: 4, runtime_summary: { hbm_peak_pct: 55, card_temp_max_c: 62 } },
+    { node_id: 'node-03', status: 'online', card_count: 4, runtime_summary: { hbm_peak_pct: 61, card_temp_max_c: 64 } },
+  ],
+};
+
+const sandbox = {
+  Element: FakeElement,
+  console, Math, Number, String, Boolean, Array, Object, Date, Set, Map, RegExp, JSON,
+  encodeURIComponent, parseFloat, parseInt, isFinite, isNaN, setTimeout, clearTimeout,
+  esc: escFn, escapeHtml: escFn,
+  $: (id) => (id === 'offline-topology-content' ? hostEl : null),
+  state: { connected: true, offline: { activeSnapshotId: 'batch-1' } },
+  fetchJson: async (url) => {
+    if (url.includes('/topology/global')) return topoPayload;
+    if (url.includes('/topology/changes')) return { events: [] };
+    if (url.includes('/nodes')) return nodesPayload;
+    return {};
+  },
+  window: {},
+};
+const ctx = vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(base, 'app-offline-readonly.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(base, 'app-offline-topology.js'), 'utf8'), ctx);
+ctx.setOfflineActiveNodeId = (nid) => jumped.push(['node', nid]);
+ctx.showOfflineReadonlyTab = (tab) => jumped.push(['tab', tab]);
+
+(async () => {
+  await ctx.loadOfflineTopologyView();
+  const html = hostEl.innerHTML;
+  const makeTarget = (nid, tag = 'HEADER') => {
+    const nodeEl = { tagName: tag, getAttribute: (a) => (a === 'data-off-jump-node' ? nid : null), closest: (sel) => (sel.includes('data-off-jump-node') ? nodeEl : null) };
+    return Object.assign(new FakeElement(), { closest: (sel) => (sel.includes('data-off-jump-node') ? nodeEl : null) });
+  };
+  let prevented = 0;
+  hostEl.listeners.click({ target: makeTarget('node-01') });
+  hostEl.listeners.keydown({ key: 'Enter', target: makeTarget('node-02'), preventDefault: () => { prevented += 1; } });
+  hostEl.listeners.keydown({ key: ' ', target: makeTarget('node-03', 'ARTICLE'), preventDefault: () => { prevented += 1; } });
+  console.log(JSON.stringify({
+    hasSwimStage: html.includes('class="topo-swim-stage"'),
+    hasHostGroup: html.includes('topo-host-group is-host-danger'),
+    noProcDanger: !html.includes('is-proc-danger'),
+    hasRouterFull: html.includes('<strong>sglang_router</strong>'),
+    hasGpu03: html.includes('GPU 0–3'),
+    hasGpu47: html.includes('GPU 4–7'),
+    httpPillCount: (html.match(/topo-trunk-pill--http/g) || []).length,
+    hasRdmaKv: html.includes('RDMA KV 总线'),
+    hasHbm96: html.includes('HBM 96%'),
+    hasJumpHeader: html.includes('off-topo-host-jump" data-off-jump-node="node-01" role="button" tabindex="0"'),
+    jumped,
+    prevented,
+  }));
+})();
+"""
+    res = _run_node(js)
+    assert res["hasSwimStage"] is True
+    assert res["hasHostGroup"] is True
+    assert res["noProcDanger"] is True
+    assert res["hasRouterFull"] is True
+    assert res["hasGpu03"] is True and res["hasGpu47"] is True
+    assert res["httpPillCount"] == 1
+    assert res["hasRdmaKv"] is True
+    assert res["hasHbm96"] is True
+    assert res["hasJumpHeader"] is True
+    assert res["jumped"] == [["node", "node-01"], ["tab", "nodes"], ["node", "node-02"], ["tab", "nodes"], ["node", "node-03"], ["tab", "nodes"]]
+    assert res["prevented"] == 2
+

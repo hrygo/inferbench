@@ -10,6 +10,7 @@
 
 ### 新增
 - **A/B/N 对照实验打分卡 v2（策略驱动、防 p-hacking 锁定与 What-If 沙盒）**：新增领域策略模块 `inferbench/domain/scoring_policy.py`（6 套业务预设、6 级判定与 4 级证据等级、收紧式平台硬护栏与规范化 `policy_sha256`）与打分引擎 `inferbench/adapters/analysis/scoring_engine.py`（动态 Goodput、Baseline=60 无排序反转分段效用评分、Holm-Bonferroni 多重比较校正与逐项拆解），补齐 `studies.scoring_policy_json` 兼容列、`GET /v1/scoring-presets` 与只读 `POST /v1/studies/{study_id}/scorecard/simulate` 接口、Web UI 向导预设推荐 / L1 决策主视觉 / 锁定策略栏 / What-If 沙盒抽屉 / 堆叠贡献条与只读离线镜像支持，并同步 `tool_contract.json`（118 工具）、Skills 与架构边界测试。
+- **实时与离线集群拓扑图宿主泳道升级（Option B）**：将实时拓扑（`app-topology.js` / `app-topology-helpers.js`）与离线只读镜像拓扑（`app-offline-topology.js`）统一升级为宿主分组泳道布局，收敛路由至计算池的单通道 HTTP/RDMA KV 总线、按宿主机聚合并剥离硬件告警与进程健康态、展示 GPU 卡位机架条并在右侧两列 Inspector 中隔离完整 Pod 标识，同时补齐离线与实时拓扑回归测试。
 
 ## 2.6.0 — 2026-12-31
 
