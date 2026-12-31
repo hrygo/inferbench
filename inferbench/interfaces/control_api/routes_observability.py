@@ -83,8 +83,16 @@ def build_observability_router(
         urls_raw = data.get("metrics_urls")
         urls = tuple(str(u) for u in urls_raw) if isinstance(urls_raw, list) else None
         interval = float(data["interval_sec"]) if data.get("interval_sec") is not None else None
+        idle_interval = (
+            float(data["idle_interval_sec"]) if data.get("idle_interval_sec") is not None else None
+        )
         try:
-            return service.start_node_sampler(node_id, interval_sec=interval, metrics_urls=urls)
+            return service.start_node_sampler(
+                node_id,
+                interval_sec=interval,
+                idle_interval_sec=idle_interval,
+                metrics_urls=urls,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:

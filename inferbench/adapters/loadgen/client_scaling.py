@@ -6,6 +6,7 @@ import asyncio
 import os
 from typing import Any, Sequence
 
+from inferbench.adapters.loadgen.resilience import BoundedReservoir
 from inferbench.domain.calculators import percentile
 
 
@@ -16,16 +17,17 @@ def recommend_client_execution_plan(
     cpu_count: int | None = None,
     duration_sec: float = 0.0,
     httpx_available: bool = True,
+    allow_multiprocess_open_loop: bool = False,
 ) -> dict[str, Any]:
     """Deterministic CPU- and workload-based rule for worker_processes & transport selection.
 
     Rules:
-    - Open-loop Poisson pacing (`target_rps > 0`) or time-bounded soak (`duration_sec > 0`)
-      stays in single-process async mode (`worker_processes=1`) to preserve shared pacing
-      slots, rolling drift windows, and atomic checkpoints.
-    - Closed-loop concurrency sweeps scale `worker_processes` in power-of-two tiers
-      capped by `max(1, cpu_count - 1)` to leave 1 core for OS/telemetry:
-        * concurrency <= 32   -> 1 worker
+    - By default (`allow_multiprocess_open_loop=False`), open-loop (`target_rps > 0`) or
+      time-bounded (`duration_sec > 0`) runs return `worker_processes=1` unless multiprocess
+      open-loop sharding is opted in (`allow_multiprocess_open_loop=True`).
+    - Concurrency/RPS sweeps scale `worker_processes` in power-of-two tiers capped by
+      `max(1, cpu_count - 1)` to leave 1 core for OS/telemetry:
+        * concurrency <= 32   -> 1 worker (or RPS tier when `allow_multiprocess_open_loop`)
         * 33..128             -> up to 2 workers
         * 129..256            -> up to 4 workers
         * > 256               -> up to 8 workers
@@ -33,17 +35,22 @@ def recommend_client_execution_plan(
     conc = max(1, int(concurrency))
     cpus = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 2)))
     usable_cpus = max(1, cpus - 1) if cpus > 1 else 1
+    eff_conc = (
+        max(conc, int(round(float(target_rps) * 2.0)))
+        if (allow_multiprocess_open_loop and float(target_rps) > 0)
+        else conc
+    )
 
-    if duration_sec > 0 or target_rps > 0:
+    if (duration_sec > 0 or target_rps > 0) and not allow_multiprocess_open_loop:
         workers = 1
         rationale = "open-loop pacing or soak duration requires single-process shared pacer/checkpoint state"
-    elif conc <= 32:
+    elif eff_conc <= 32:
         workers = 1
         rationale = "concurrency <= 32 stays well below single event-loop saturation ceiling"
-    elif conc <= 128:
+    elif eff_conc <= 128:
         workers = min(2, usable_cpus)
         rationale = "concurrency 33..128 benefits from 2 GIL-free processes when >=3 CPUs are available"
-    elif conc <= 256:
+    elif eff_conc <= 256:
         workers = min(4, usable_cpus)
         rationale = "concurrency 129..256 scales across up to 4 processes to avoid SSE parsing event-loop lag"
     else:
@@ -78,19 +85,34 @@ def build_ping_pong_schedule(worker_counts: Sequence[int], *, repeats: int = 2) 
 
 
 class EventLoopLagMonitor:
-    """Measures asyncio event-loop scheduling lag (ms) while SSE loadgen runs."""
+    """Measures asyncio event-loop scheduling lag (ms) with O(1) bounded memory."""
 
-    def __init__(self, interval_sec: float = 0.02, *, warn_p95_ms: float = 25.0) -> None:
+    def __init__(
+        self,
+        interval_sec: float = 0.02,
+        *,
+        warn_p95_ms: float = 25.0,
+        reservoir_capacity: int = 10_000,
+    ) -> None:
         self._interval = max(0.005, float(interval_sec))
         self._warn_p95_ms = max(1.0, float(warn_p95_ms))
-        self._lags_ms: list[float] = []
+        self._capacity = max(16, int(reservoir_capacity))
+        self._lags_ms = BoundedReservoir(capacity=self._capacity)
+        self._max_lag_ms = 0.0
         self._task: asyncio.Task[None] | None = None
         self._stop = False
 
     def start(self) -> None:
         self._stop = False
-        self._lags_ms.clear()
+        self._lags_ms = BoundedReservoir(capacity=self._capacity)
+        self._max_lag_ms = 0.0
         self._task = asyncio.create_task(self._run())
+
+    def record_sample(self, lag_ms: float) -> None:
+        val = round(max(0.0, float(lag_ms)), 3)
+        self._lags_ms.add(val)
+        if val > self._max_lag_ms:
+            self._max_lag_ms = val
 
     async def _run(self) -> None:
         loop = asyncio.get_running_loop()
@@ -98,8 +120,7 @@ class EventLoopLagMonitor:
             t0 = loop.time()
             await asyncio.sleep(self._interval)
             elapsed = loop.time() - t0
-            lag_ms = max(0.0, (elapsed - self._interval) * 1000.0)
-            self._lags_ms.append(round(lag_ms, 3))
+            self.record_sample((elapsed - self._interval) * 1000.0)
 
     async def stop(self) -> dict[str, Any]:
         self._stop = True
@@ -113,7 +134,7 @@ class EventLoopLagMonitor:
         return self.summary()
 
     def summary(self) -> dict[str, Any]:
-        if not self._lags_ms:
+        if self._lags_ms.count == 0:
             return {
                 "samples": 0,
                 "lag_p50_ms": 0.0,
@@ -121,11 +142,13 @@ class EventLoopLagMonitor:
                 "lag_max_ms": 0.0,
                 "saturated": False,
             }
-        p50 = round(percentile(self._lags_ms, 50.0) or 0.0, 3)
-        p95 = round(percentile(self._lags_ms, 95.0) or 0.0, 3)
-        mx = round(max(self._lags_ms), 3)
+        vals = self._lags_ms.values
+        p50 = round(percentile(vals, 50.0) or 0.0, 3)
+        p95 = round(percentile(vals, 95.0) or 0.0, 3)
+        mx = round(self._max_lag_ms, 3)
         return {
-            "samples": len(self._lags_ms),
+            "samples": self._lags_ms.count,
+            "retained_samples": len(vals),
             "lag_p50_ms": p50,
             "lag_p95_ms": p95,
             "lag_max_ms": mx,

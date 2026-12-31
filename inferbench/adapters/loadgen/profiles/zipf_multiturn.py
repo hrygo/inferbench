@@ -5,11 +5,12 @@ from __future__ import annotations
 import math
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, crc32_session_route
+from inferbench.adapters.loadgen.profiles._common import default_urls
 from inferbench.domain.models import StageSpec
 
 
 def build_zipf_multiturn_requests(spec: StageSpec) -> list[PlannedRequest]:
-    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    urls = default_urls(spec)
     users = max(1, int(spec.extra_params.get("users", 100)))
     alpha = float(spec.extra_params.get("zipf_alpha", 1.0))
     weights = [1.0 / math.pow(i + 1, alpha) for i in range(users)]
@@ -50,6 +51,7 @@ def build_zipf_multiturn_requests(spec: StageSpec) -> list[PlannedRequest]:
                 user_id=user_id,
                 turn_idx=turn,
                 is_cold=(turn == 0),
+                causal_group_key=user_id,
             )
         )
     return requests

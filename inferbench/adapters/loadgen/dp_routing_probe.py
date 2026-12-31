@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -127,6 +128,7 @@ class HttpRoutingProbe:
         timeout_sec: float = 3.0,
         engine: str = "",
         wire_mode: str = "",
+        verify_cross_rank_isolation: bool = False,
     ) -> RoutingProbeResult:
         desc = descriptor_for(engine)
         headers = _auth_headers(api_key)
@@ -182,7 +184,7 @@ class HttpRoutingProbe:
                     wire = str(wire_mode).strip().lower()
                 else:
                     wire = desc.wire_when_multi
-            return RoutingProbeResult(
+            result = RoutingProbeResult(
                 reachable=True,
                 status_code=200,
                 dp_routing_owner=owner,
@@ -194,6 +196,9 @@ class HttpRoutingProbe:
                 warnings=tuple(dp_res.warnings),
                 conflict=bool(dp_res.conflict),
             )
+            if verify_cross_rank_isolation:
+                return self._verify_cross_rank(result, base_url, info, api_key, timeout_sec)
+            return result
         return RoutingProbeResult(
             reachable=False,
             status_code=last_status,
@@ -202,6 +207,122 @@ class HttpRoutingProbe:
             attn_dp_size=1,
             wire_mode="none",
             detection_source="unknown",
+        )
+
+    def _post_probe(
+        self, base_url: str, payload: dict[str, Any], headers: dict[str, str], timeout_sec: float
+    ) -> tuple[int | None, Any]:
+        body = json.dumps(payload).encode("utf-8")
+        if self._request_fn is not None:
+            try:
+                out = self._request_fn(
+                    base_url, "POST", "/v1/chat/completions", headers=headers, body=body, timeout_sec=timeout_sec
+                )
+            except TypeError:
+                return (None, {})
+            except (OSError, TimeoutError, ValueError):
+                return (None, {})
+            if isinstance(out, tuple) and len(out) == 2:
+                status, raw = out
+            elif isinstance(out, tuple) and len(out) >= 3:
+                status, raw = out[0], out[2]
+            else:
+                return (None, {})
+            if isinstance(raw, (dict, list)):
+                return (int(status) if status is not None else None, raw)
+            try:
+                return (int(status) if status is not None else None, json.loads(bytes(raw).decode("utf-8", "replace")))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return (int(status) if status is not None else None, {})
+        status, _h, raw = _http_request(base_url, "POST", "/v1/chat/completions", headers=headers, body=body, timeout_sec=timeout_sec)
+        try:
+            return (status, json.loads(raw.decode("utf-8", "replace")))
+        except (ValueError, AttributeError):
+            return (status, {})
+
+    @staticmethod
+    def _cache_ratio(payload: Any) -> float | None:
+        if not isinstance(payload, dict):
+            return None
+        for container_key in ("meta_info",):
+            sub = payload.get(container_key)
+            if isinstance(sub, dict):
+                merged = dict(payload)
+                merged.update(sub)
+                payload = merged
+                break
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        cached = payload.get("cached_tokens")
+        total = payload.get("prompt_tokens")
+        for key in ("prompt_tokens_details", "input_tokens_details"):
+            details = usage.get(key)
+            if isinstance(details, dict) and cached is None:
+                cached = details.get("cached_tokens")
+        if cached is None:
+            for key in ("cached_tokens", "prompt_cache_hit_tokens"):
+                value = usage.get(key)
+                if value is not None:
+                    cached = value
+                    break
+        if cached is None:
+            value = payload.get("cache_hit_tokens")
+            if value is not None:
+                cached = value
+        if total is None:
+            for key in ("prompt_tokens", "input_tokens"):
+                value = usage.get(key)
+                if value is not None:
+                    total = value
+                    break
+        try:
+            if cached is not None and total not in (None, 0):
+                return float(cached) / float(total)
+            if payload.get("cache_hit_rate") is not None:
+                return float(payload["cache_hit_rate"])
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+        return None
+
+    def _verify_cross_rank(
+        self, base: RoutingProbeResult, base_url: str, info: dict[str, Any], api_key: str, timeout_sec: float
+    ) -> RoutingProbeResult:
+        if base.effective_dp_size < 2 or base.dp_routing_owner != "client_routed":
+            return replace(base, cross_rank_isolation_ok=True, cross_rank_detail="no cross-rank routing applicable")
+        wire = base.wire_mode
+        if wire not in ("json_body", "http_header"):
+            return replace(
+                base, conflict=True, cross_rank_isolation_ok=False,
+                cross_rank_detail=f"cross-rank probe requires explicit client-routed wire, got {wire}",
+                warnings=base.warnings + ("cross-rank isolation not proven",),
+            )
+        model = str(info.get("served_model_name") or info.get("model_path") or info.get("model") or "probe")
+        nonce = f"{time.time_ns()}-{abs(hash(base_url)) % 9973}"
+        prefix = ("cross-rank-isolation-probe " * 48) + nonce
+        ratios: list[float | None] = []
+        for rank in (0, 1, 0):
+            headers = {"Content-Type": "application/json", **_auth_headers(api_key)}
+            payload: dict[str, Any] = {
+                "model": model, "messages": [{"role": "user", "content": prefix}],
+                "max_tokens": 1, "stream": False, "temperature": 0,
+            }
+            if wire == "json_body":
+                payload["routed_dp_rank"] = rank
+            else:
+                headers["X-Data-Parallel-Rank"] = str(rank)
+            status, data = self._post_probe(base_url.rstrip("/"), payload, headers, timeout_sec)
+            if status is None or not (200 <= status < 300):
+                return replace(
+                    base, conflict=True, cross_rank_isolation_ok=False,
+                    cross_rank_detail=f"cross-rank probe inference failed for rank {rank} (status={status})",
+                    warnings=base.warnings + ("cross-rank isolation not proven",),
+                )
+            ratios.append(self._cache_ratio(data))
+        miss, hit = ratios[1], ratios[2]
+        ok = miss is not None and hit is not None and miss < 0.1 and hit >= 0.5
+        detail = f"rank0->rank1 miss={miss} ; rank1->rank0 hit={hit}"
+        return replace(
+            base, conflict=base.conflict or not ok, cross_rank_isolation_ok=ok, cross_rank_detail=detail,
+            warnings=base.warnings if ok else base.warnings + ("cross-rank isolation negative control failed",),
         )
 
     def probe_wire_mode(

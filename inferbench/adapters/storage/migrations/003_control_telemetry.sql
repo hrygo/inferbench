@@ -3,6 +3,16 @@ PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE IF NOT EXISTS telemetry_meta (
+    key TEXT PRIMARY KEY,
+    int_val INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS telemetry_known_nodes (
+    node_id TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS node_runtime_snapshot (
     node_id TEXT PRIMARY KEY,
     ts_ns INTEGER NOT NULL DEFAULT 0,
@@ -48,15 +58,21 @@ CREATE TABLE IF NOT EXISTS node_telemetry_raw (
     engine_running_requests INTEGER,
     engine_kv_cache_usage_pct REAL,
     engine_prompt_tokens_total INTEGER,
+    engine_generation_tokens_total INTEGER,
     engine_cached_tokens_total INTEGER,
     engine_hicache_host_used_tokens INTEGER,
     engine_hicache_load_back_tokens_total INTEGER,
     engine_queue_time_avg_ms REAL,
     engine_prefill_time_avg_ms REAL,
     engine_decode_time_avg_ms REAL,
+    engine_ttft_sum_s REAL,
+    engine_ttft_count INTEGER,
+    engine_tpot_sum_s REAL,
+    engine_tpot_count INTEGER,
     collector_status TEXT NOT NULL DEFAULT 'ok',
     collector_error TEXT NOT NULL DEFAULT '',
     cards_json TEXT NOT NULL DEFAULT '[]',
+    per_instance_json TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (node_id, ts_ns)
 ) WITHOUT ROWID;
 
@@ -65,6 +81,12 @@ CREATE INDEX IF NOT EXISTS idx_node_telemetry_raw_run
     WHERE run_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_node_telemetry_raw_ts
     ON node_telemetry_raw(ts_ns);
+CREATE INDEX IF NOT EXISTS idx_node_telemetry_raw_idle_ts
+    ON node_telemetry_raw(ts_ns)
+    WHERE run_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_node_telemetry_raw_exp_ts
+    ON node_telemetry_raw(ts_ns)
+    WHERE run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS node_telemetry_rollup (
     granularity TEXT NOT NULL,
@@ -93,6 +115,10 @@ CREATE TABLE IF NOT EXISTS node_telemetry_rollup (
     engine_running_requests_avg REAL,
     engine_running_requests_max INTEGER,
     engine_retracted_delta INTEGER NOT NULL DEFAULT 0,
+    engine_prompt_tokens_delta INTEGER,
+    engine_generation_tokens_delta INTEGER,
+    engine_output_tok_s_avg REAL,
+    engine_output_tok_s_max REAL,
     error_samples INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (granularity, node_id, bucket_ts_ns)
 ) WITHOUT ROWID;

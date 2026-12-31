@@ -1,3 +1,4 @@
 interface:
-  display_name: "InferBench 离线分析"
-  short_description: "证据仓入库、Vault 净化、S0/500 题智能判分/TP4 离线分析与 v2 摘要发布"
+  display_name: "InferBench 离线分析与证据仓"
+  short_description: "mirror.v2 证据入库、500 题判分、TP4 分诊与 ≤16 KiB v2 摘要发布"
+  default_prompt: "校验并分析离线镜像归档，按需执行证据仓入库或 v2 摘要 dry-run 导出。"

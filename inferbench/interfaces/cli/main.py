@@ -19,13 +19,17 @@ from inferbench.adapters.loadgen.external.toolchain import (
     TOOL_RUNTIME_PYTHON_VERSION,
     ExternalToolchain,
 )
+from inferbench.adapters.packaging.artifact_profiles import ARTIFACT_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
-from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
+from inferbench.interfaces.cli.cmd_mirror import register_mirror_subparsers
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
+from inferbench.interfaces.cli.cmd_skills import register_skills_subparsers
+from inferbench.interfaces.cli.cmd_storage import register_storage_subparsers
+from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -82,21 +86,28 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     users_file_path = Path(token_file) if token_file else (Path(args.state_dir) / "users.json")
+    is_offline = bool(getattr(args, "offline", False))
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
         user_tokens=user_tokens,
         users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
-        auto_start_fleet_observer=True,
+        runtime_mode="offline" if is_offline else "online",
+        auto_start_fleet_observer=not is_offline,
+        auto_start_study_gate_watcher=not is_offline,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
-    if reconciled or reconciled_exports:
+    svc.recover_mirror_zombie_tasks()
+    recovered_arms = svc.recover_study_arm_executions()
+    reconciled_upgrades = svc.reconcile_orphaned_upgrade_rollouts()
+    if reconciled or reconciled_exports or recovered_arms or reconciled_upgrades:
         print(
             f"Reconciled {len(reconciled)} orphaned job(s) and "
-            f"{len(reconciled_exports)} export(s) after restart",
+            f"{len(reconciled_exports)} export(s), {recovered_arms} Study arm execution(s), "
+            f"and {len(reconciled_upgrades)} upgrade rollout(s) after restart",
             file=sys.stderr,
         )
     skills_dir = str(getattr(args, "skills_dir", "") or "").strip()
@@ -145,7 +156,19 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
         allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
+        telemetry_idle_interval_sec=float(
+            getattr(
+                args,
+                "telemetry_idle_interval",
+                os.environ.get("INFERBENCH_TELEMETRY_IDLE_INTERVAL_SEC", "15.0"),
+            )
+        ),
         auto_start_sampler=not bool(args.no_auto_sampler),
+        control_url=control_url,
+        install_root=getattr(args, "install_root", "") or None,
+        env_dir=getattr(args, "env_dir", "") or None,
+        service_manager=str(getattr(args, "service_manager", "") or "auto"),
+        is_control_host=bool(getattr(args, "is_control_host", False)),
     )
     registrar: ControlPlaneRegistrar | None = None
     if control_url:
@@ -161,6 +184,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
             interval_sec=float(args.heartbeat_interval),
             telemetry_snapshot_fn=svc.latest_telemetry,
             sampler_status_fn=svc.get_telemetry_sampler_status,
+            upgrade_status_fn=svc.get_upgrade_summary,
         )
     app = create_agent_fastapi_app(svc, registrar=registrar)
     try:
@@ -207,11 +231,11 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
 def _cmd_export(args: argparse.Namespace) -> int:
     svc = ControlPlaneService(state_dir=Path(args.state_dir))
     payload = {
+        "mode": "experiments" if (args.experiment_id or []) else "recent_or_all",
         "experiment_ids": args.experiment_id or [],
         "node_ids": args.node_id or [],
-        "include_handback_compat": not args.no_compat,
     }
-    res = svc.create_export(payload, actor=ActorKind(args.actor))
+    res = svc.create_mirror_export(payload, actor=ActorKind(args.actor))
     _print_json(res)
     return 0
 
@@ -297,8 +321,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, external_tool_manifest
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
-    from inferbench.interfaces.cli.control_client import (  # noqa: PLC0415
-        ControlPlaneHttpClient,
+    from inferbench.interfaces.cli.client_env import (  # noqa: PLC0415
+        MinimalControlClient,
         load_client_env,
         resolve_default_client_env_path,
     )
@@ -378,10 +402,26 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             contract_tools = 0
     skills_root = Path(file_env.get("INFERBENCH_SKILLS_DIR") or (Path(__file__).resolve().parents[3] / ".agents" / "skills"))
     skill_names = sorted(p.name for p in skills_root.glob("inferbench-*") if (p / "SKILL.md").is_file()) if skills_root.is_dir() else []
+    skills_detail: dict[str, object] = {
+        "tool_contract_count": contract_tools,
+        "skills_dir": str(skills_root),
+        "skills": skill_names,
+    }
+    local_manifest_path = skills_root / "manifest.json"
+    if local_manifest_path.is_file():
+        try:
+            local_manifest = json.loads(local_manifest_path.read_text(encoding="utf-8"))
+            if isinstance(local_manifest, dict):
+                if local_manifest.get("version"):
+                    skills_detail["manifest_version"] = local_manifest["version"]
+                if local_manifest.get("content_sha256"):
+                    skills_detail["content_sha256"] = local_manifest["content_sha256"]
+        except Exception:
+            pass
     add_check(
         "skills_and_contract",
         "PASS" if contract_tools >= 16 and len(skill_names) >= 4 else "WARN",
-        {"tool_contract_count": contract_tools, "skills_dir": str(skills_root), "skills": skill_names},
+        skills_detail,
     )
 
     manifest = external_tool_manifest()
@@ -395,7 +435,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     if resolved_url:
         try:
-            client = ControlPlaneHttpClient(
+            client = MinimalControlClient(
                 base_url=resolved_url,
                 cluster_token=resolved_token,
                 actor="human",
@@ -456,6 +496,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_SYNC_INTERVAL_SEC", "15.0")),
     )
+    p_ctrl.add_argument(
+        "--offline",
+        action="store_true",
+        default=os.environ.get("INFERBENCH_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"},
+        help="Start control plane in offline analysis workbench mode (disables active polling)",
+    )
     p_ctrl.set_defaults(func=_cmd_serve_control)
 
     p_agent = sub.add_parser("serve-agent", aliases=["agent"], help="Start compute-node inferbench-agent HTTP server")
@@ -470,6 +516,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_agent.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
     p_agent.add_argument("--control-url", default=os.environ.get("INFERBENCH_CONTROL_URL", ""))
     p_agent.add_argument("--host-ip", default=os.environ.get("INFERBENCH_HOST_IP", ""))
+    p_agent.add_argument(
+        "--install-root",
+        default=os.environ.get("INFERBENCH_INSTALL_ROOT", ""),
+        help="Installed InferBench release root (default: INFERBENCH_INSTALL_ROOT or /opt/inferbench)",
+    )
+    p_agent.add_argument(
+        "--env-dir",
+        default=os.environ.get("INFERBENCH_ENV_DIR", ""),
+        help="Runtime environment directory (default: INFERBENCH_ENV_DIR or /etc/inferbench)",
+    )
+    p_agent.add_argument(
+        "--service-manager",
+        default=os.environ.get("INFERBENCH_SERVICE_MANAGER", "auto"),
+        help="Service manager used for detached self-upgrade (auto|systemd|process|none)",
+    )
+    p_agent.add_argument(
+        "--is-control-host",
+        action="store_true",
+        default=os.environ.get("INFERBENCH_IS_CONTROL_HOST", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        help="Mark this Agent as co-located with the control plane (excluded from OTA)",
+    )
     p_agent.add_argument("--heartbeat-interval", type=float, default=15.0)
     p_agent.add_argument(
         "--allow-remote-metrics-urls",
@@ -489,6 +557,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--telemetry-interval",
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_INTERVAL_SEC", "5.0")),
+    )
+    p_agent.add_argument(
+        "--telemetry-idle-interval",
+        type=float,
+        default=float(os.environ.get("INFERBENCH_TELEMETRY_IDLE_INTERVAL_SEC", "15.0")),
+        help="Adaptive telemetry sampling interval (sec) when idle (0 or equal to --telemetry-interval disables throttling)",
     )
     p_agent.add_argument("--no-auto-sampler", action="store_true")
     p_agent.set_defaults(func=_cmd_serve_agent)
@@ -573,6 +647,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_kit.add_argument("--tool-python-version", default=TOOL_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--allow-sdist", action="store_true")
     p_kit.add_argument(
+        "--artifact-profile",
+        choices=tuple(ARTIFACT_PROFILES),
+        default="offline-kit",
+        help=(
+            "Output profile. Default offline-kit preserves local kit builds; release installers "
+            "use --artifact-profile installer and must embed the opposite-architecture full agent "
+            "archive via --embedded-agent-archive."
+        ),
+    )
+    p_kit.add_argument(
+        "--embedded-agent-archive",
+        action="append",
+        default=[],
+        metavar="ARCH=PATH",
+        help=(
+            "Complete canonical agent archive to embed for another supported architecture; "
+            "repeat for each opposite architecture of the installer profile"
+        ),
+    )
+    p_kit.add_argument(
         "--emit-role-archives",
         action="store_true",
         help=(
@@ -629,8 +723,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.set_defaults(func=_cmd_init_spec)
 
     register_atoms_subparsers(sub)
-    register_api_subparser(sub)
+    register_study_subparsers(sub)
+    register_mirror_subparsers(sub)
+    register_storage_subparsers(sub)
     register_setup_subparser(sub)
+    register_skills_subparsers(sub)
 
     return parser
 

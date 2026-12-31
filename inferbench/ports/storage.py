@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
@@ -19,6 +19,7 @@ from inferbench.domain.models import (
     TelemetrySample,
 )
 from inferbench.domain.observability import ObservabilityEvent, RunProgressSample
+from inferbench.domain.upgrade import UpgradeNodeTask, UpgradeRollout
 
 
 class NodeRepoPort(Protocol):
@@ -28,14 +29,49 @@ class NodeRepoPort(Protocol):
     def get_node(self, node_id: str) -> Node | None: ...
     def list_nodes(self) -> list[Node]: ...
     def delete_node(self, node_id: str) -> bool: ...
+    def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool: ...
+    def release_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool: ...
+
+
+class UpgradeRepoPort(Protocol):
+    """Persistent OTA rollout batches and node attempts."""
+
+    def create_upgrade_rollout(
+        self,
+        rollout: UpgradeRollout,
+        tasks: Iterable[UpgradeNodeTask],
+    ) -> UpgradeRollout: ...
+    def get_upgrade_rollout(self, rollout_id: str) -> UpgradeRollout | None: ...
+    def get_upgrade_rollout_by_idempotency_key(self, key: str) -> UpgradeRollout | None: ...
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> list[UpgradeRollout]: ...
+    def list_upgrade_rollouts_by_status(self, statuses: Iterable[str]) -> list[UpgradeRollout]: ...
+    def update_upgrade_rollout(
+        self,
+        rollout_id: str,
+        *,
+        status: str | None = None,
+        updated_at: str,
+        finished_at: str | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> UpgradeRollout: ...
+    def list_upgrade_node_tasks(self, rollout_id: str) -> list[UpgradeNodeTask]: ...
+    def get_upgrade_node_task(self, rollout_id: str, node_id: str) -> UpgradeNodeTask | None: ...
+    def upsert_upgrade_node_task(self, task: UpgradeNodeTask) -> UpgradeNodeTask: ...
+    def find_active_upgrade_rollout_for_node(self, node_id: str) -> UpgradeRollout | None: ...
 
 
 class ExperimentPlanRepoPort(Protocol):
     """Experiment lifecycle and immutable plan persistence."""
 
     def create_experiment(self, exp: Experiment, plan: ExperimentPlan) -> Experiment: ...
+    def append_plan(self, plan: ExperimentPlan, *, expected_experiment_version: int) -> ExperimentPlan: ...
     def get_experiment(self, experiment_id: str) -> Experiment | None: ...
-    def list_experiments(self, *, status: ExperimentStatus | None = None) -> list[Experiment]: ...
+    def list_experiments(
+        self,
+        *,
+        status: ExperimentStatus | None = None,
+        origin: str | None = None,
+    ) -> list[Experiment]: ...
     def get_latest_plan(self, experiment_id: str) -> ExperimentPlan | None: ...
     def transition_experiment(
         self,
@@ -72,6 +108,11 @@ class RunRepoPort(Protocol):
 
     def upsert_run_stage(self, stage: RunStage) -> RunStage: ...
     def list_run_stages(self, run_id: str) -> list[RunStage]: ...
+    def list_run_ids_by_nodes(
+        self,
+        run_ids: tuple[str, ...],
+        node_ids: tuple[str, ...],
+    ) -> set[str]: ...
 
 
 class LeaseRepoPort(Protocol):
@@ -153,6 +194,7 @@ class TopologyRepoPort(Protocol):
 
 class ExperimentRepoPort(
     NodeRepoPort,
+    UpgradeRepoPort,
     ExperimentPlanRepoPort,
     RunRepoPort,
     LeaseRepoPort,
@@ -236,6 +278,11 @@ class NodeTelemetryRepoPort(Protocol):
         health_summary: Mapping[str, Any] | None = None,
     ) -> None: ...
 
+    def upsert_node_snapshots_batch(
+        self,
+        items: Sequence[Mapping[str, Any]],
+    ) -> int: ...
+
     def get_node_snapshot(self, node_id: str) -> dict[str, Any] | None: ...
 
     def list_node_snapshots(self) -> list[dict[str, Any]]: ...
@@ -315,3 +362,32 @@ class TelemetryStorePort(
     Protocol,
 ):
     """Composite control-plane time-series store for fleet & experiment observability."""
+
+    def close(self) -> None: ...
+
+
+class StorageLifecycleRepoPort(Protocol):
+    """Read/update metadata boundary for control-plane local file artifact lifecycle GC."""
+
+    def list_known_node_identities(self) -> list[tuple[str, str]]: ...
+
+    def collect_protected_runs(
+        self,
+        *,
+        now_iso: str,
+        extra_export_scopes: Sequence[Mapping[str, Any]] = (),
+    ) -> tuple[Any, bool]: ...
+
+    def list_local_run_records(self) -> list[dict[str, Any]]: ...
+
+    def list_export_records(self) -> list[dict[str, Any]]: ...
+
+    def mark_export_expired(
+        self,
+        export_id: str,
+        *,
+        now_iso: str,
+        reason: str = "retention_expired",
+    ) -> dict[str, Any] | None: ...
+
+    def list_active_stage_references(self, *, now_iso: str) -> dict[str, set[str]]: ...

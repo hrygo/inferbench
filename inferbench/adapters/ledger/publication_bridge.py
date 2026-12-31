@@ -14,6 +14,24 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from inferbench.adapters.ledger.study_adoption import (
+    PublishResult as PublishResult,
+)
+from inferbench.adapters.ledger.study_adoption import (
+    build_study_adoption_document as build_study_adoption_document,
+)
+from inferbench.adapters.ledger.study_adoption import (
+    clear_study_publication_receipts as clear_study_publication_receipts,
+)
+from inferbench.adapters.ledger.study_adoption import (
+    publish_study_adoption as publish_study_adoption,
+)
+from inferbench.adapters.ledger.study_adoption import (
+    publish_study_rollback as publish_study_rollback,
+)
+from inferbench.adapters.ledger.study_adoption import (
+    rollback_study_adoption as rollback_study_adoption,
+)
 from inferbench.adapters.storage.evidence_vault import (
     contains_internal_identifier,
     contains_sensitive_material,
@@ -36,21 +54,58 @@ _QUALITY_VERDICTS = frozenset({"PASS", "EQUIVALENT", "WARN", "FAIL", "INCONCLUSI
 _RELIABILITY = frozenset({"reliable", "buffered_distorted", "insufficient"})
 COMPARISON_MIN_SAMPLES = 8
 
-_TOP_KEYS = frozenset({
-    "contract_version", "producer", "publication_id", "campaign_id", "summary_revision",
-    "supersedes_summary_sha256", "dedupe_key", "week_code", "resource_id", "stage",
-    "baseline_spec_summary", "candidate_spec_summary", "comparisons", "quality_results",
-    "technical_gate", "risk_flags", "references", "document_sha256",
-})
+_TOP_KEYS = frozenset(
+    {
+        "contract_version",
+        "producer",
+        "publication_id",
+        "campaign_id",
+        "summary_revision",
+        "supersedes_summary_sha256",
+        "dedupe_key",
+        "week_code",
+        "resource_id",
+        "stage",
+        "baseline_spec_summary",
+        "candidate_spec_summary",
+        "comparisons",
+        "quality_results",
+        "technical_gate",
+        "risk_flags",
+        "references",
+        "document_sha256",
+    }
+)
 _SPEC_KEYS = frozenset({"arm_code", "round_uids", "engine", "topology", "server_code"})
-_COMPARISON_KEYS = frozenset({
-    "metric_code", "scenario_key", "unit", "aggregation", "baseline", "candidate", "delta",
-    "delta_pct", "baseline_n", "candidate_n", "reliability", "evidence_refs",
-})
-_QUALITY_KEYS = frozenset({
-    "suite_code", "scorer_version", "total_count", "http_ok_count", "passed_count", "pass_rate",
-    "verdict", "threshold_policy_version", "evidence_ref",
-})
+_COMPARISON_KEYS = frozenset(
+    {
+        "metric_code",
+        "scenario_key",
+        "unit",
+        "aggregation",
+        "baseline",
+        "candidate",
+        "delta",
+        "delta_pct",
+        "baseline_n",
+        "candidate_n",
+        "reliability",
+        "evidence_refs",
+    }
+)
+_QUALITY_KEYS = frozenset(
+    {
+        "suite_code",
+        "scorer_version",
+        "total_count",
+        "http_ok_count",
+        "passed_count",
+        "pass_rate",
+        "verdict",
+        "threshold_policy_version",
+        "evidence_ref",
+    }
+)
 _EMBEDDED_PATH_RE = re.compile(
     r"(?i)(?:file://|(?<![\w:</])(?:~?/|\.\.?/|[A-Za-z]:\\|(?:var|Users|home|tmp|private|mnt|opt)/)[^\s\"']+)"
 )
@@ -93,9 +148,7 @@ def _local_path(value: Any, path: str = "$") -> list[str]:
             out.extend(_local_path(item, f"{path}[{index}]"))
         return out
     if isinstance(value, str) and (
-        value.startswith("/")
-        or value.startswith("var/")
-        or bool(_EMBEDDED_PATH_RE.search(value))
+        value.startswith("/") or value.startswith("var/") or bool(_EMBEDDED_PATH_RE.search(value))
     ):
         return [f"LOCAL_PATH_FORBIDDEN:{path}"]
     return []
@@ -109,7 +162,9 @@ def validate_publication_document(document: Any) -> list[str]:
     if document.get("contract_version") != CONTRACT_VERSION:
         errors.append("CONTRACT_VERSION_UNSUPPORTED")
     producer = document.get("producer")
-    errors.extend(_unknown_fields(producer, frozenset({"instance_id", "warehouse_schema_version", "generated_at"}), "producer"))
+    errors.extend(
+        _unknown_fields(producer, frozenset({"instance_id", "warehouse_schema_version", "generated_at"}), "producer")
+    )
     if not isinstance(producer, Mapping):
         errors.append("INVALID_PRODUCER")
     else:
@@ -138,7 +193,11 @@ def validate_publication_document(document: Any) -> list[str]:
             if not isinstance(spec.get("arm_code"), str) or not spec.get("arm_code"):
                 errors.append(f"INVALID_{key.upper()}_ARM_CODE")
             round_uids = spec.get("round_uids")
-            if not isinstance(round_uids, list) or not round_uids or not all(isinstance(x, str) and _HEX_RE.fullmatch(x) for x in round_uids):
+            if (
+                not isinstance(round_uids, list)
+                or not round_uids
+                or not all(isinstance(x, str) and _HEX_RE.fullmatch(x) for x in round_uids)
+            ):
                 errors.append(f"INVALID_{key.upper()}_ROUND_UIDS")
             for field in ("engine", "topology", "server_code"):
                 if not isinstance(spec.get(field), str) or not spec.get(field):
@@ -180,7 +239,11 @@ def validate_publication_document(document: Any) -> list[str]:
             if item.get("reliability") != "reliable" and item.get("delta_pct") is not None:
                 errors.append(f"NON_RELIABLE_DELTA_PCT:{path}")
             refs = item.get("evidence_refs")
-            if not isinstance(refs, list) or not refs or not all(isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in refs):
+            if (
+                not isinstance(refs, list)
+                or not refs
+                or not all(isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in refs)
+            ):
                 errors.append(f"INVALID_EVIDENCE_REFS:{path}")
 
     quality = document.get("quality_results")
@@ -248,7 +311,9 @@ def validate_publication_document(document: Any) -> list[str]:
     else:
         for index, risk in enumerate(risks):
             path = f"risk_flags[{index}]"
-            errors.extend(_unknown_fields(risk, frozenset({"severity", "code", "summary", "blocking", "evidence_ref"}), path))
+            errors.extend(
+                _unknown_fields(risk, frozenset({"severity", "code", "summary", "blocking", "evidence_ref"}), path)
+            )
             if isinstance(risk, Mapping) and (
                 risk.get("severity") not in {"P0", "P1", "P2", "P3"}
                 or not isinstance(risk.get("code"), str)
@@ -265,7 +330,9 @@ def validate_publication_document(document: Any) -> list[str]:
         if not isinstance(report_sha, str) or (report_sha and not _HEX_RE.fullmatch(report_sha)):
             errors.append("INVALID_REPORT_ARTIFACT_SHA256")
         evidence_refs = refs.get("evidence_refs")
-        if not isinstance(evidence_refs, list) or not all(isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in evidence_refs):
+        if not isinstance(evidence_refs, list) or not all(
+            isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in evidence_refs
+        ):
             errors.append("INVALID_REFERENCES_EVIDENCE_REFS")
     declared = document.get("document_sha256")
     if not isinstance(declared, str) or not _HEX_RE.fullmatch(declared):
@@ -305,7 +372,11 @@ def _arm_spec(arm: Mapping[str, Any], warehouse: SqliteEvidenceWarehouse) -> dic
     topology = f"TP{first.get('tp_size') or 1}/DP{first.get('dp_size') or 1}/EP{first.get('ep_size') or 1}/PP{first.get('pp_size') or 1}"
     if first.get("speculative_algorithm"):
         block_size = first.get("speculative_block_size")
-        spec_label = f"{first['speculative_algorithm']}(b={block_size})" if block_size is not None else str(first["speculative_algorithm"])
+        spec_label = (
+            f"{first['speculative_algorithm']}(b={block_size})"
+            if block_size is not None
+            else str(first["speculative_algorithm"])
+        )
         topology += f" + {spec_label}"
     server_code = str(first.get("server_code") or "unknown")
     return {
@@ -367,7 +438,11 @@ def build_revision_publication(
             raise PublicationIncomplete("DQ-3_TPOT_RELIABILITY: PASS publication requires reliable TPOT evidence")
 
     comparisons: list[dict[str, Any]] = []
-    metrics = (("output_tps", "wall_tps", "tok/s", "mean"), ("ttft_p95_ms", "ttft_p95_ms", "ms", "p95"), ("tpot_p95_ms", "tpot_p95_ms", "ms", "p95"))
+    metrics = (
+        ("output_tps", "wall_tps", "tok/s", "mean"),
+        ("ttft_p95_ms", "ttft_p95_ms", "ms", "p95"),
+        ("tpot_p95_ms", "tpot_p95_ms", "ms", "p95"),
+    )
     min_n = max(COMPARISON_MIN_SAMPLES, int(min_sample_n))
     for scenario in sorted(set(baseline_perf) & set(candidate_perf)):
         base_row = baseline_perf[scenario]
@@ -387,17 +462,19 @@ def build_revision_publication(
             reliability = "reliable"
             if metric_code.startswith("tpot"):
                 values = {str(base_row.get("tpot_reliability")), str(cand_row.get("tpot_reliability"))}
-                reliability = "reliable" if values == {"reliable"} else ("buffered_distorted" if "buffered_distorted" in values else "insufficient")
+                reliability = (
+                    "reliable"
+                    if values == {"reliable"}
+                    else ("buffered_distorted" if "buffered_distorted" in values else "insufficient")
+                )
             if not sample_sufficient and reliability == "reliable":
                 reliability = "insufficient"
             base_num, cand_num = float(base_value), float(cand_value)
             delta = round(cand_num - base_num, 6)
-            delta_pct = (
-                None
-                if reliability != "reliable" or base_num == 0
-                else round(delta / base_num * 100.0, 4)
+            delta_pct = None if reliability != "reliable" or base_num == 0 else round(delta / base_num * 100.0, 4)
+            refs = sorted(
+                {_ref(str(base_row["source_artifact_sha256"])), _ref(str(cand_row["source_artifact_sha256"]))}
             )
-            refs = sorted({_ref(str(base_row["source_artifact_sha256"])), _ref(str(cand_row["source_artifact_sha256"]))})
             comparisons.append(
                 {
                     "metric_code": metric_code,
@@ -430,17 +507,19 @@ def build_revision_publication(
             digest = str(row["source_artifact_sha256"])
             evidence_shas.add(digest)
             verdict = "WARN" if str(row["verdict"]) == "CONDITIONAL" else str(row["verdict"])
-            quality_results.append({
-                "suite_code": str(row["suite_name"]),
-                "scorer_version": str(row["scorer_version"]),
-                "total_count": int(row["total_count"]),
-                "http_ok_count": int(row["http_ok_count"]),
-                "passed_count": int(row["passed_count"]),
-                "pass_rate": row.get("pass_rate"),
-                "verdict": verdict,
-                "threshold_policy_version": str(row["threshold_policy_version"]),
-                "evidence_ref": _ref(digest),
-            })
+            quality_results.append(
+                {
+                    "suite_code": str(row["suite_name"]),
+                    "scorer_version": str(row["scorer_version"]),
+                    "total_count": int(row["total_count"]),
+                    "http_ok_count": int(row["http_ok_count"]),
+                    "passed_count": int(row["passed_count"]),
+                    "pass_rate": row.get("pass_rate"),
+                    "verdict": verdict,
+                    "threshold_policy_version": str(row["threshold_policy_version"]),
+                    "evidence_ref": _ref(digest),
+                }
+            )
     for item in comparisons:
         for value in item["evidence_refs"]:
             evidence_shas.add(value.removeprefix("sha256:"))
@@ -451,7 +530,13 @@ def build_revision_publication(
         if not isinstance(finding, dict):
             continue
         severity = str(finding.get("severity") or "P2")
-        findings.append({"code": str(finding.get("code") or "UNCLASSIFIED"), "severity": severity, "blocking": bool(finding.get("blocking"))})
+        findings.append(
+            {
+                "code": str(finding.get("code") or "UNCLASSIFIED"),
+                "severity": severity,
+                "blocking": bool(finding.get("blocking")),
+            }
+        )
         if findings[-1]["blocking"] or severity in {"P0", "P1"}:
             ref = next(iter(sorted(evidence_shas)), "0" * 64)
             risks.append(

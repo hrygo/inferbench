@@ -113,6 +113,7 @@ def build_router_session_affinity_requests(spec: StageSpec) -> list[PlannedReque
         }
         if turn_pause_ms > 0:
             req_extra["turn_pause_ms"] = turn_pause_ms
+            req_extra["tool_pause_ms"] = turn_pause_ms
 
         requests.append(
             PlannedRequest(
@@ -124,6 +125,7 @@ def build_router_session_affinity_requests(spec: StageSpec) -> list[PlannedReque
                 user_id=user_id,
                 turn_idx=turn_idx,
                 is_cold=is_cold,
+                causal_group_key=session_group,
                 extra=req_extra,
             )
         )

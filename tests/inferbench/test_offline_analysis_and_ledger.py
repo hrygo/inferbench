@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from inferbench.adapters.export import ExportScope, HandbackV2Exporter
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.adapters.storage import LocalArtifactStore, SqliteExperimentRepo
 from inferbench.domain import (
@@ -73,8 +73,8 @@ class TestOfflineAnalysisAndLedger(unittest.TestCase):
             ended_at="2026-12-19T12:02:00Z",
         )
         repo.create_run(run)
-        archive, _ = HandbackV2Exporter(repo, arts).export_to_tar(
-            ExportScope(experiment_ids=("exp_offline",)), output_dir=root / "exports"
+        archive, _ = MirrorExporter(repo, artifact_root=arts._root).export_to_tar(
+            MirrorExportScope(mode="experiments", experiment_ids=("exp_offline",)), output_dir=root / "exports"
         )
         return archive
 

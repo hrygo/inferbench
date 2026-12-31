@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlunparse
 
 from inferbench import PROTOCOL_VERSION
@@ -26,12 +26,55 @@ __all__ = ["HttpNodeClient", "NodeTransportError"]
 class HttpNodeClient:
     """Talks to inferbench-agent over HTTP with X-Cluster-Token and X-Protocol-Version."""
 
-    def __init__(self, *, cluster_token: str, timeout_sec: float = 15.0) -> None:
+    def __init__(
+        self,
+        *,
+        cluster_token: str,
+        timeout_sec: float = 15.0,
+        token_resolver: Any | None = None,
+    ) -> None:
         self._token = cluster_token
         self._timeout = timeout_sec
+        self._token_resolver = token_resolver
+
+    def set_token_resolver(self, resolver: Any | None) -> None:
+        self._token_resolver = resolver
+
+    def _token_for(self, node: Node) -> str:
+        if self._token_resolver is not None:
+            resolved = self._token_resolver(node.node_id)
+            if resolved:
+                return str(resolved)
+        return self._token
 
     def _base_url(self, node: Node, path: str) -> str:
         return urlunparse(("http", f"{node.host_ip}:{node.agent_port}", path, "", "", ""))
+
+    @staticmethod
+    def _extract_http_error_detail(exc: urllib.error.HTTPError, *, max_chars: int = 300) -> str:
+        try:
+            raw = exc.read()
+        except Exception:
+            return ""
+        if not raw:
+            return ""
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                detail = parsed.get("detail")
+                if detail is None and isinstance(parsed.get("error"), dict):
+                    detail = parsed["error"].get("message")
+                if isinstance(detail, str) and detail.strip():
+                    text = detail.strip()
+                elif detail is not None:
+                    text = json.dumps(detail, ensure_ascii=False)
+        except Exception:
+            pass
+        text = " ".join(text.split())
+        return text[:max_chars] + ("..." if len(text) > max_chars else "")
 
     def _request_json(
         self,
@@ -39,26 +82,57 @@ class HttpNodeClient:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        timeout_override: float | None = None,
     ) -> dict[str, Any]:
         url = self._base_url(node, path)
         headers = {
-            "X-Cluster-Token": self._token,
+            "X-Cluster-Token": self._token_for(node),
             "X-Protocol-Version": PROTOCOL_VERSION,
             "Content-Type": "application/json",
         }
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        eff_timeout = max(1.0, float(timeout_override)) if timeout_override is not None else self._timeout
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=eff_timeout) as resp:  # noqa: S310
                 body = resp.read().decode("utf-8", errors="replace")
                 return json.loads(body) if body.strip() else {}
         except urllib.error.HTTPError as exc:
             retryable = exc.code >= 500 or exc.code == 429
+            try:
+                raw_body = exc.read().decode("utf-8", errors="replace")
+                parsed = json.loads(raw_body) if raw_body.strip() else {}
+            except Exception:
+                raw_body = ""
+                parsed = {}
+            code = f"AGENT_HTTP_{exc.code}"
+            detail: Any = None
+            if isinstance(parsed, dict):
+                error = parsed.get("error")
+                if isinstance(error, dict):
+                    code = str(error.get("code") or code)
+                    detail = error.get("message") or detail
+                code = str(parsed.get("code") or code)
+                if parsed.get("message"):
+                    detail = parsed["message"]
+                elif detail is None:
+                    detail = parsed.get("detail")
+            if detail is None and raw_body.strip():
+                detail = raw_body
+            if isinstance(detail, str):
+                detail = " ".join(detail.split())[:300]
+            elif detail is not None:
+                detail = json.dumps(detail, ensure_ascii=False)
+            msg = f"Node {node.node_id} returned HTTP {exc.code} on {path}"
+            if detail:
+                msg = f"{msg}: {detail}"
             raise NodeTransportError(
                 ErrorEnvelope(
                     layer=ErrorLayer.NODE_AGENT,
-                    code=f"AGENT_HTTP_{exc.code}",
-                    message=f"Node {node.node_id} returned HTTP {exc.code} on {path}",
+                    code=code,
+                    message=msg,
                     retryable=retryable,
                     hint="Check inferbench-agent logs and cluster token.",
                 )
@@ -77,13 +151,27 @@ class HttpNodeClient:
     def _request_bytes(self, node: Node, method: str, path: str) -> bytes:
         url = self._base_url(node, path)
         headers = {
-            "X-Cluster-Token": self._token,
+            "X-Cluster-Token": self._token_for(node),
             "X-Protocol-Version": PROTOCOL_VERSION,
         }
         req = urllib.request.Request(url, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=max(self._timeout, 60.0)) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=max(self._timeout, 60.0)) as resp:  # noqa: S310
                 return resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = self._extract_http_error_detail(exc)
+            msg = f"Node {node.node_id} preflight returned HTTP {exc.code}"
+            if detail:
+                msg = f"{msg}: {detail}"
+            raise NodeTransportError(
+                ErrorEnvelope(
+                    layer=ErrorLayer.NODE_AGENT,
+                    code=f"AGENT_HTTP_{exc.code}",
+                    message=msg,
+                    retryable=exc.code >= 500 or exc.code == 429,
+                )
+            ) from exc
         except Exception as exc:
             raise NodeTransportError(
                 ErrorEnvelope(
@@ -174,6 +262,12 @@ class HttpNodeClient:
         suffix = "?refresh=true" if refresh else "?refresh=false"
         return self._request_json(node, "GET", f"/v1/topology{suffix}")
 
+    def start_self_upgrade(self, node: Node, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return self._request_json(node, "POST", "/v1/self-upgrade", dict(payload))
+
+    def get_self_upgrade_status(self, node: Node) -> dict[str, Any]:
+        return self._request_json(node, "GET", "/v1/self-upgrade/status")
+
     def telemetry_history(
         self,
         node: Node,
@@ -195,11 +289,14 @@ class HttpNodeClient:
         node: Node,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if interval_sec is not None:
             payload["interval_sec"] = float(interval_sec)
+        if idle_interval_sec is not None:
+            payload["idle_interval_sec"] = float(idle_interval_sec)
         if metrics_urls is not None:
             payload["metrics_urls"] = list(metrics_urls)
         return self._request_json(node, "POST", "/v1/telemetry/sampler/start", payload)
@@ -228,3 +325,26 @@ class HttpNodeClient:
     def stop_local_bench(self, node: Node, *, job_id: str) -> bool:
         d = self._request_json(node, "POST", f"/v1/bench/{job_id}/stop")
         return bool(d.get("stopped", False))
+
+    def flush_engine_cache(
+        self,
+        node: Node,
+        *,
+        target_urls: tuple[str, ...],
+        engine_hint: str = "",
+        verify_metrics: bool = True,
+        timeout_sec: float = 30.0,
+    ) -> dict[str, Any]:
+        eff_timeout = max(self._timeout, float(timeout_sec) * max(1, len(target_urls)) + 10.0)
+        return self._request_json(
+            node,
+            "POST",
+            "/v1/engine/flush-cache",
+            {
+                "target_urls": list(target_urls),
+                "engine_hint": str(engine_hint or ""),
+                "verify_metrics": bool(verify_metrics),
+                "timeout_sec": float(timeout_sec),
+            },
+            timeout_override=eff_timeout,
+        )

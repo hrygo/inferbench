@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS experiments (
     description TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT 'human',
     owner_name TEXT NOT NULL DEFAULT '',
+    origin TEXT NOT NULL DEFAULT 'local',
+    import_meta_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'DRAFT',
     resource_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,

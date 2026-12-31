@@ -312,11 +312,10 @@ class RouterSessionAffinityTest(unittest.TestCase):
         self.assertEqual(d["routing_overrides"]["session_id_header"], CUSTOM_HEADER)
         self.assertTrue(d["topology_auto"])
 
-        # CLI parser accepts --session-id-header and --overrides-json
+        # CLI parser accepts --session-id-header and --overrides-json on `inferbench compose`
         parser = build_parser()
         args = parser.parse_args(
             [
-                "api",
                 "compose",
                 "--node-id",
                 "node-gw",
@@ -326,7 +325,6 @@ class RouterSessionAffinityTest(unittest.TestCase):
                 CUSTOM_HEADER,
                 "--overrides-json",
                 '{"router_session_affinity_kv":{"include_unpinned_control":true}}',
-                "--preview-only",
             ]
         )
         self.assertEqual(args.session_id_header, CUSTOM_HEADER)
@@ -431,7 +429,7 @@ class RouterSessionAffinityTest(unittest.TestCase):
                 self.assertGreater(norm_s.extra["warm_cache_hit_rate"], 0.80)
                 self.assertEqual(norm_s.extra["warm_hit_consistency"], 1.0)
                 self.assertGreater(norm_s.extra["cold_vs_warm_speedup"], 1.5)
-                self.assertTrue(all(t.cached_tokens is not None for t in res_sticky.traces))
+                self.assertTrue(all(t.cache_hit_tokens is not None for t in res_sticky.traces))
 
                 # Reset header log and run unpinned omit_header control stage
                 router.received_headers.clear()
@@ -481,8 +479,11 @@ class RouterSessionAffinityTest(unittest.TestCase):
         web_ui = Path(__file__).resolve().parents[2] / "inferbench" / "interfaces" / "web_ui"
         index_html = (web_ui / "index.html").read_text(encoding="utf-8")
         compose_js = (web_ui / "app-compose.js").read_text(encoding="utf-8")
+        compose_helpers_js = (web_ui / "app-compose-helpers.js").read_text(encoding="utf-8")
+        compose_router_js = (web_ui / "app-compose-router.js").read_text(encoding="utf-8")
+        compose_tune_js = (web_ui / "app-compose-tune.js").read_text(encoding="utf-8")
         core_js = (web_ui / "app-core.js").read_text(encoding="utf-8")
-        runs_js = (web_ui / "app-runs.js").read_text(encoding="utf-8")
+        runs_helpers_js = (web_ui / "app-runs-helpers.js").read_text(encoding="utf-8")
         styles_css = (web_ui / "styles.css").read_text(encoding="utf-8")
 
         for token in (
@@ -491,9 +492,11 @@ class RouterSessionAffinityTest(unittest.TestCase):
             'data-rsa-header="x-deepseek-harness-session-id"',
             'id="rsa-stage-mode-group"',
             'id="rsa-unpinned-mode"',
+            'app-compose-router.js',
         ):
             self.assertIn(token, index_html)
 
+        compose_bundle = compose_js + "\n" + compose_helpers_js + "\n" + compose_router_js + "\n" + compose_tune_js
         for token in (
             "hasRouterSessionAtomSelected",
             "getRouterSessionConfig",
@@ -502,7 +505,7 @@ class RouterSessionAffinityTest(unittest.TestCase):
             "routing_overrides",
             "include_unpinned_control",
         ):
-            self.assertIn(token, compose_js)
+            self.assertIn(token, compose_bundle)
 
         for key in (
             "router_session_warm_cache_hit_rate",
@@ -510,8 +513,7 @@ class RouterSessionAffinityTest(unittest.TestCase):
             "router_affinity_ttft_speedup",
             "router_affinity_cache_hit_gain",
         ):
-            self.assertIn(key, core_js)
-            self.assertIn(key, runs_js)
+            self.assertIn(key, runs_helpers_js)
         self.assertIn("signed_rate", core_js)
         self.assertIn(".router-session-bar", styles_css)
         self.assertIn(".insight-chip.is-bad", styles_css)

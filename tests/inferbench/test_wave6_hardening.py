@@ -59,41 +59,46 @@ class TestWave6Hardening(unittest.TestCase):
                 transport=_FakeTransport(),
                 loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: _QuickLoadGen()}),
             )
-            svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon"})
-            boot = svc.build_bootstrap_command({"control_url": "203.0.113.230:8800", "kit_tar": "kit.tar.gz"})
-            self.assertIn("bootstrap-agent.sh", boot["command"])
+            try:
+                svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon"})
+                boot = svc.build_bootstrap_command({"control_url": "203.0.113.230:8800", "kit_tar": "kit.tar.gz"})
+                self.assertIn("bootstrap-agent.sh", boot["command"])
 
-            p1 = svc.plan_experiment(
-                {"name": "Abort Me", "stages": [{"stage_name": "s1", "node_id": "node-4", "profile": "ab"}]},
-                actor=ActorKind.DSH_AGENT,
-            )
-            aborted = svc.abort_experiment(p1["experiment"]["experiment_id"], actor=ActorKind.HUMAN)
-            self.assertEqual(aborted["status"], "ABORTED")
+                p1 = svc.plan_experiment(
+                    {"name": "Abort Me", "stages": [{"stage_name": "s1", "node_id": "node-4", "profile": "ab"}]},
+                    actor=ActorKind.DSH_AGENT,
+                )
+                aborted = svc.abort_experiment(p1["experiment"]["experiment_id"], actor=ActorKind.HUMAN)
+                self.assertEqual(aborted["status"], "ABORTED")
 
-            p2 = svc.plan_experiment(
-                {"name": "Run & Export", "stages": [{"stage_name": "s1", "node_id": "node-4", "profile": "ab"}]},
-                actor=ActorKind.HUMAN,
-            )
-            job = svc.confirm_experiment_async(
-                p2["experiment"]["experiment_id"], expected_version=1, idempotency_key="idem_w6_1"
-            )
-            waited = svc.wait_job(job["job_id"], max_wait_sec=10.0)
-            self.assertEqual(waited["status"], "completed")
-            run_id = waited["run"]["run_id"]
-            run_detail = svc.get_run(run_id)
-            self.assertEqual(run_detail["run"]["run_id"], run_id)
+                p2 = svc.plan_experiment(
+                    {"name": "Run & Export", "stages": [{"stage_name": "s1", "node_id": "node-4", "profile": "ab"}]},
+                    actor=ActorKind.HUMAN,
+                )
+                job = svc.confirm_experiment_async(
+                    p2["experiment"]["experiment_id"], expected_version=1, idempotency_key="idem_w6_1"
+                )
+                waited = svc.wait_job(job["job_id"], max_wait_sec=10.0)
+                self.assertEqual(waited["status"], "completed")
+                run_id = waited["run"]["run_id"]
+                run_detail = svc.get_run(run_id)
+                self.assertEqual(run_detail["run"]["run_id"], run_id)
 
-            exp_job = svc.create_export_async({"experiment_ids": [p2["experiment"]["experiment_id"]]})
-            self.assertIn("export_id", exp_job)
-            import time
+                exp_job = svc.create_mirror_export_async(
+                    {"mode": "experiments", "experiment_ids": [p2["experiment"]["experiment_id"]]}
+                )
+                self.assertIn("export_id", exp_job)
+                import time
 
-            for _ in range(50):
-                cur = svc.get_export(exp_job["export_id"])
-                if cur["status"] in ("completed", "failed"):
-                    break
-                time.sleep(0.05)
-            self.assertEqual(cur["status"], "completed")
-            self.assertTrue(Path(cur["archive_path"]).is_file())
+                for _ in range(50):
+                    cur = svc.get_export(exp_job["export_id"])
+                    if cur["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(cur["status"], "completed")
+                self.assertTrue(Path(cur["archive_path"]).is_file())
+            finally:
+                svc.shutdown()
 
     def test_s0_auditor_iommu_kv_dspark_and_template(self) -> None:
         with tempfile.TemporaryDirectory() as td:

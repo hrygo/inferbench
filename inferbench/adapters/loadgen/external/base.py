@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import shutil
+import signal
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -14,8 +17,40 @@ from typing import Any, Mapping, Sequence
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, ToolAvailability
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
 from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
+from inferbench.domain.steady_state import classify_sample_confidence
 from inferbench.ports.loadgen import LoadGenExecutionResult
 from inferbench.ports.runner import CommandRunnerPort
+
+_LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_MAX_OUT_DIR_ATTEMPTS = 1000
+_TOKENIZER_MARKER_FILES: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+
+
+def is_local_model_path(model: str) -> bool:
+    """Return whether a model reference is a filesystem path instead of a repo id."""
+
+    return str(model or "").strip().startswith(_LOCAL_MODEL_PATH_PREFIXES)
+
+
+def local_model_tokenizer_dir(model: str) -> str:
+    """Resolve a path-style model directory only when it visibly carries tokenizer files."""
+
+    raw = str(model or "").strip()
+    if not raw or not is_local_model_path(raw):
+        return ""
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return ""
+    if not any((path / name).is_file() for name in _TOKENIZER_MARKER_FILES):
+        return ""
+    return str(path.resolve())
 
 
 class ExternalRunnerParseError(RuntimeError):
@@ -24,6 +59,17 @@ class ExternalRunnerParseError(RuntimeError):
 
 class ExternalRunnerUnavailableError(RuntimeError):
     """Raised when the pinned external benchmark tool cannot be started."""
+
+
+def signal_name(returncode: int | None) -> str:
+    """Return the POSIX signal name for a negative subprocess return code."""
+
+    if returncode is None or returncode >= 0:
+        return ""
+    try:
+        return signal.Signals(-returncode).name
+    except ValueError:
+        return f"SIG{-returncode}"
 
 
 class BaseExternalRunnerAdapter(ABC):
@@ -58,6 +104,8 @@ class BaseExternalRunnerAdapter(ABC):
         self._runner = runner
         self._toolchain = toolchain or ExternalToolchain.default()
         self._default_timeout = default_timeout_sec
+        self._stop_lock = threading.Lock()
+        self._stop_requested_jobs: set[str] = set()
 
     @property
     @abstractmethod
@@ -69,8 +117,24 @@ class BaseExternalRunnerAdapter(ABC):
     def stop(self, job_id: str) -> bool:
         stop_fn = getattr(self._runner, "stop", None)
         if callable(stop_fn):
-            return bool(stop_fn(job_id))
+            stopped = bool(stop_fn(job_id))
+            if stopped and job_id:
+                with self._stop_lock:
+                    self._stop_requested_jobs.add(job_id)
+            return stopped
         return False
+
+    def _was_stop_requested(self, job_id: str) -> bool:
+        if not job_id:
+            return False
+        with self._stop_lock:
+            return job_id in self._stop_requested_jobs
+
+    def _clear_stop_requested(self, job_id: str) -> None:
+        if not job_id:
+            return
+        with self._stop_lock:
+            self._stop_requested_jobs.discard(job_id)
 
     def availability(self) -> ToolAvailability:
         return self._toolchain.availability(self.engine_name, self._runner)
@@ -117,10 +181,13 @@ class BaseExternalRunnerAdapter(ABC):
                 f"{availability.detail or 'probe failed'}. "
                 "Install the self-contained inferbench kit or select engine='httpx'."
             )
-        out_dir = work_dir / "external_raw" / self.engine_name.value
-        out_dir.mkdir(parents=True, exist_ok=True)
         invocation = self._toolchain.invocation(self.engine_name)
-        argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
+        out_dir = self._allocate_out_dir(work_dir, spec)
+        try:
+            argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
+        except BaseException:
+            shutil.rmtree(out_dir, ignore_errors=True)
+            raise
         dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         dyn_timeout = max(
             self._default_timeout,
@@ -166,11 +233,16 @@ class BaseExternalRunnerAdapter(ABC):
                 cwd=str(out_dir),
                 env=env,
             )
+        except BaseException:
+            self._clear_stop_requested(job_id)
+            raise
         finally:
             hb_stop.set()
             if hb_thread is not None:
                 hb_thread.join(timeout=1.0)
         wall_sec = max(0.001, time.monotonic() - t0)
+        platform_stopped = self._was_stop_requested(job_id)
+        self._clear_stop_requested(job_id)
 
         stdout_file = out_dir / "stdout.log"
         stdout_file.write_text(res.stdout or "", encoding="utf-8")
@@ -179,8 +251,13 @@ class BaseExternalRunnerAdapter(ABC):
 
         if not res.ok:
             stderr_tail = (res.stderr or "").strip()[-600:]
+            detail = res.error or stderr_tail
+            sig = signal_name(res.returncode)
+            if sig and not res.timed_out:
+                origin = "platform stop requested" if platform_stopped else "no platform stop requested"
+                detail = f"{detail} [terminated by {sig}; {origin}]"
             raise RuntimeError(
-                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {res.error or stderr_tail}"
+                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {detail}"
             )
 
         normalized = self.parse_output(spec, stdout=res.stdout, out_dir=out_dir, wall_sec=wall_sec)
@@ -198,6 +275,7 @@ class BaseExternalRunnerAdapter(ABC):
             raw_output_files=raw_files,
             extra_metadata={
                 "external_argv": argv,
+                "external_out_dir": out_dir.relative_to(work_dir.resolve()).as_posix(),
                 "job_id": job_id,
                 "tool_source": invocation.source,
                 "tool_version": availability.version,
@@ -205,6 +283,26 @@ class BaseExternalRunnerAdapter(ABC):
                 "trace_source": trace_source or "none",
                 "trace_count": len(traces),
             },
+        )
+
+    def _allocate_out_dir(self, work_dir: Path, spec: StageSpec) -> Path:
+        engine_root = (work_dir / "external_raw" / self.engine_name.value).resolve()
+        engine_root.mkdir(parents=True, exist_ok=True)
+        safe_stage = _sanitize_stage_slug(spec.stage_name)
+        seq = max(0, int(spec.seq_no))
+        base_name = f"stage_{seq:02d}_{safe_stage}"
+        for attempt in range(1, _MAX_OUT_DIR_ATTEMPTS + 1):
+            name = base_name if attempt == 1 else f"{base_name}_attempt_{attempt}"
+            candidate = (engine_root / name).resolve()
+            if not candidate.is_relative_to(engine_root) or candidate == engine_root:
+                raise ValueError(f"Invalid external output directory: {name!r}")
+            try:
+                candidate.mkdir(parents=False, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                continue
+        raise RuntimeError(
+            f"Exhausted {_MAX_OUT_DIR_ATTEMPTS} external output directory attempts for {base_name!r}"
         )
 
     def _run_command(
@@ -231,6 +329,12 @@ class BaseExternalRunnerAdapter(ABC):
             cwd=cwd,
             env=env,
         )
+
+
+def _sanitize_stage_slug(stage_name: str, *, max_len: int = 40) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(stage_name or "").strip())
+    cleaned = cleaned.strip("_-")[:max_len].strip("_-")
+    return cleaned or "stage"
 
 
 def pick_float(obj: dict[str, Any], *keys: str) -> float | None:
@@ -284,6 +388,23 @@ def load_first_json(
     raise ExternalRunnerParseError("No JSON summary found in external runner output")
 
 
+def parse_positive_request_rate(extra: Mapping[str, Any]) -> float:
+    """Safely parse ``extra_params.request_rate`` treating None/blank as 0.0."""
+    raw = extra.get("request_rate")
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    s = str(raw).strip()
+    if not s:
+        return 0.0
+    val = float(s)
+    return val if math.isfinite(val) and val > 0 else 0.0
+
+
+def is_open_loop_unbounded(extra: Mapping[str, Any]) -> bool:
+    """Return True only when ``open_loop_unbounded`` is truthy and ``request_rate > 0``."""
+    return as_bool(extra.get("open_loop_unbounded")) and parse_positive_request_rate(extra) > 0
+
+
 def as_bool(value: Any) -> bool:
     """Parse boolean stage parameters without treating the string ``"false"`` as true."""
 
@@ -302,7 +423,7 @@ def resolve_tokenizer_path(spec: StageSpec) -> str:
     raw = spec.extra_params.get("tokenizer_path") or spec.extra_params.get("tokenizer")
     value = str(raw or "").strip()
     if not value:
-        return ""
+        return local_model_tokenizer_dir(spec.model)
     path = Path(value).expanduser()
     if path.is_dir():
         return str(path.resolve())
@@ -311,6 +432,25 @@ def resolve_tokenizer_path(spec: StageSpec) -> str:
     raise ValueError(
         f"tokenizer path {value!r} is not an existing local directory; pass a node-local tokenizer "
         "directory or set extra_params.allow_tokenizer_download=true"
+    )
+
+
+def require_bench_tokenizer(spec: StageSpec, *, tokenizer_path: str, engine_name: str) -> None:
+    """Fail before launching external sglang/vLLM benchmarks without tokenizer access."""
+
+    if tokenizer_path or as_bool(spec.extra_params.get("allow_tokenizer_download")):
+        return
+    if is_local_model_path(spec.model):
+        raise ValueError(
+            f"{engine_name!r} requires a tokenizer: local model path {str(spec.model).strip()!r} is not a "
+            "visible directory with tokenizer files on this node; set extra_params.tokenizer_path to the "
+            "node-local tokenizer directory, set extra_params.allow_tokenizer_download=true for an "
+            "explicitly approved download, or use engine='httpx'"
+        )
+    raise ValueError(
+        f"{engine_name!r} requires a tokenizer: set extra_params.tokenizer_path to the "
+        "node-local tokenizer directory, set extra_params.allow_tokenizer_download=true for an "
+        "explicitly approved download, or use engine='httpx'"
     )
 
 
@@ -385,7 +525,43 @@ def _apply_external_evidence_lineage(
     """Attach unambiguous telemetry_level, semantic_scope, and unsupported_metrics lineage (Issue #22)."""
 
     extra = dict(normalized.extra or {})
+    agg_tps_includes_input = bool(extra.pop("agg_tps_includes_input", False))
     if traces:
+        pos_tpots = [
+            t.tpot_ms
+            for t in traces
+            if not t.error_code and 200 <= t.http_status < 300 and t.tpot_ms is not None and t.tpot_ms > 0
+        ]
+        if normalized.ok_count <= 0:
+            eff_single_stream_tps: float | None = None
+        elif pos_tpots:
+            eff_single_stream_tps = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2)
+        elif normalized.single_stream_tps is not None:
+            eff_single_stream_tps = normalized.single_stream_tps
+        elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
+            eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
+        elif (
+            int(spec.concurrency or 0) == 1
+            and normalized.agg_output_tps is not None
+            and not agg_tps_includes_input
+        ):
+            eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
+        else:
+            eff_single_stream_tps = None
+
+        if int(spec.concurrency or 0) == 1 and normalized.ok_count > 0:
+            extra["single_stream_summary"] = {
+                "concurrency": 1,
+                "decode_tps": eff_single_stream_tps,
+                "e2e_output_tps": (
+                    round(float(normalized.agg_output_tps), 2)
+                    if normalized.agg_output_tps is not None and not agg_tps_includes_input
+                    else None
+                ),
+                "ttft_p50_ms": normalized.ttft_p50_ms,
+                "tpot_p50_ms": normalized.tpot_p50_ms,
+            }
+
         has_ttft = any(t.ttft_ms is not None for t in traces)
         ttft_gt_120s = (
             sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
@@ -401,6 +577,7 @@ def _apply_external_evidence_lineage(
             for k in sorted(per_req_keys)
         }
         extra["telemetry_level"] = "per_request"
+        extra["sample_confidence"] = classify_sample_confidence(normalized.ok_count)
         extra["trace_source"] = trace_source or f"{normalized.engine.value}_detailed"
         extra["semantic_scope"] = str(spec.extra_params.get("semantic_scope") or "full")
         extra["unsupported_metrics"] = per_req_unsup
@@ -412,6 +589,7 @@ def _apply_external_evidence_lineage(
         }
         return replace(
             normalized,
+            single_stream_tps=eff_single_stream_tps,
             retracted_delta=None,
             ttft_gt_120s_count=ttft_gt_120s,
             finish_length_count=None,
@@ -420,12 +598,41 @@ def _apply_external_evidence_lineage(
             extra=extra,
         )
 
+    if normalized.ok_count <= 0:
+        eff_single_stream_tps = None
+    elif normalized.single_stream_tps is not None:
+        eff_single_stream_tps = normalized.single_stream_tps
+    elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
+        eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
+    elif (
+        int(spec.concurrency or 0) == 1
+        and normalized.agg_output_tps is not None
+        and not agg_tps_includes_input
+    ):
+        eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
+    else:
+        eff_single_stream_tps = None
+
+    if int(spec.concurrency or 0) == 1 and normalized.ok_count > 0:
+        extra["single_stream_summary"] = {
+            "concurrency": 1,
+            "decode_tps": eff_single_stream_tps,
+            "e2e_output_tps": (
+                round(float(normalized.agg_output_tps), 2)
+                if normalized.agg_output_tps is not None and not agg_tps_includes_input
+                else None
+            ),
+            "ttft_p50_ms": normalized.ttft_p50_ms,
+            "tpot_p50_ms": normalized.tpot_p50_ms,
+        }
+
     reason = (
         f"{normalized.engine.value} returned aggregate summary only without per-request traces; "
         "per-request derived metrics are unsupported rather than 0"
     )
     unsupported = {k: {"status": "unsupported", "reason": reason} for k in AGGREGATE_ONLY_UNSUPPORTED_METRICS}
     extra["telemetry_level"] = "aggregate"
+    extra["sample_confidence"] = classify_sample_confidence(normalized.ok_count)
     extra["trace_source"] = "none"
     extra["semantic_scope"] = "generic"
     extra["unsupported_metrics"] = unsupported
@@ -437,6 +644,7 @@ def _apply_external_evidence_lineage(
     }
     return replace(
         normalized,
+        single_stream_tps=eff_single_stream_tps,
         retracted_delta=None,
         ttft_gt_120s_count=None,
         finish_length_count=None,

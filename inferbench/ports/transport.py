@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from inferbench.domain.models import ErrorEnvelope, Lease, Node, NodeCapabilities, StageSpec, TelemetrySample
 
@@ -30,6 +30,10 @@ class NodeLifecycleTransportPort(Protocol):
 
     def probe_topology(self, node: Node, *, refresh: bool = False) -> dict[str, Any]: ...
 
+    def start_self_upgrade(self, node: Node, payload: Mapping[str, Any]) -> dict[str, Any]: ...
+
+    def get_self_upgrade_status(self, node: Node) -> dict[str, Any]: ...
+
 
 class NodeTelemetryTransportPort(Protocol):
     """Continuous and on-demand telemetry collection and sampler controls on a Node Agent."""
@@ -52,6 +56,7 @@ class NodeTelemetryTransportPort(Protocol):
         node: Node,
         *,
         interval_sec: float | None = None,
+        idle_interval_sec: float | None = None,
         metrics_urls: tuple[str, ...] | None = None,
     ) -> dict[str, Any]: ...
 
@@ -87,6 +92,16 @@ class NodeExecutionTransportPort(Protocol):
     def get_local_bench_status(self, node: Node, *, job_id: str) -> dict[str, Any]: ...
 
     def stop_local_bench(self, node: Node, *, job_id: str) -> bool: ...
+
+    def flush_engine_cache(
+        self,
+        node: Node,
+        *,
+        target_urls: tuple[str, ...],
+        engine_hint: str = "",
+        verify_metrics: bool = True,
+        timeout_sec: float = 30.0,
+    ) -> dict[str, Any]: ...
 
 
 class NodeTransportPort(

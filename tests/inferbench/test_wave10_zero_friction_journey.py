@@ -5,7 +5,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
 
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
@@ -19,7 +18,6 @@ class TestWave10ZeroFrictionJourney(unittest.TestCase):
 
         from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
         from inferbench.application.presets import build_preset_spec
-        from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
         from inferbench.interfaces.cli.main import main as cli_main
 
         repo_root = Path(__file__).resolve().parents[2]
@@ -86,70 +84,6 @@ class TestWave10ZeroFrictionJourney(unittest.TestCase):
                         os.environ["INFERBENCH_CONTROL_URL"] = old_url
             finally:
                 os.chmod(locked_env, 0o600)
-
-            # P0-4: run_e2e_unattended timeout -> in_progress + resume_cmd, then --resume-job-id finishes without re-confirming
-            class _FakeResumeClient(ControlPlaneHttpClient):
-                def __init__(self) -> None:
-                    self.base_url = f"http://{node_ip}:8800"
-                    self.cluster_token = "tok"
-                    self.actor = "dsh_agent"
-                    self.timeout_sec = 30.0
-                    self.confirm_calls = 0
-                    self.waits = 0
-
-                def confirm_experiment(self, experiment_id: str, *, expected_version: int, idempotency_key: str) -> dict[str, Any]:
-                    self.confirm_calls += 1
-                    return {"experiment_id": experiment_id, "job_id": "job_res_1", "status": "running"}
-
-                def get_job(self, job_id: str) -> dict[str, Any]:
-                    return {"job_id": job_id, "status": "running"}
-
-                def wait_job(self, job_id: str, *, max_wait: float = 90.0) -> dict[str, Any]:
-                    import time
-
-                    self.waits += 1
-                    if self.waits == 1:
-                        time.sleep(0.6)
-                        return {"job_id": job_id, "status": "running"}
-                    return {
-                        "job_id": job_id,
-                        "run_id": "run_res_1",
-                        "status": "completed",
-                        "run": {"run_id": "run_res_1", "summary": {"overall_verdict": "PASS"}},
-                    }
-
-                def create_export(self, payload: dict[str, Any], *, async_mode: bool = False) -> dict[str, Any]:
-                    return {"export_id": "exp_res_1", "status": "completed", "filename": "resumed.tar.gz"}
-
-                def download_export(self, export_id: str, output_path: Path) -> Path:
-                    output_path.parent.mkdir(parents=True, exist_ok=True)
-                    output_path.write_bytes(b"ok")
-                    return output_path
-
-            rc_client = _FakeResumeClient()
-            part1 = rc_client.run_e2e_unattended(
-                experiment_id="exp_res",
-                expected_version=1,
-                idempotency_key="idem_res",
-                output_dir=root / "hb",
-                chunk_wait_sec=1.0,
-                total_timeout_sec=0.5,
-            )
-            self.assertEqual(part1["status"], "in_progress")
-            self.assertIn("--resume-job-id job_res_1", part1["resume_cmd"])
-            self.assertEqual(rc_client.confirm_calls, 1)
-
-            part2 = rc_client.run_e2e_unattended(
-                experiment_id="exp_res",
-                resume_job_id="job_res_1",
-                output_dir=root / "hb",
-                chunk_wait_sec=5.0,
-                total_timeout_sec=10.0,
-            )
-            self.assertEqual(rc_client.confirm_calls, 1)  # never re-confirmed
-            self.assertEqual(part2["status"], "completed")
-            self.assertEqual(part2["overall_verdict"], "PASS")
-            self.assertTrue(Path(part2["bundle_path"]).is_file())
 
             # P1-1 & P1-2: init-spec --target-url multi-endpoint & Web UI quick-plan/preflight controls
             multi_spec = root / "multi.json"

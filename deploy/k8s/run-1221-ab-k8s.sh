@@ -299,9 +299,9 @@ if not all_ok:
     raise SystemExit("One or more cohorts failed in K8s simulation.")
 
 # Export all 3 experiments together and run the offline analysis
-export_job = req("POST", "/v1/exports", {"experiment_ids": exp_ids})
+export_job = req("POST", "/v1/mirrors/export", {"experiment_ids": exp_ids}, timeout=240)
 assert export_job["status"] == "completed", export_job
-archive_bytes = req("GET", f"/v1/exports/{export_job['export_id']}/download", raw=True)
+archive_bytes = req("GET", f"/v1/mirrors/exports/{export_job['export_id']}/download", raw=True)
 
 out_root = Path(f"/tmp/inferbench-1221-export-{STAMP}")
 out_root.mkdir(parents=True, exist_ok=True)

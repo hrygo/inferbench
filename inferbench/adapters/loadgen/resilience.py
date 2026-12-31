@@ -85,8 +85,17 @@ class CircuitBreaker:
             return self._tripped
 
 
+def is_burst_index(index: int, *, burst_every: int, burst_window: int = 1) -> bool:
+    """Return True when 0-based request index falls in the trailing burst window of a period."""
+    period = int(burst_every)
+    if period <= 0:
+        return False
+    win = max(1, min(int(burst_window), period))
+    return (int(index) % period) >= (period - win)
+
+
 class PoissonPacer:
-    """Monotonic open-loop Poisson request scheduler with optional periodic bursts."""
+    """Monotonic open-loop Poisson/Gamma request scheduler with optional burst windows."""
 
     def __init__(
         self,
@@ -95,12 +104,16 @@ class PoissonPacer:
         seed: int = 42,
         burst_multiplier: float = 1.0,
         burst_every: int = 0,
+        burstiness: float = 1.0,
+        burst_window_requests: int = 1,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self._rate = max(0.0, float(rate_rps))
         self._rng = random.Random(seed)
         self._burst_mult = max(1.0, float(burst_multiplier))
         self._burst_every = max(0, int(burst_every))
+        self._burstiness = max(0.01, float(burstiness))
+        self._burst_window = max(1, int(burst_window_requests))
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
         self._next_t = self._clock()
@@ -113,9 +126,15 @@ class PoissonPacer:
         with self._lock:
             self._seq += 1
             eff_rate = self._rate
-            if self._burst_every > 0 and (self._seq % self._burst_every) == 0:
+            if is_burst_index(self._seq - 1, burst_every=self._burst_every, burst_window=self._burst_window):
                 eff_rate = self._rate * self._burst_mult
-            inter = self._rng.expovariate(eff_rate)
+            if abs(self._burstiness - 1.0) < 1e-6:
+                inter = self._rng.expovariate(eff_rate)
+            else:
+                inter = self._rng.gammavariate(
+                    self._burstiness,
+                    1.0 / (eff_rate * self._burstiness),
+                )
             now = self._clock()
             scheduled = max(now, self._next_t)
             self._next_t = scheduled + inter
@@ -349,6 +368,12 @@ class StreamingTraceWriter:
         if rem:
             self._write_batch(rem)
         return retained, dropped
+
+    def __enter__(self) -> StreamingTraceWriter:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 class SoakCheckpointStore:

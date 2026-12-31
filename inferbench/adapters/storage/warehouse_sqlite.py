@@ -117,6 +117,13 @@ class SqliteEvidenceWarehouse:
         sql = MIGRATION_PATH.read_text(encoding="utf-8")
         with self.connection() as conn:
             conn.executescript(sql)
+            columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(bench_intel_results)")}
+            if "intel_score" not in columns:
+                conn.execute("ALTER TABLE bench_intel_results ADD COLUMN intel_score REAL CHECK (intel_score IS NULL OR intel_score BETWEEN 0 AND 100)")
+            legacy = conn.execute("SELECT result_uid, pass_rate FROM bench_intel_results WHERE intel_score IS NULL AND pass_rate IS NOT NULL").fetchall()
+            for result_uid, pass_rate in legacy:
+                score = round(float(pass_rate) * 100.0, 2)
+                conn.execute("UPDATE bench_intel_results SET intel_score=? WHERE result_uid=?", (score, str(result_uid)))
         with self.transaction(immediate=True) as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
@@ -578,6 +585,8 @@ class SqliteEvidenceWarehouse:
 
     def record_intel_result(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
         data = dict(record)
+        if data.get("intel_score") is None and data.get("pass_rate") is not None:
+            data["intel_score"] = round(float(data["pass_rate"]) * 100.0, 2)
         data["calculation_key"] = str(data.get("calculation_key") or calculation_key(
             processor_version=str(data.get("scorer_version") or "unknown"),
             formula_version=str(data.get("threshold_policy_version") or "unknown"),
@@ -585,7 +594,7 @@ class SqliteEvidenceWarehouse:
         ))
         uid = str(data.get("result_uid") or self._intel_identity(data))
         scalar_names = (
-            "total_count", "http_ok_count", "passed_count", "pass_rate", "coded_count",
+            "total_count", "http_ok_count", "passed_count", "pass_rate", "intel_score", "coded_count",
             "coded_pass_rate", "truncated_count", "empty_content_count", "think_tag_leak_count",
             "avg_output_tokens", "verdict",
         )
@@ -599,10 +608,10 @@ class SqliteEvidenceWarehouse:
                 """
                 INSERT INTO bench_intel_results(
                     result_uid, round_uid, calculation_key, suite_name, scorer_version,
-                    total_count, http_ok_count, passed_count, pass_rate, coded_count, coded_pass_rate,
+                    total_count, http_ok_count, passed_count, pass_rate, intel_score, coded_count, coded_pass_rate,
                     truncated_count, empty_content_count, think_tag_leak_count, avg_output_tokens,
                     breakdown_json, threshold_policy_version, verdict, source_artifact_sha256, scored_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid, data["round_uid"], data["calculation_key"],
@@ -612,6 +621,7 @@ class SqliteEvidenceWarehouse:
                     int(data.get("http_ok_count") or 0),
                     int(data.get("passed_count") or 0),
                     data.get("pass_rate"),
+                    data.get("intel_score"),
                     data.get("coded_count"),
                     data.get("coded_pass_rate"),
                     int(data.get("truncated_count") or 0),
