@@ -785,6 +785,76 @@ class TestIssue235MultiInstanceTelemetryAndRollup(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_multi_alias_instance_id_dedupes_without_double_counting_and_survives_nodeport_switch(self) -> None:
+        proto = "http"
+        pod_url = f"{proto}://10.244.1.12:8000/metrics"
+        host_url = f"{proto}://198.51.100.70:30002/metrics"
+        nodeport_url = f"{proto}://198.51.100.70:31002/metrics"
+
+        prev_entries = [
+            {"instance_id": "inst-b", "metrics_url": pod_url, "retracted_total": 10, "generation_tokens_total": 1000},
+            {"instance_id": "inst-b", "metrics_url": host_url, "retracted_total": 10, "generation_tokens_total": 1000},
+        ]
+        curr_entries = [
+            {"instance_id": "inst-b", "metrics_url": pod_url, "retracted_total": 13, "generation_tokens_total": 2500},
+            {"instance_id": "inst-b", "metrics_url": host_url, "retracted_total": 13, "generation_tokens_total": 2500},
+        ]
+        self.assertEqual(compute_aligned_instance_counter_delta(prev_entries, curr_entries), 3)
+        self.assertEqual(
+            compute_aligned_instance_counter_delta(
+                prev_entries, curr_entries, counter_keys=("generation_tokens_total",)
+            ),
+            1500,
+        )
+
+        switched_entries = [
+            {"instance_id": "inst-b", "metrics_url": nodeport_url, "retracted_total": 15, "generation_tokens_total": 4000},
+        ]
+        self.assertEqual(compute_aligned_instance_counter_delta(curr_entries, switched_entries), 2)
+
+        base_ns = (1_700_600_000 * NS_PER_SEC // NS_PER_15M) * NS_PER_15M
+        s0 = TelemetrySample(
+            ts_ns=base_ns,
+            node_id="node-alias-dedup",
+            vendor=Vendor.HYGON,
+            per_instance=tuple(prev_entries),
+            collector_status="ok",
+        )
+        s1 = TelemetrySample(
+            ts_ns=base_ns + 5 * NS_PER_SEC,
+            node_id="node-alias-dedup",
+            vendor=Vendor.HYGON,
+            per_instance=tuple(curr_entries),
+            collector_status="ok",
+        )
+        s2 = TelemetrySample(
+            ts_ns=base_ns + 10 * NS_PER_SEC,
+            node_id="node-alias-dedup",
+            vendor=Vendor.HYGON,
+            per_instance=tuple(switched_entries),
+            collector_status="ok",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            store = SqliteTelemetryStore(Path(td) / "telemetry.db")
+            try:
+                store.insert_node_samples(
+                    [(s, {"node_id": "node-alias-dedup", "source_mode": "idle"}) for s in (s0, s1, s2)]
+                )
+                store.run_rollup_and_retention(now_ns=base_ns + NS_PER_MIN)
+                r1m = store.query_node_telemetry(
+                    "node-alias-dedup",
+                    since_ts_ns=base_ns,
+                    until_ts_ns=base_ns + NS_PER_MIN - 1,
+                    granularity="1m",
+                )["samples"]
+                self.assertEqual(len(r1m), 1)
+                self.assertEqual(r1m[0]["engine_retracted_delta"], 5)
+                self.assertEqual(r1m[0]["engine_generation_tokens_delta"], 3000)
+                self.assertAlmostEqual(r1m[0]["engine_output_tok_s_avg"], 300.0, places=2)
+                self.assertAlmostEqual(r1m[0]["engine_output_tok_s_max"], 300.0, places=2)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

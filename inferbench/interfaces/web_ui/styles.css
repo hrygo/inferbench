@@ -3019,9 +3019,6 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   border: 1px solid var(--border-default); background: var(--surface-card);
   color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-2xs);
 }
-@media (max-width: 640px) {
-  .router-session-grid { grid-template-columns: 1fr; }
-}
 .duration-chips { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .dur-chip {
   min-height: var(--control-h-xs); padding: 0 var(--space-2-5); border-radius: var(--radius-pill);

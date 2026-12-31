@@ -319,11 +319,44 @@ def aggregate_bench_result(
     usage_cache_hit_rate: float | None = None
     if stream_stats is None:
         cold_map_cache = {r.req_id: r.is_cold for r in planned} if planned else {}
+        user_by_req = {r.req_id: r.user_id for r in planned if r.user_id} if planned else {}
+
+        def _trace_session_id(t: RequestTraceRecord) -> str:
+            return str(getattr(t, "user_id", "") or user_by_req.get(t.req_id, "") or "")
+
+        cold_failed_sessions: set[str] = set()
+        for t in traces:
+            is_cold_req = cold_map_cache.get(t.req_id, t.turn_idx == 0)
+            sess_id = _trace_session_id(t)
+            is_ok = (not t.error_code) and (200 <= t.http_status < 300)
+            if is_cold_req and sess_id and not is_ok:
+                cold_failed_sessions.add(sess_id)
+        if planned:
+            ok_req_ids = {t.req_id for t in ok_traces}
+            for r in planned:
+                if r.is_cold and r.user_id and r.req_id not in ok_req_ids:
+                    cold_failed_sessions.add(r.user_id)
+
+        def _is_valid_warm_turn(t: RequestTraceRecord) -> bool:
+            if cold_map_cache.get(t.req_id, t.turn_idx == 0):
+                return False
+            sess_id = _trace_session_id(t)
+            return not (sess_id and sess_id in cold_failed_sessions)
+
+        excluded_warm_turns = sum(
+            1
+            for t in ok_traces
+            if not cold_map_cache.get(t.req_id, t.turn_idx == 0)
+            and (_trace_session_id(t) in cold_failed_sessions)
+        )
+        if excluded_warm_turns > 0:
+            extra_out["warm_turns_excluded_cold_failed"] = excluded_warm_turns
+
         if spec.profile == "router_session_affinity" or any(t.turn_idx > 0 for t in ok_traces):
             warm_turn_ttfts = [
                 t.ttft_ms
                 for t in ok_traces
-                if t.ttft_ms is not None and not cold_map_cache.get(t.req_id, t.turn_idx == 0)
+                if t.ttft_ms is not None and _is_valid_warm_turn(t)
             ]
             if warm_turn_ttfts:
                 extra_out["warm_turn_ttft_p95_ms"] = round(percentile(warm_turn_ttfts, 95.0), 2)
@@ -337,7 +370,7 @@ def aggregate_bench_result(
             total_cached = sum(min(t.prompt_tokens, max(0, int(t.cache_hit_tokens or 0))) for t in ok_with_cache)
             if total_prompt > 0:
                 usage_cache_hit_rate = round(max(0.0, min(1.0, total_cached / total_prompt)), 4)
-            warm_cache_rows = [t for t in ok_with_cache if not cold_map_cache.get(t.req_id, t.turn_idx == 0)]
+            warm_cache_rows = [t for t in ok_with_cache if _is_valid_warm_turn(t)]
             warm_hit_rate: float | None = None
             warm_hit_consistency: float | None = None
             hit_threshold = max(0.05, min(0.95, float(spec.extra_params.get("warm_hit_threshold", 0.5) or 0.5)))
@@ -352,7 +385,7 @@ def aggregate_bench_result(
                     if (min(t.prompt_tokens, max(0, int(t.cache_hit_tokens or 0))) / t.prompt_tokens) >= hit_threshold
                 )
                 warm_hit_consistency = round(consistent_hits / len(warm_cache_rows), 4)
-            extra_out["kv_cache_usage"] = {
+            kv_usage_payload: dict[str, Any] = {
                 "reported_requests": len(ok_with_cache),
                 "prompt_tokens_total": total_prompt,
                 "cached_tokens_total": total_cached,
@@ -362,10 +395,25 @@ def aggregate_bench_result(
                 "warm_hit_consistency": warm_hit_consistency,
                 "warm_hit_threshold": hit_threshold,
             }
+            if excluded_warm_turns > 0:
+                kv_usage_payload["excluded_cold_failed_warm_turns"] = excluded_warm_turns
+            extra_out["kv_cache_usage"] = kv_usage_payload
             if warm_hit_rate is not None:
                 extra_out["warm_cache_hit_rate"] = warm_hit_rate
             if warm_hit_consistency is not None:
                 extra_out["warm_hit_consistency"] = warm_hit_consistency
+    else:
+        extra_out["kv_cache_usage_skipped_reason"] = "stream_stats_truncated_or_soak"
+        if spec.profile == "router_session_affinity" or extra_out.get("traces_truncated_from_ram"):
+            skip_warn = (
+                "Per-turn KV cache hit and warm-turn TTFT breakdown skipped because traces exceeded "
+                "MAX_IN_MEMORY_TRACES or ran in streaming soak accumulator mode."
+            )
+            extra_out["kv_cache_usage_warning"] = skip_warn
+            warnings_list = list(extra_out.get("warnings") or [])
+            if skip_warn not in warnings_list:
+                warnings_list.append(skip_warn)
+            extra_out["warnings"] = warnings_list
 
     if spec.profile == "reasoning_cot_asymmetric" or spec.extra_params.get("expect_reasoning"):
         extra_out["reasoning_tokens_source"] = str(

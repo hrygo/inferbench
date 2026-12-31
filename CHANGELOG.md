@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 修复
+- **v2.6.0 架构审查加固——K8s PD/TCP 拓扑发现、RFC 9110 会话头校验、因果阶段时长隔离与多实例遥测去重**：修复 K8s 发现中 PD 分离 `--disaggregation-bootstrap-port` 在 `serve_port` NodePort 回退时的误绑定与 UDP/SCTP 协议端口混入；在领域层、Wire 注入、CLI（兼容 `--session-id-header ""` 禁用头）、Control API Schema 与 Web UI（含调参弹窗公共参数保存）全链路强制执行 RFC 9110 HTTP Header Token 校验，阻断 CRLF/空格/冒号注入；将 `router_session_affinity` 纳入 `DURATION_INCOMPATIBLE_PROFILES` 并在 `init_execution_context` 中对因果/双流阶段自动钳位 `duration_sec=0` 防止打乱多轮因果顺序；将多实例累计计数器对齐与 SQLite 1m/15m Rollup 去重优先级调整为 `instance_id > metrics_url`，消除 PodIP + `hostPort` 双别名重复累加及 NodePort 回退切换断层；收紧 `resolve_service_engine_usage` 对缺失实例与单别名非零部分负载的失败关闭判定，并在 `ArmPreflight` 兼容双参 `service_idle_checker`；接通 `ordered_by_session` 参数、排除冷首轮失败会话的伪热轮次、补充流式截断告警与多阶段洞察确定性配对；移除 `styles.css` 新增的移动端媒体查询并同步 `atom_catalog.py`、`EGM.md` 与架构边界测试。
+
 ## 2.6.0 — 2026-12-31
 
 ### 新增

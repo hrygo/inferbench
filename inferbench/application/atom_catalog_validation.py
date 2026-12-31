@@ -15,6 +15,7 @@ DURATION_INCOMPATIBLE_PROFILES = frozenset(
         "coding_long_horizon",
         "coding_branching_tree",
         "conversation_replay",
+        "router_session_affinity",
         "prefill_decode_interference",
     }
 )
@@ -55,6 +56,20 @@ def _effective_causal_cap(stage: Mapping[str, Any], extra: Mapping[str, Any]) ->
             return None
         sessions = _positive_int(extra.get("sessions")) or 8
         return max(1, min(num_requests, sessions))
+    if profile == "router_session_affinity":
+        raw_ord = extra.get("ordered_by_session", True)
+        ordered = (
+            raw_ord
+            if isinstance(raw_ord, bool)
+            else str(raw_ord).strip().lower() not in ("0", "false", "no", "off")
+        )
+        if not ordered:
+            return None
+        raw_sessions = _positive_int(extra.get("sessions"))
+        if raw_sessions > 0:
+            return max(1, min(num_requests, raw_sessions))
+        turns = _positive_int(extra.get("turns_per_session")) or 4
+        return max(1, min(num_requests, math.ceil(num_requests / turns)))
     return None
 
 

@@ -618,7 +618,6 @@ def resolve_service_engine_usage(
     if ambiguous_reason:
         return ScopedEngineUsage(False, fallback_reason=f"ambiguous_per_instance:{ambiguous_reason}")
 
-    hint_ids = {str(e["resolution"].instance_id) for e in entries if e["resolution"].instance_id}
     expected: dict[str, dict[str, str]] = {}
     unmatched: list[str] = []
     for url in urls:
@@ -636,8 +635,7 @@ def resolve_service_engine_usage(
         )
     for iid in instance_ids:
         key = f"instance:{iid}"
-        if iid in index.instances or iid in hint_ids:
-            expected.setdefault(key, {"identity": key, "instance_id": iid, "label": iid})
+        expected.setdefault(key, {"identity": key, "instance_id": iid, "label": iid})
     if unmatched:
         return ScopedEngineUsage(
             False, unmatched_targets=tuple(unmatched), fallback_reason="unresolved_target"
@@ -657,8 +655,17 @@ def resolve_service_engine_usage(
     total_running = 0
     total_queue = 0
     for key, meta in expected.items():
-        usable = [e for e in groups.get(key, []) if e["running"] is not None and e["queue"] is not None]
-        if not usable:
+        group_entries = groups.get(key, [])
+        has_partial_busy = any(
+            (e["running"] is None or e["queue"] is None)
+            and (
+                (e["running"] is not None and int(e["running"]) > 0)
+                or (e["queue"] is not None and int(e["queue"]) > 0)
+            )
+            for e in group_entries
+        )
+        usable = [e for e in group_entries if e["running"] is not None and e["queue"] is not None]
+        if not usable or has_partial_busy:
             missing.append(meta["label"] or meta["instance_id"] or key)
             continue
         running = max(int(e["running"]) for e in usable)

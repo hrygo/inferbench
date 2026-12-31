@@ -325,13 +325,19 @@ def expand_custom_stage_templates(
 
         stage_extra = dict(item.get("extra_params") or {})
         if item.get("duration_sec") is not None:
+            from inferbench.application.atom_catalog_validation import DURATION_INCOMPATIBLE_PROFILES
+
             dur_val = coerce_duration_sec(item["duration_sec"], ov_key=atom.atom_id, idx=idx)
             if (
                 atom.atom_id not in UTILITY_SINGLE_STAGE_ATOMS
                 and atom.atom_id != "slo_knee_point_finder"
             ):
                 stage_extra["duration_sec"] = int(dur_val) if dur_val.is_integer() else dur_val
-                if dur_val > 0 and item.get("estimated_duration_sec") is None:
+                if (
+                    dur_val > 0
+                    and item.get("estimated_duration_sec") is None
+                    and base_tmpl.profile not in DURATION_INCOMPATIBLE_PROFILES
+                ):
                     est_dur = max(est_dur, max(1, int(round(dur_val))))
         if "shared_prefix_ratio" in stage_extra and stage_extra["shared_prefix_ratio"] is not None:
             stage_extra["shared_prefix_ratio"] = _coerce_shared_prefix_ratio(

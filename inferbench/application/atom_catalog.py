@@ -1,6 +1,6 @@
 """Reuse-first Atomic Experiment Catalog & Composable Scenario Builder (Design v1.4 MECE).
 
-Provides 25 MECE atomic experiments across 10 tuning dimensions and 8 pre-built
+Provides 27 MECE atomic experiments across 11 tuning dimensions and 9 pre-built
 scenario recipes tailored for LLM inference optimization (with focus on long-horizon
 coding agents, disaggregated P/D, SLO knee search, and multi-LoRA switching). Supports
 `engine="auto"` resolution that prefers mature external engines (`evalscope`,

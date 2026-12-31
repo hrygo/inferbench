@@ -450,6 +450,7 @@ def _service_records(
                     "port": port,
                     "target_port": target_port,
                     "node_port": node_port,
+                    "protocol": str(port_obj.get("protocol") or "tcp").strip().lower(),
                 }
             )
         ep = endpoint_map.get((namespace, name), {})
@@ -489,8 +490,13 @@ def _resolve_target_container_port(
     *,
     target_port: int | str | None,
     service_port: int,
+    protocol: str = "tcp",
 ) -> int | None:
-    declared = {int(p["container_port"]) for p in container_ports}
+    proto = str(protocol or "tcp").strip().lower()
+    proto_ports = tuple(
+        p for p in container_ports if str(p.get("protocol") or "tcp").strip().lower() == proto
+    )
+    declared = {int(p["container_port"]) for p in proto_ports}
     if isinstance(target_port, int):
         return target_port if target_port in declared else None
     if isinstance(target_port, str) and target_port.strip():
@@ -498,7 +504,7 @@ def _resolve_target_container_port(
         if text.isdigit():
             port_num = int(text)
             return port_num if port_num in declared else None
-        for port_entry in container_ports:
+        for port_entry in proto_ports:
             if str(port_entry.get("name") or "") == text:
                 return int(port_entry["container_port"])
         return None
@@ -515,8 +521,8 @@ def _node_port_mappings(
 
     A Service NodePort is attributed to the pod only when the Service Endpoints
     contain exactly this pod's IP (otherwise the NodePort may route to another
-    pod) and a container port resolves to a single NodePort. Conflicts are
-    dropped so the preflight attribution fails closed to node-level totals.
+    pod) and a TCP container port resolves to a single TCP NodePort. Conflicts
+    are dropped so the preflight attribution fails closed to node-level totals.
     """
     by_name = {str(rec.get("name") or ""): rec for rec in service_records}
     candidates: dict[int, set[int]] = {}
@@ -530,6 +536,8 @@ def _node_port_mappings(
         for port_entry in rec.get("ports") or ():
             if not isinstance(port_entry, Mapping):
                 continue
+            if str(port_entry.get("protocol") or "tcp").strip().lower() != "tcp":
+                continue
             node_port = port_entry.get("node_port")
             if not isinstance(node_port, int):
                 continue
@@ -538,6 +546,7 @@ def _node_port_mappings(
                 container_ports,
                 target_port=port_entry.get("target_port"),
                 service_port=service_port if isinstance(service_port, int) else 0,
+                protocol="tcp",
             )
             if container_port is None:
                 continue
@@ -555,7 +564,11 @@ def _primary_and_extra_ports(
     watch_ports: tuple[int, ...],
     explicit: bool,
 ) -> tuple[int, tuple[int, ...]]:
-    declared = [int(p["container_port"]) for p in ports]
+    declared = [
+        int(p["container_port"])
+        for p in ports
+        if str(p.get("protocol") or "tcp").strip().lower() == "tcp"
+    ]
     cli_port = _port_from_cmdline(cmdline)
     watch_set = set(watch_ports)
     candidates: list[int] = []
