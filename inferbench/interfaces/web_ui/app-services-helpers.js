@@ -44,7 +44,11 @@ function getSelectableServices(services) {
   const fallback = typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
   const list = Array.isArray(services) ? services : fallback;
   return list
-    .filter((s) => !_svcHelperIsNoise(s) && String(s.status || "").toLowerCase() !== "archived")
+    .filter((s) => {
+      if (_svcHelperIsNoise(s)) return false;
+      const st = String(s.status || "").toLowerCase();
+      return st !== "archived" && st !== "stale";
+    })
     .sort((a, b) => {
       const ra = _SVC_SELECT_STATUS_RANK[String(a.status || "active").toLowerCase()] ?? 3;
       const rb = _SVC_SELECT_STATUS_RANK[String(b.status || "active").toLowerCase()] ?? 3;
@@ -55,14 +59,13 @@ function getSelectableServices(services) {
     });
 }
 
-function _svcOptionBaseLabel(svc) {
-  const sid = String(svc.service_id || svc.id || "").trim();
-  const name = String(svc.display_name || svc.name || "").trim() || sid;
-  const parts = [];
-  const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
-  if (models.length && name.toLowerCase().indexOf(models[0].toLowerCase()) < 0) {
-    parts.push(models.length > 1 ? (models[0] + " +" + (models.length - 1)) : models[0]);
-  }
+function _svcHelperHostPort(url) {
+  return String(url || "").trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+}
+
+function _svcHelperNodesLabel(svc) {
   const nodes = Array.isArray(svc.member_node_ids) && svc.member_node_ids.length
     ? svc.member_node_ids.map((n) => String(n || "").trim()).filter(Boolean)
     : Array.from(new Set(
@@ -70,41 +73,43 @@ function _svcOptionBaseLabel(svc) {
           .map((m) => String((m && m.node_id) || "").trim())
           .filter(Boolean)
       ));
-  const topo = typeof _svcTopologyLabel === "function" ? _svcTopologyLabel(svc) : "";
+  if (!nodes.length) return "";
+  if (nodes.length === 1) return nodes[0];
+  return nodes.slice(0, 2).join(",") + (nodes.length > 2 ? (" 等" + nodes.length + "节点") : "");
+}
+
+function _svcOptionBaseLabel(svc) {
+  const sid = String(svc.service_id || svc.id || "").trim();
+  const name = String(svc.display_name || svc.name || "").trim() || sid;
+  const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  const title = models.length
+    ? (models[0] + (models.length > 1 ? (" +" + (models.length - 1)) : ""))
+    : name;
   const urls = _svcHelperEntryUrls(svc);
+  const primary = _svcHelperHostPort(urls[0]);
+  let label;
+  if (primary) {
+    label = title + " · " + primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "");
+  } else {
+    const nodesLabel = _svcHelperNodesLabel(svc);
+    label = nodesLabel ? (title + " · " + nodesLabel) : title;
+  }
   const st = String(svc.status || "active").toLowerCase();
-  if (nodes.length === 1) parts.push(nodes[0]);
-  else if (nodes.length > 1) parts.push(nodes.slice(0, 2).join(",") + (nodes.length > 2 ? (" 等" + nodes.length + "节点") : ""));
-  if (topo && topo !== "单机直连") parts.push(topo);
-  if (!nodes.length && urls.length) parts.push(urls[0].replace(/^https?:\/\//i, "").replace(/\/+$/, ""));
   if (st && st !== "active" && st !== "healthy" && st !== "online") {
     const stLabel = (typeof SVC_STATUS_LABELS !== "undefined" && SVC_STATUS_LABELS[st]) || st;
-    parts.push("[" + stLabel + "]");
+    label += " [" + stLabel + "]";
   }
-  return parts.length ? (name + " · " + parts.join(" · ")) : name;
+  return label;
 }
 
 function buildServiceSelectOptionsHtml(services, emptyLabel) {
   const items = getSelectableServices(services);
+  const labels = items.map((s) => _svcOptionBaseLabel(s));
   const counts = {};
-  const hintCounts = {};
-  const labels = items.map((s) => {
-    const lbl = _svcOptionBaseLabel(s);
-    counts[lbl] = (counts[lbl] || 0) + 1;
-    return lbl;
-  });
-  const hints = items.map((s, idx) => {
-    let lbl = labels[idx];
-    if (counts[lbl] > 1) {
-      const url = (_svcHelperEntryUrls(s)[0] || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-      if (url && lbl.indexOf(url) < 0) lbl += " (" + url + ")";
-    }
-    hintCounts[lbl] = (hintCounts[lbl] || 0) + 1;
-    return lbl;
-  });
+  labels.forEach((lbl) => { counts[lbl] = (counts[lbl] || 0) + 1; });
   return '<option value="">' + _svcHelperEscape(emptyLabel || "不限定 / 按臂指定") + '</option>' + items.map((s, idx) => {
     const sid = String(s.service_id || s.id || "").trim();
-    const lbl = hintCounts[hints[idx]] > 1 ? (hints[idx] + " (" + sid + ")") : hints[idx];
+    const lbl = counts[labels[idx]] > 1 ? (labels[idx] + " (" + sid + ")") : labels[idx];
     return '<option value="' + _svcHelperEscape(sid) + '">' + _svcHelperEscape(lbl) + '</option>';
   }).join("");
 }

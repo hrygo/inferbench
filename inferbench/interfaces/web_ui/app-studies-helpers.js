@@ -58,3 +58,76 @@ function collectStudyArms(study) {
     });
   });
 }
+
+// Service selector fallback used only when app-services-helpers.js is unavailable.
+// Mirrors its filtering (drop noise/archived/stale) and "model · host:port" labels.
+function _studyFallbackEsc(value) {
+  if (typeof esc === "function") return esc(value);
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function _studyFallbackIsNoise(svc) {
+  if (!svc || typeof svc !== "object") return true;
+  if (String(svc.source || "") !== "discovered") return false;
+  const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  if (models.length > 0) return false;
+  const name = String(svc.display_name || svc.name || svc.service_id || "").toLowerCase();
+  if (/^unknown[-_]?cluster\b/.test(name) || name === "unknown") return true;
+  if (/^nginx[-_]?gateway[-_]?cluster\b/.test(name)) return true;
+  return false;
+}
+
+function _studyFallbackServiceLabel(svc) {
+  const sid = String(svc.service_id || svc.id || "").trim();
+  const name = String(svc.display_name || svc.name || "").trim() || sid;
+  const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  const title = models.length
+    ? (models[0] + (models.length > 1 ? (" +" + (models.length - 1)) : ""))
+    : name;
+  let urls = [];
+  if (Array.isArray(svc.effective_entry_urls) && svc.effective_entry_urls.length) urls = svc.effective_entry_urls;
+  else if (Array.isArray(svc.entry_urls) && svc.entry_urls.length) urls = svc.entry_urls;
+  else if (svc.entry_url) urls = [svc.entry_url];
+  urls = urls.map((u) => String(u || "").trim()).filter(Boolean);
+  const primary = String(urls[0] || "").replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  let label;
+  if (primary) {
+    label = title + " · " + primary + (urls.length > 1 ? (" (+" + (urls.length - 1) + ")") : "");
+  } else {
+    const nodes = Array.isArray(svc.member_node_ids) && svc.member_node_ids.length
+      ? svc.member_node_ids.map((n) => String(n || "").trim()).filter(Boolean)
+      : Array.from(new Set(
+          (Array.isArray(svc.members) ? svc.members : [])
+            .map((m) => String((m && m.node_id) || "").trim())
+            .filter(Boolean)
+        ));
+    let nodesLabel = "";
+    if (nodes.length === 1) nodesLabel = nodes[0];
+    else if (nodes.length > 1) nodesLabel = nodes.slice(0, 2).join(",") + (nodes.length > 2 ? (" 等" + nodes.length + "节点") : "");
+    label = nodesLabel ? (title + " · " + nodesLabel) : title;
+  }
+  const st = String(svc.status || "active").toLowerCase();
+  if (st && st !== "active" && st !== "healthy" && st !== "online") {
+    const stLabel = (typeof SVC_STATUS_LABELS !== "undefined" && SVC_STATUS_LABELS[st]) || st;
+    label += " [" + stLabel + "]";
+  }
+  return label;
+}
+
+function studyServiceOptionFallbackHtml(services, emptyLabel) {
+  const items = (Array.isArray(services) ? services : []).filter((s) => {
+    if (_studyFallbackIsNoise(s)) return false;
+    const st = String(s.status || "").toLowerCase();
+    return st !== "archived" && st !== "stale";
+  });
+  const labels = items.map((s) => _studyFallbackServiceLabel(s));
+  const counts = {};
+  labels.forEach((lbl) => { counts[lbl] = (counts[lbl] || 0) + 1; });
+  return '<option value="">' + _studyFallbackEsc(emptyLabel || "不限定 / 按臂指定") + '</option>' + items.map((s, idx) => {
+    const sid = String(s.service_id || s.id || "").trim();
+    const lbl = counts[labels[idx]] > 1 ? (labels[idx] + " (" + sid + ")") : labels[idx];
+    return '<option value="' + _studyFallbackEsc(sid) + '">' + _studyFallbackEsc(lbl) + '</option>';
+  }).join("");
+}

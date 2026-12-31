@@ -153,6 +153,9 @@
     if (typeof buildServiceSelectOptionsHtml === "function") {
       return buildServiceSelectOptionsHtml(services, emptyLabel || "跟随默认服务");
     }
+    if (typeof studyServiceOptionFallbackHtml === "function") {
+      return studyServiceOptionFallbackHtml(services, emptyLabel || "跟随默认服务");
+    }
     return '<option value="">' + studyEsc(emptyLabel || "跟随默认服务") + '</option>' + (services || []).map((s) =>
       '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>'
     ).join("");

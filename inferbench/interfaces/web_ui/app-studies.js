@@ -548,7 +548,9 @@ async function openCreateStudyDialog(prefill) {
   else if ($("sc-service")) {
     $("sc-service").innerHTML = typeof buildServiceSelectOptionsHtml === "function"
       ? buildServiceSelectOptionsHtml(studyUi.services, "不限定 / 按臂指定")
-      : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join(""));
+      : (typeof studyServiceOptionFallbackHtml === "function"
+        ? studyServiceOptionFallbackHtml(studyUi.services, "不限定 / 按臂指定")
+        : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join("")));
     if (opts.service_id) $("sc-service").value = opts.service_id;
   }
   const cachedCat = _studyCatalog();

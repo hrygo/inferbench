@@ -2029,6 +2029,53 @@ const servicesPayload = {
       entry_urls: ["http://203.0.113.30:8080"],
       status: "active",
     },
+    {
+      service_id: "svc_nomodel_0010",
+      display_name: "Manual-Svc",
+      source: "composite",
+      target_kind: "direct",
+      models: [],
+      entry_urls: ["http://203.0.113.40:9000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_nourl_0011",
+      display_name: "Node-Only",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["node-only-model"],
+      member_node_ids: ["node-a", "node-b", "node-c"],
+      status: "active",
+    },
+    {
+      service_id: "svc_multi_0012",
+      display_name: "Multi-Model",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Model-A", "Model-B"],
+      entry_urls: ["http://203.0.113.50:7000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_multientry_0013",
+      display_name: "Multi-Entry",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Multi-EP"],
+      effective_entry_urls: ["http://203.0.113.60:7100/", "http://203.0.113.61:7200"],
+      entry_urls: ["http://203.0.113.99:9999"],
+      status: "active",
+    },
+    {
+      service_id: "svc_degraded_0014",
+      display_name: "Slow-Model",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Slow-Model"],
+      member_node_ids: ["node-d"],
+      entry_urls: ["http://203.0.113.70:7300"],
+      status: "degraded",
+    },
   ],
 };
 const coldStudyBundle = {
@@ -2081,36 +2128,59 @@ for (const p of process.argv.slice(2)) {
   if (opts[0].value !== "" || opts[0].label !== "不限定 / 按臂指定") throw new Error("missing default empty option");
   const values = opts.map((o) => o.value);
   if (values.includes("svc_arch_0002")) throw new Error("archived service should be filtered");
+  if (values.includes("svc_stale_0001")) throw new Error("stale service should be filtered");
   if (values.includes("svc_noise_0003")) throw new Error("noise service should be filtered");
-  if (opts.length !== 8) throw new Error("unexpected option count: " + opts.length + " " + JSON.stringify(opts));
-  // Active services must come before stale services.
-  if (opts[opts.length - 1].value !== "svc_stale_0001") throw new Error("stale service should sort after active services");
-  if (!opts[opts.length - 1].label.includes("[已过期]")) throw new Error("stale service missing status tag: " + opts[opts.length - 1].label);
-  const pdOpt = opts.find((o) => o.value === "svc_pd_0004");
-  if (!pdOpt || !pdOpt.label.includes("DeepSeek-R1-Prod") || !pdOpt.label.includes("deepseek-r1-671b") || !pdOpt.label.includes("PD分离") || !pdOpt.label.includes("node-p1,node-d1")) {
-    throw new Error("PD service label not readable: " + JSON.stringify(pdOpt));
+  if (opts.length !== 12) throw new Error("unexpected option count: " + opts.length + " " + JSON.stringify(opts));
+  // Active services sort before degraded ones; degraded keeps a visible status suffix.
+  if (opts[opts.length - 1].value !== "svc_degraded_0014") throw new Error("degraded service should sort after active services");
+  if (opts[opts.length - 1].label !== "Slow-Model · 203.0.113.70:7300 [降级]") {
+    throw new Error("degraded label mismatch: " + opts[opts.length - 1].label);
   }
-  const dupA = opts.find((o) => o.value === "svc_dup_0005");
-  const dupB = opts.find((o) => o.value === "svc_dup_0006");
-  if (!dupA || !dupB || dupA.label === dupB.label || !dupA.label.includes("203.0.113.20:8000") || !dupB.label.includes("203.0.113.20:8001")) {
-    throw new Error("duplicate services were not disambiguated by entry URL: " + JSON.stringify([dupA, dupB]));
+  const labelOf = (sid) => { const o = opts.find((x) => x.value === sid); return o ? o.label : ""; };
+  const pdLabel = labelOf("svc_pd_0004");
+  if (pdLabel !== "deepseek-r1-671b · 203.0.113.10:8000") {
+    throw new Error("PD service label must be model + host:port: " + pdLabel);
   }
-  // Colliding entry URLs must preserve the URL hint AND append service_id.
-  const sameA = opts.find((o) => o.value === "svc_sameurl_0008");
-  const sameB = opts.find((o) => o.value === "svc_sameurl_0009");
+  if (pdLabel.includes("node-p1") || pdLabel.includes("PD分离")) {
+    throw new Error("PD service label kept redundant node/topology text: " + pdLabel);
+  }
+  if (labelOf("svc_dup_0005") !== "Llama-3-70B · 203.0.113.20:8000" || labelOf("svc_dup_0006") !== "Llama-3-70B · 203.0.113.20:8001") {
+    throw new Error("duplicate services were not distinguished by entry host:port: " + JSON.stringify([labelOf("svc_dup_0005"), labelOf("svc_dup_0006")]));
+  }
+  // Identical model + host:port options get service_id disambiguation.
   if (
-    !sameA || !sameB || sameA.label === sameB.label
-    || !sameA.label.includes("203.0.113.30:8080") || !sameA.label.includes("svc_sameurl_0008")
-    || !sameB.label.includes("203.0.113.30:8080") || !sameB.label.includes("svc_sameurl_0009")
+    labelOf("svc_sameurl_0008") !== "Shared-Proxy · 203.0.113.30:8080 (svc_sameurl_0008)"
+    || labelOf("svc_sameurl_0009") !== "Shared-Proxy · 203.0.113.30:8080 (svc_sameurl_0009)"
   ) {
-    throw new Error("same-URL collision lost URL hint or service_id: " + JSON.stringify([sameA, sameB]));
+    throw new Error("same-URL collision lost service_id disambiguation: " + JSON.stringify([labelOf("svc_sameurl_0008"), labelOf("svc_sameurl_0009")]));
   }
-  const gwOpt = opts.find((o) => o.value === "svc_gw_0007");
-  if (!gwOpt || !gwOpt.label.includes("External-GW") || !gwOpt.label.includes("外部网关") || !gwOpt.label.includes("api.example.invalid/v1")) {
-    throw new Error("gateway service label not readable: " + JSON.stringify(gwOpt));
+  if (labelOf("svc_gw_0007") !== "glm-5 · api.example.invalid/v1") {
+    throw new Error("gateway service label mismatch: " + labelOf("svc_gw_0007"));
+  }
+  if (labelOf("svc_nomodel_0010") !== "Manual-Svc · 203.0.113.40:9000") {
+    throw new Error("model-less service should fall back to display_name: " + labelOf("svc_nomodel_0010"));
+  }
+  if (labelOf("svc_nourl_0011") !== "node-only-model · node-a,node-b 等3节点") {
+    throw new Error("URL-less service should fall back to node summary: " + labelOf("svc_nourl_0011"));
+  }
+  if (labelOf("svc_multi_0012") !== "Model-A +1 · 203.0.113.50:7000") {
+    throw new Error("multi-model service should annotate +N: " + labelOf("svc_multi_0012"));
+  }
+  if (labelOf("svc_multientry_0013") !== "Multi-EP · 203.0.113.60:7100 (+1)") {
+    throw new Error("multi-entry service should prefer effective entry urls and annotate +N: " + labelOf("svc_multientry_0013"));
   }
   for (const o of opts.slice(1)) {
     if (/^svc_[0-9a-z_]+$/i.test(o.label)) throw new Error("option still displays raw service_id: " + JSON.stringify(o));
+  }
+  // Arm selects reuse the same "model · host:port" labels.
+  const W = vm.runInContext("InferBenchStudyWizard", context);
+  const armSelectHtml = W.renderWizardArmsHtml(
+    vm.runInContext("studyUi.wizardArms", context),
+    vm.runInContext("studyUi.services", context),
+    "two_arm_ab",
+  );
+  if (!armSelectHtml.includes(">deepseek-r1-671b · 203.0.113.10:8000</option>")) {
+    throw new Error("arm service select missing model + host:port label: " + armSelectHtml);
   }
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
@@ -2138,7 +2208,12 @@ const context = {
   console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set,
   document: { querySelectorAll: () => [] },
   $: (id) => (id === "create-study-dialog" ? dlg : (id === "sc-service" ? sc : null)),
-  fetchJson: async () => ({ services: [{ service_id: "svc_fb_001", display_name: "Fallback-Service" }] }),
+  fetchJson: async () => ({ services: [
+    { service_id: "svc_fb_001", display_name: "Fallback-Service" },
+    { service_id: "svc_fb_url", display_name: "Fallback-URL", models: ["FB-Model"], entry_urls: ["http://203.0.113.88:8080"] },
+    { service_id: "svc_fb_stale", display_name: "Stale-Fallback", status: "stale" },
+    { service_id: "svc_fb_arch", display_name: "Archived-Fallback", status: "archived" },
+  ] }),
 };
 context.window = context;
 vm.createContext(context);
@@ -2149,6 +2224,12 @@ for (const p of process.argv.slice(2)) {
   await vm.runInContext("openCreateStudyDialog()", context);
   if (!sc.innerHTML.includes('<option value="svc_fb_001">Fallback-Service</option>')) {
     throw new Error("standalone fallback did not render display_name: " + sc.innerHTML);
+  }
+  if (!sc.innerHTML.includes('<option value="svc_fb_url">FB-Model · 203.0.113.88:8080</option>')) {
+    throw new Error("standalone fallback did not render model + host:port: " + sc.innerHTML);
+  }
+  if (sc.innerHTML.includes("svc_fb_stale") || sc.innerHTML.includes("svc_fb_arch")) {
+    throw new Error("standalone fallback kept stale/archived services: " + sc.innerHTML);
   }
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
