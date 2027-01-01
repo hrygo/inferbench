@@ -98,18 +98,20 @@ function resolveInitialView() {
 }
 
 function syncHeaderControls(target) {
+  const view = target || (typeof state !== "undefined" && state.view) || "overview";
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
-  if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
-  if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies";
-  if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
-  if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services";
-  if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
-  if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology" || !admin;
-  if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
-  if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
-  if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
-  const composeAddNode = $("btn-compose-add-node");
-  if (composeAddNode) composeAddNode.hidden = !admin;
+  const hasRuns = typeof state !== "undefined" && Array.isArray(state.experiments) && state.experiments.length > 0;
+  const hasStudy = typeof studyUi !== "undefined" && Boolean(studyUi.currentStudy);
+  if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(view === "runs" && hasRuns);
+  if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = !(view === "studies" && hasStudy);
+  if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = view !== "nodes" || !admin;
+  if (ui.btnSyncServices) ui.btnSyncServices.hidden = view !== "services";
+  if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = view !== "services" || !admin;
+  if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = view !== "topology" || !admin;
+  if (ui.btnEventsPause) ui.btnEventsPause.hidden = view !== "activity";
+  if (ui.btnEventsClear) ui.btnEventsClear.hidden = view !== "activity";
+  if (ui.sseStatusPill) ui.sseStatusPill.hidden = view !== "activity";
+  const composeAddNode = $("btn-compose-add-node"); if (composeAddNode) composeAddNode.hidden = !admin;
 }
 
 function setView(viewName, options) {
@@ -376,12 +378,8 @@ function renderOverview() {
       '<span class="overview-run-chevron" aria-hidden="true">' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</span>' +
     '</div>';
   }).join("") : (
-    '<div class="overview-empty-card">' +
-      overviewEmptySvg("runs") +
-      '<strong>暂无实验记录</strong>' +
-      '<span>从上方场景模板或编排台发起首份基准评测。</span>' +
-      '<button class="btn btn--secondary btn--small" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">单次压测</span></button>' +
-    '</div>'
+    '<div class="overview-empty-card">' + overviewEmptySvg("runs") +
+      '<strong>暂无实验记录</strong><span>从上方场景模板或编排台发起首份基准评测。</span></div>'
   );
 
   ui.overviewFleetNote.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 在线 · " + onlineCards + " 卡可用") : "";

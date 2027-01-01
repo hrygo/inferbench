@@ -233,6 +233,7 @@ function renderLedger() {
   const empty = filtered.length === 0;
   ui.expEmpty.hidden = !empty;
   ui.ledgerTable.hidden = empty;
+  if (typeof syncHeaderControls === "function") syncHeaderControls();
   if (empty) {
     const emptyTitle = ui.expEmpty.querySelector("[data-empty-title]");
     const emptyMessage = ui.expEmpty.querySelector("[data-empty-message]");
@@ -240,9 +241,10 @@ function renderLedger() {
     if (emptyMessage) emptyMessage.textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
     const actBox = $("exp-empty-actions");
     if (actBox) {
+      const plusIcon = typeof iconSvg === "function" ? iconSvg("ic-plus", "ui-icon--xs") : "";
       actBox.innerHTML = total
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
-        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">' + plusIcon + '<span class="btn-label">单次压测</span></button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
       const rb = $("btn-reset-exp-filter");
       if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.originFilter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
       const ib = $("btn-empty-import-snapshot");

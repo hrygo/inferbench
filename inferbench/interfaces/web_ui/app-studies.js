@@ -156,6 +156,7 @@ function switchStudyTab(tabName) {
 function renderStudyDetail() {
   const empty = $("study-empty-state"), active = $("study-active-view"), study = studyUi.currentStudy;
   if ($("study-empty-create")) $("study-empty-create").hidden = false;
+  if (typeof syncHeaderControls === "function") syncHeaderControls();
   if (!study) { if (empty) empty.hidden = false; if (active) active.hidden = true; return; }
   if (empty) empty.hidden = true;
   if (active) active.hidden = false;

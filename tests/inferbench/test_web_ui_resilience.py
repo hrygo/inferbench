@@ -182,6 +182,9 @@ if (title.textContent !== "暂无实验记录") {
 if (message.textContent !== "前往编排台生成第一份实验草稿。") {
   throw new Error("unexpected empty-state message: " + message.textContent);
 }
+if (!actions.innerHTML.includes("单次压测") || actions.innerHTML.includes("新建实验")) {
+  throw new Error("unexpected empty-state actions copy: " + actions.innerHTML);
+}
 process.stdout.write("OK");
 """
         with tempfile.TemporaryDirectory() as td:
@@ -1696,14 +1699,28 @@ for (const p of process.argv.slice(2)) {
 vm.runInContext(`
   initWorkspaceUi();
   setCurrentPrincipal({ name: "alice", role: "user", is_admin: false });
-  syncHeaderControls("studies");
-  if ($("btn-open-create-study").hidden !== false) throw new Error("non-admin header create-study button hidden");
-  syncHeaderControls("services");
-  if ($("btn-sync-services").hidden !== false) throw new Error("non-admin sync-services button hidden");
-  if ($("btn-open-add-service").hidden !== true) throw new Error("non-admin add-service button should remain hidden");
+  state.view = "overview";
+  state.experiments = [{ experiment_id: "exp-1", status: "COMPLETED" }];
+  syncHeaderControls("overview");
+  if ($("btn-header-primary").hidden !== true) throw new Error("overview header should hide duplicate primary compose CTA");
+  state.view = "runs";
+  state.experiments = [];
+  syncHeaderControls("runs");
+  if ($("btn-header-primary").hidden !== true) throw new Error("empty runs view should hide header primary CTA");
+  state.experiments = [{ experiment_id: "exp-1", status: "COMPLETED" }];
+  syncHeaderControls("runs");
+  if ($("btn-header-primary").hidden !== false) throw new Error("non-empty runs view should show header primary CTA");
+  state.view = "studies";
   studyUi.currentStudy = null;
   renderStudyDetail();
   if ($("study-empty-create").hidden !== false) throw new Error("non-admin empty-state create-study button hidden");
+  if ($("btn-open-create-study").hidden !== true) throw new Error("empty studies view should hide duplicate header create-study button");
+  studyUi.currentStudy = { study_id: "STU-1", owner_name: "alice", status: "DRAFT", tracks: [] };
+  renderStudyDetail();
+  if ($("btn-open-create-study").hidden !== false) throw new Error("non-admin header create-study button hidden when study active");
+  syncHeaderControls("services");
+  if ($("btn-sync-services").hidden !== false) throw new Error("non-admin sync-services button hidden");
+  if ($("btn-open-add-service").hidden !== true) throw new Error("non-admin add-service button should remain hidden");
   if (!studyCanMutate({ owner_name: "alice" })) throw new Error("owner should be able to mutate own study");
   if (studyCanMutate({ owner_name: "bob" })) throw new Error("non-owner should not mutate other user's study");
   renderStudyCtaBar({ study_id: "STU-1", owner_name: "alice", status: "COMPLETED" });
