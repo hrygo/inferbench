@@ -553,6 +553,67 @@ class TestKubernetesWorkloadDiscovery(unittest.TestCase):
         self.assertEqual([w.container.k8s_pod_name for w in res_fb.workloads], ["mock-a"])
         self.assertIn("k8s_cluster_wide_403_fallback:inferbench-lab", res_fb.warnings)
 
+    def test_k8s_discovery_extracts_memory_limits_shm_and_oomkilled(self) -> None:
+        pod_limited = _vllm_pod()
+        pod_limited["metadata"]["name"] = "vllm-limited-0"
+        pod_limited["metadata"]["uid"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        pod_limited["spec"]["volumes"] = [
+            {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": "32Gi"}},
+        ]
+        pod_limited["spec"]["containers"][0]["resources"] = {
+            "requests": {"memory": "96Gi", "hygon.com/dcu": "4"},
+            "limits": {"memory": "128Gi", "hygon.com/dcu": "4"},
+        }
+        pod_limited["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "dshm", "mountPath": "/dev/shm"},
+        ]
+        pod_limited["status"]["qosClass"] = "Burstable"
+        pod_limited["status"]["containerStatuses"] = [
+            {
+                "name": "vllm",
+                "restartCount": 2,
+                "state": {"running": {"startedAt": "2026-12-30T10:20:00Z"}},
+                "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}},
+            }
+        ]
+
+        pod_unbounded = _vllm_pod()
+        pod_unbounded["metadata"]["name"] = "vllm-unbounded-0"
+        pod_unbounded["metadata"]["uid"] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        pod_unbounded["spec"]["volumes"] = [
+            {"name": "shm", "emptyDir": {"medium": "Memory"}},
+        ]
+        pod_unbounded["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "shm", "mountPath": "/dev/shm/"},
+        ]
+        pod_unbounded["status"]["qosClass"] = "BestEffort"
+
+        getter, _calls = self._getter(_discovery_payloads([pod_limited, pod_unbounded]))
+        res = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        by_pod = {w.container.k8s_pod_name: w.container for w in res.workloads}
+
+        lim_k8s = by_pod["vllm-limited-0"].ext["k8s"]
+        self.assertEqual(lim_k8s["qos_class"], "Burstable")
+        self.assertEqual(lim_k8s["memory_request"], "96Gi")
+        self.assertEqual(lim_k8s["memory_limit"], "128Gi")
+        self.assertEqual(lim_k8s["shm_size_limit"], "32Gi")
+        self.assertEqual(lim_k8s["last_terminated_reason"], "OOMKilled")
+        self.assertEqual(lim_k8s["last_terminated_exit_code"], 137)
+        self.assertEqual(by_pod["vllm-limited-0"].restart_count, 2)
+
+        unb_k8s = by_pod["vllm-unbounded-0"].ext["k8s"]
+        self.assertEqual(unb_k8s["qos_class"], "BestEffort")
+        self.assertEqual(unb_k8s["memory_request"], "")
+        self.assertEqual(unb_k8s["memory_limit"], "")
+        self.assertEqual(unb_k8s["shm_size_limit"], "unbounded")
+        self.assertNotIn("last_terminated_reason", unb_k8s)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@
 
 ### 新增
 - **实时与离线集群拓扑图宿主泳道升级（共享零状态渲染与 EGM 加固）**：新增共享零全局状态渲染模块 `inferbench/interfaces/web_ui/app-topology-swimlane.js`，统一驱动实时拓扑（`app-topology.js` / `app-topology-helpers.js`）与离线只读镜像拓扑（`app-offline-topology.js`）的宿主分组泳道布局，消除 330+ 行重复代码并删除旧离线 SVG 死代码；收敛路由至计算池的单通道 HTTP / RDMA KV 总线（`ResizeObserver` 自适应对齐）、隔离进程健康态与宿主 HBM/温度告警（含单机独立部署卡片一致性）、精准展示 GPU 卡数及超 16 卡显式溢出徽章、动态适配 PD 泳道列数并保留混合集群 `unified` 补充池、补齐离线多集群可见标题与按集群隔离 RDMA 判定，并更新 `styles.css?v=20261231r2` 与脚本缓存版本号及打包白名单与回归测试。
+- **预检内核 KFD/OOM 日志采集与 K8s 内存/SHM 审计字段（#264、#254）**：`preflight_builder.py` 升级 `kernel_hw_errors.txt` 采集带时间戳的 `dmesg -T --level=warn,err,crit,alert,emerg`（不支持时自动回退至 `dmesg --level=err,crit,alert,emerg`）并扩充 `kfd`/`amdgpu`/`hycu`/`hydcu`/`ttm`/OOM 过滤规则；`S0Auditor` 与 `s0_report.md.j2` 新增内核 OOM / KFD 日志计数、告警与最近样本摘录；`discover_k8s_inference_workloads` 在 `ext["k8s"]` 补齐只读内存请求/上限、`qosClass`、`/dev/shm` `emptyDir(Memory)` 容量上限及 `lastState.terminated`（如 `OOMKilled`）审计元数据，同时完整保留 NodePort 映射与白名单脱敏边界。
 
 ## 2.6.0 — 2026-12-31
 

@@ -122,6 +122,41 @@ class TestWave6Hardening(unittest.TestCase):
             md = auditor.render_markdown(audit)
             self.assertIn("4096.0", md)
 
+    def test_s0_auditor_detects_kernel_oom_and_kfd_events(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tar_path = Path(td) / "node-sim_raw.tar.gz"
+            kerr = (
+                "[Tue Dec 30 10:15:22 2026] Memory cgroup out of memory: Killed process 8812 (python3)\n"
+                "[Tue Dec 30 10:15:23 2026] kfd kfd: amdgpu: Process 8812 evicted queues\n"
+                "[Tue Dec 30 10:15:24 2026] hycu 0000:c1:00.0: GPU reset begin\n"
+                "\n--- STDERR ---\n"
+                "dmesg: ignored kfd stderr noise\n"
+            )
+            with tarfile.open(tar_path, "w:gz") as tar:
+                for name, body in {
+                    "node-sim_raw/cmdline.txt": "BOOT_IMAGE=/vmlinuz iommu=pt\n",
+                    "node-sim_raw/kernel_hw_errors.txt": kerr,
+                }.items():
+                    data = body.encode("utf-8")
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+
+            auditor = S0Auditor()
+            audit = auditor.audit_preflight_tar(tar_path)
+            self.assertEqual(audit["status"], "PASS")
+            ke = audit["kernel_events"]
+            self.assertEqual(ke["oom_count"], 1)
+            self.assertEqual(ke["kfd_driver_count"], 2)
+            self.assertEqual(len(ke["oom_samples"]), 1)
+            self.assertEqual(len(ke["kfd_samples"]), 2)
+            self.assertTrue(any("Kernel OOM/Killed process" in w for w in audit["warnings"]))
+            self.assertTrue(any("Hygon/KFD driver events" in w for w in audit["warnings"]))
+            md = auditor.render_markdown(audit)
+            self.assertIn("内核 OOM / KFD 日志摘录", md)
+            self.assertIn("Memory cgroup out of memory", md)
+            self.assertIn("evicted queues", md)
+
     def test_cli_compare_and_ulimit_check(self) -> None:
         limit_info = check_open_file_limit(65535)
         self.assertIn("soft", limit_info)
