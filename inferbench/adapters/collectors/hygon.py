@@ -671,13 +671,15 @@ class HygonCollector:
             endpoint_identities=endpoint_identities,
         )
 
-    def preflight(self, *, node_id: str, output_dir: Path) -> Path:
+    def preflight(self, *, node_id: str, output_dir: Path, fs_root: Path = Path("/")) -> Path:
         return build_readonly_preflight_tar(
             node_id=node_id,
             vendor=Vendor.HYGON.value,
             runner=self._runner,
             output_dir=output_dir,
             timeout_sec=self._timeout,
+            fs_root=fs_root,
+            hy_smi_bin=self._driver_bin(),
         )
 
     def _detect_external_runners(self) -> tuple[str, ...]:

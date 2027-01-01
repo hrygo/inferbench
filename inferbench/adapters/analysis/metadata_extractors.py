@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from typing import Any
+
+from inferbench.adapters.collectors.hygon_driver_probe import parse_hygon_driver_artifacts
 
 _SGLANG_RUNTIME_KEYS = frozenset({
     "tp_size",
@@ -304,8 +307,31 @@ def _parse_s0_cmdline(cmdline: str) -> tuple[list[str], dict[str, Any], dict[str
     return sanitized, cfg, stk
 
 
+S0_METADATA_FILE_PREFIXES: tuple[str, ...] = (
+    "01_host_os",
+    "02_numa_cgroup",
+    "04_dcu_hysmi",
+    "06_proc_",
+    "07_versions_",
+    "uname",
+    "lscpu",
+    "free_bytes",
+    "hy_smi",
+    "hygon_modinfo",
+    "hygon_packages",
+    "hygon_host_driver",
+    "preflight_meta",
+)
+_RAW_UNAME_KERNEL_RE = re.compile(r"(?m)^\s*Linux\s+\S+\s+(\S+)")
+_LSCPU_CORES_RE = re.compile(r"(?im)^(?:CPU\(s\)|CPU)\s*[：:]\s*(\d+)\s*$")
+
+
+def _strip_stderr_block(text: str) -> str:
+    return (text or "").split("\n--- STDERR ---\n", 1)[0]
+
+
 def extract_s0_bundle_metadata(text_files: Mapping[str, str], archive_name: str = "") -> dict[str, Any]:
-    """Extract allowlisted hardware/OS/GPU/cmdline/version metadata from S0 raw bundle text files."""
+    """Extract allowlisted hardware/OS/GPU/driver/cmdline/version metadata from S0 raw bundle text files."""
     hw: dict[str, Any] = {}
     cfg: dict[str, Any] = {}
     stk: dict[str, Any] = {}
@@ -313,7 +339,30 @@ def extract_s0_bundle_metadata(text_files: Mapping[str, str], archive_name: str 
     if code:
         hw["server_code"] = code
 
-    host_os = next((v for k, v in text_files.items() if k.endswith("01_host_os.txt")), "")
+    def _find_text(*suffixes: str) -> str:
+        for sfx in suffixes:
+            for k, v in text_files.items():
+                if k.endswith(sfx) and v:
+                    return _strip_stderr_block(v)
+        return ""
+
+    pf_meta_raw = _find_text("preflight_meta.json")
+    if pf_meta_raw:
+        try:
+            pf_meta = json.loads(pf_meta_raw)
+            if isinstance(pf_meta, Mapping):
+                if pf_meta.get("collected_at"):
+                    hw.setdefault("captured_at", str(pf_meta["collected_at"]))
+                if pf_meta.get("vendor"):
+                    hw.setdefault("observed_vendor", str(pf_meta["vendor"]).strip().lower())
+                if not hw.get("server_code") and pf_meta.get("node_id"):
+                    inferred = extract_server_code(str(pf_meta["node_id"]))
+                    if inferred:
+                        hw["server_code"] = inferred
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    host_os = _find_text("01_host_os.txt")
     if host_os:
         if m := _S0_TS_RE.search(host_os):
             hw["captured_at"] = m.group(1)
@@ -334,14 +383,35 @@ def extract_s0_bundle_metadata(text_files: Mapping[str, str], archive_name: str 
             elif raw_mem > 0:
                 hw["ram_gb"] = round(raw_mem / 1024.0, 1)
 
-    numa = next((v for k, v in text_files.items() if k.endswith("02_numa_cgroup.txt")), "")
+    uname_txt = _find_text("uname.txt")
+    if uname_txt and not hw.get("kernel_version"):
+        if m := _RAW_UNAME_KERNEL_RE.search(uname_txt):
+            hw["kernel_version"] = m.group(1)
+
+    free_txt = _find_text("free_bytes.txt")
+    if free_txt and not hw.get("ram_gb"):
+        if m := _MEM_LINE_RE.search(free_txt):
+            raw_mem = int(m.group(1))
+            if raw_mem > 10_000_000_000:
+                hw["ram_gb"] = round(raw_mem / (1024.0 ** 3), 1)
+            elif raw_mem > 0:
+                hw["ram_gb"] = round(raw_mem / 1024.0, 1)
+
+    numa = _find_text("02_numa_cgroup.txt", "lscpu.txt")
     if numa:
         if m := _S0_CPU_MODEL_RE.search(numa):
             hw["cpu_model"] = m.group(1).strip()
+        if not hw.get("cpu_cores"):
+            if m := _LSCPU_CORES_RE.search(numa):
+                hw["cpu_cores"] = int(m.group(1))
         if "HygonGenuine" in numa:
             hw["observed_vendor"] = "hygon"
 
-    hysmi = next((v for k, v in text_files.items() if k.endswith("04_dcu_hysmi.txt")), "")
+    hysmi_chunks = [
+        _find_text(sfx)
+        for sfx in ("04_dcu_hysmi.txt", "hy_smi.txt", "hy_smi_mem.txt", "hy_smi_topo.txt")
+    ]
+    hysmi = "\n".join(chunk for chunk in hysmi_chunks if chunk)
     if hysmi:
         hcu_ids = set(_HCU_INDEX_RE.findall(hysmi))
         if not hcu_ids:
@@ -359,6 +429,39 @@ def extract_s0_bundle_metadata(text_files: Mapping[str, str], archive_name: str 
         numa_nodes = {f"HCU{idx}": int(node) for idx, node in _S0_NUMA_MAP_RE.findall(hysmi)}
         if numa_nodes:
             hw["topology_json"] = {"numa_node": numa_nodes}
+
+    # Hygon host driver & firmware extraction (structured JSON first, raw text fallback)
+    drv_json_raw = _find_text("hygon_host_driver.json")
+    if drv_json_raw:
+        try:
+            drv_obj = json.loads(drv_json_raw)
+            if isinstance(drv_obj, Mapping):
+                if drv_obj.get("driver_version"):
+                    hw["driver_version"] = str(drv_obj["driver_version"]).strip()
+                    hw.setdefault("observed_vendor", "hygon")
+                if drv_obj.get("firmware_version"):
+                    hw["firmware_version"] = str(drv_obj["firmware_version"]).strip()
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    if not hw.get("driver_version") or not hw.get("firmware_version"):
+        pkg_txt = _find_text("hygon_packages.txt")
+        smi_drv_txt = _find_text("hy_smi_driver.txt")
+        smi_fw_txt = _find_text("hy_smi_firmware.txt")
+        mod_txt = _find_text("hygon_modinfo.txt")
+        if any((pkg_txt, smi_drv_txt, smi_fw_txt, mod_txt, hysmi)):
+            parsed_drv = parse_hygon_driver_artifacts(
+                packages_out=pkg_txt,
+                hy_smi_driver_out=smi_drv_txt or hysmi,
+                used_showdriver_flag=bool(smi_drv_txt),
+                hy_smi_fw_out=smi_fw_txt or hysmi,
+                modinfo_out=mod_txt,
+            )
+            if not hw.get("driver_version") and parsed_drv.get("driver_version"):
+                hw["driver_version"] = str(parsed_drv["driver_version"])
+                hw.setdefault("observed_vendor", "hygon")
+            if not hw.get("firmware_version") and parsed_drv.get("firmware_version"):
+                hw["firmware_version"] = str(parsed_drv["firmware_version"])
 
     for key, text in sorted(text_files.items()):
         name = key.rsplit("/", 1)[-1]

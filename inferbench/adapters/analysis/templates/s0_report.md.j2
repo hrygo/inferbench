@@ -24,6 +24,16 @@
 {% else %}
 - 无额外风险提示。
 {% endif %}
+{% if driver_audit %}
+
+## 海光驱动与 DTK 兼容性审计
+
+- **宿主机驱动版本**: `{{ driver_audit.driver_version or "unknown" }}`
+- **固件 / VBIOS 版本**: `{{ driver_audit.firmware_version or "unknown" }}`
+- **内核模块 / vermagic**: `{{ driver_audit.kernel_module or "unknown" }}` / `{{ driver_audit.vermagic or "unknown" }}`
+- **`/dev/kfd` / `/dev/mkfd` 字符设备**: `{{ driver_audit.kfd_char_dev }}` / `{{ driver_audit.mkfd_char_dev }}`
+- **DTK 26.04 / DTK 26.10 就绪判定**: `{{ driver_audit.dtk2604_ready }}` / `{{ driver_audit.dtk2610_ready }}`
+{% endif %}
 {% if kernel_events and (kernel_events.oom_count or kernel_events.kfd_driver_count) %}
 
 ## 内核 OOM / KFD 日志摘录

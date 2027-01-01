@@ -99,6 +99,26 @@ def test_sglang_static_rules_cuda_graph_deep_ep_and_speculative_clear():
     assert not [f for f in cleared if f.severity == "error"]
 
 
+def test_sglang_dflash_uses_request_batch_cuda_graph_and_draft_token_normalization():
+    from inferbench.adapters.engines.sglang_rules import merge_effective_params, normalize_server_info
+
+    rule = SGLangValidationRule()
+    norm = normalize_server_info({"speculative_algorithm": "DFLASH", "speculative_num_draft_tokens": 8})
+    assert norm["speculative_block_size"] == 7
+    dflash_ok = rule.validate_static(
+        {"tp_size": 2, "speculative_algorithm": "DFLASH", "speculative_block_size": 7, "max_running_requests": 16},
+        {"cuda_graph_max_bs": 16, "speculative_num_draft_tokens": 8},
+    )
+    assert not [f for f in dflash_ok if f.severity == "error"]
+    dflash_exceed = rule.validate_static(
+        {"tp_size": 2, "speculative_algorithm": "DFLASH", "speculative_block_size": 7, "max_running_requests": 24},
+        {"cuda_graph_max_bs": 16},
+    )
+    assert "CUDA_GRAPH_SLOT_EXCEEDED" in {f.code for f in dflash_exceed}
+    cleared = merge_effective_params({"speculative_algorithm": None}, {"speculative_num_draft_tokens": 8})
+    assert "speculative_block_size" not in cleared and "speculative_num_draft_tokens" not in cleared
+
+
 def test_pareto_frontier_ties_none_ghost_and_hollow():
     axes = [ParetoAxisSpec("goodput", "maximize"), ParetoAxisSpec("tpot", "minimize")]
     pts = [

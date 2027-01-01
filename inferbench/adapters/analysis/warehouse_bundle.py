@@ -20,6 +20,7 @@ from inferbench.adapters.analysis.evidence_sanitizer import (
 )
 from inferbench.adapters.analysis.intel_scorer import IntelSandboxScorer
 from inferbench.adapters.analysis.metadata_extractors import (
+    S0_METADATA_FILE_PREFIXES,
     extract_host_baseline_text,
     extract_models_info,
     extract_prometheus_meta_text,
@@ -417,7 +418,7 @@ class WarehouseBundleIngestor:
                     decoded = raw.decode("utf-8", errors="ignore")
                     if scan_text_for_secrets(decoded):
                         raise ValueError("SECRET_SCAN_REJECTED")
-                    if member_path.name.startswith(("01_host_os", "02_numa_cgroup", "04_dcu_hysmi", "06_proc_", "07_versions_")):
+                    if member_path.name.startswith(S0_METADATA_FILE_PREFIXES):
                         s0_texts[member_path.as_posix()] = decoded
                 members.append({"path": member_path.as_posix(), "byte_size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
         return {"member_count": len(members), "members": members, **extract_s0_bundle_metadata(s0_texts, archive_path.name)}

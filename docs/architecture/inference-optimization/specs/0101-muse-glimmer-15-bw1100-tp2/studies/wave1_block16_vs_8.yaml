@@ -1,0 +1,90 @@
+name: "muse-glimmer-15-mm-halfnode-tp2-w1-block16-vs-8"
+description: "多模态锁定 (+ViT, mem=0.84) 双半机 2×TP=2 同窗并行对比 DFlash-2 验证块 16 vs 8"
+topology_mode: two_arm_ab
+default_switch_mode: manual_gate
+hardware_alignment: matched_node_parallel
+common_invariants:
+  model: "Muse-Glimmer-1.5-30B"
+  temperature: 0.0
+  cache_cleanup_enabled: true
+suite_spec:
+  atoms:
+    - "tool_call_structured_gate"
+    - "spec_decode_code_edit"
+    - "goodput_concurrency_sweep"
+    - "coding_multiturn_session"
+    - "reasoning_cot_asymmetric"
+  ignore_eos_perf: true
+  max_tokens_by_atom:
+    spec_decode_code_edit: 1024
+    goodput_concurrency_sweep: 1024
+    coding_multiturn_session: 1536
+    reasoning_cot_asymmetric: 2048
+  rounds_by_atom:
+    coding_multiturn_session: 4
+  replicates: 3
+  warmup_requests: 8
+  prompt_seed: 20270101
+  telemetry_t1_enabled: true
+  telemetry_interval_sec: 5
+  steady_state_window_mode: trim_pct
+  steady_state_trim_pct: 0.15
+  prompt_length_calibration: auto
+  context_growth_mode: snowball
+guardrail_policy:
+  p0_safety_floor:
+    error_count_max: 0
+    retracted_delta_max: 0
+    ttft_gt_120s_count_max: 0
+    hbm_peak_pct_max: 92.0
+    ram_peak_pct_max: 85.0
+  p0_quality_gates:
+    tag_leak_count_max: 0
+    ufffd_count_max: 0
+    empty_content_count_max: 0
+  p1_slo_targets:
+    s2b_tpot_p95_ms: {green_max: 35.0, yellow_max: 45.0}
+    s2b_hot_cache_hit_rate: {green_min: 0.90, yellow_min: 0.85}
+    s3_short_ttft_p95_regression_pct: {green_max: 20.0, yellow_max: 20.0}
+  noise_floor_pct: 3.0
+  expected_retractions: false
+comparability_policy:
+  require_same_suite_checksum: true
+  require_same_hardware_class_fingerprint: true
+  forbid_mixed_semantic_scope: true
+  finals_max_window_hours: 24
+pareto_axes:
+  - {metric: goodput_tok_s_per_gpu, direction: maximize, unit: tok/s/gpu}
+  - {metric: s2b_tpot_p95_ms, direction: minimize, slo_threshold: 35.0, unit: ms}
+tracks:
+  - name: "wave1-mm-dflash-block"
+    track_kind: "exploration"
+    waves:
+      - wave_no: 1
+        name: "Wave 1: Multimodal DFlash-2 Block 16 vs Block 8"
+        arms:
+          - label: "W1-A0-blk16"
+            role: "control"
+            service_id: "<service-id-half-a>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 15
+              chunked_prefill_size: 8192
+              max_running_requests: 16
+              kv_cache_dtype: "auto"
+            purpose: "多模态 (+ViT, mem=0.84) 官方默认 16-token 验证块基线"
+          - label: "W1-B1-blk8"
+            role: "challenger"
+            parent_label: "W1-A0-blk16"
+            service_id: "<service-id-half-b>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 7
+              chunked_prefill_size: 8192
+              max_running_requests: 16
+              kv_cache_dtype: "auto"
+            purpose: "多模态 (+ViT, mem=0.84) 适配 BW1100 算力拐点的 8-token 验证块"
