@@ -29,12 +29,14 @@ def cmd_atoms(args: argparse.Namespace) -> int:
 
 def cmd_compose(args: argparse.Namespace) -> int:
     from inferbench.application.atom_catalog import compose_experiment_spec
+    from inferbench.domain.routing_policy import validate_session_id_header
 
     overrides = json.loads(args.overrides_json) if args.overrides_json else None
     execution_policy = json.loads(args.execution_policy_json) if args.execution_policy_json else None
+    raw_hdr = getattr(args, "session_id_header", None)
     routing_overrides = (
-        {"session_id_header": str(args.session_id_header).strip()}
-        if getattr(args, "session_id_header", "")
+        {"session_id_header": validate_session_id_header(raw_hdr)}
+        if raw_hdr is not None
         else None
     )
     spec = compose_experiment_spec(
@@ -107,8 +109,8 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p_comp.add_argument("--name", default="")
     p_comp.add_argument(
         "--session-id-header",
-        default="",
-        help="Custom HTTP session header for session-aware routers (e.g. x-deepseek-harness-session-id)",
+        default=None,
+        help="Custom HTTP session header for session-aware routers (e.g. x-deepseek-harness-session-id; pass '' to disable)",
     )
     p_comp.add_argument(
         "--intensity",

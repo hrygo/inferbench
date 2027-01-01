@@ -324,8 +324,6 @@ async function loadAtomCatalog() {
     syncJourney();
     if (typeof renderOverviewRecipes === "function") renderOverviewRecipes();
     if (typeof InferBenchStageDisplay !== "undefined") InferBenchStageDisplay.notifyCatalogUpdated(catalogCache);
-    // Atom catalog drives human-readable stage titles in run details; refresh an open
-    // detail drawer when the catalog arrives after the drawer was first rendered.
     if (state.activeDetailExpId && ui.detailPanel && ui.detailPanel.open && typeof loadExperimentDetail === "function") {
       void loadExperimentDetail(state.activeDetailExpId, { silent: true });
     }
@@ -506,6 +504,8 @@ function validateComposeInputs(p) {
   if (!p.model) return { msg: "请填写待测模型名。", focus: ui.qpModel };
   const bad = invalidTargetUrl(p.target_urls);
   if (bad) return { msg: "端点格式无效：" + bad, focus: ui.qpTarget };
+  const rsaErr = typeof validateRouterSessionComposeInput === "function" ? validateRouterSessionComposeInput() : null;
+  if (rsaErr) return rsaErr;
   const policyChecks = [
     [ui.polStageRetries, "阶段重试次数", 0, 5],
     [ui.polReqRetries, "瞬态请求重试", 0, 5],

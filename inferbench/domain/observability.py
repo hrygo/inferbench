@@ -149,7 +149,7 @@ CARD_TEMP_CRITICAL_C = 88.0
 
 
 def _instance_counter_key(item: Mapping[str, Any]) -> str:
-    for field_name in ("metrics_url", "instance_id", "url", "endpoint"):
+    for field_name in ("instance_id", "metrics_url", "url", "endpoint"):
         raw = item.get(field_name)
         if raw is not None:
             val = str(raw).strip()

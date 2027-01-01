@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from inferbench.domain.routing_policy import validate_session_id_header
+
 REJECTION_STATUSES = frozenset({400, 409, 422, 503})
 ROUTING_FIELD_TOKENS = ("routed_dp_rank", "x-data-parallel-rank")
 UNSUPPORTED_SEMANTIC_TOKENS = (
@@ -29,8 +31,11 @@ def inject_session_header(
     header_name: str = "X-Session-Id",
 ) -> dict[str, str]:
     out = dict(headers)
-    key = str(session_key or "").strip()
-    name = str(header_name or "").strip()
+    raw_key = str(session_key or "")
+    if any(ch in raw_key for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Invalid session_key: HTTP header control characters are forbidden")
+    key = raw_key.strip()
+    name = validate_session_id_header(header_name)
     if not key or not name:
         return out
     existing = {str(k).strip().lower(): k for k in out}

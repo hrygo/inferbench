@@ -30,7 +30,8 @@ function buildTuneDraftForAtom(atom, focusIdx) {
   const sharedExtra = Object.assign({}, baseEx, ovEx);
   if (isSoak && !ovEx.duration_sec) sharedExtra.duration_sec = recipeDefaultDur || Number(baseEx.duration_sec || 300);
   if (aid === "coding_multiturn_session" && ovEx.tool_pause_ms === undefined && isSingleStream) sharedExtra.tool_pause_ms = 0;
-  return { atomId: aid, focusIdx: Number.isInteger(focusIdx) ? focusIdx : -1, engine: ov.engine || "", extra: sharedExtra, stages: stages.map((s) => cloneTuneObj(s)), forceSingleConc: false, ladderNote: "", ladderTone: "" };
+  const includeUnpinnedControl = typeof ov.include_unpinned_control === "boolean" ? ov.include_unpinned_control : undefined;
+  return { atomId: aid, focusIdx: Number.isInteger(focusIdx) ? focusIdx : -1, engine: ov.engine || "", includeUnpinnedControl, extra: sharedExtra, stages: stages.map((s) => cloneTuneObj(s)), forceSingleConc: false, ladderNote: "", ladderTone: "" };
 }
 
 function openAtomTuneDialog(atomId, focusIdx) {
@@ -434,6 +435,9 @@ function buildCompactSharedExtra(atom, draft) {
     if (ex.slo_ttft_ms !== undefined && Number(ex.slo_ttft_ms) !== Number(tmplEx.slo_ttft_ms ?? 2000)) out.slo_ttft_ms = Number(ex.slo_ttft_ms);
     if (ex.slo_tpot_ms !== undefined && Number(ex.slo_tpot_ms) !== Number(tmplEx.slo_tpot_ms ?? 50)) out.slo_tpot_ms = Number(ex.slo_tpot_ms);
   }
+  if (aid === "router_session_affinity_kv" && typeof buildCompactRouterSessionExtra === "function") {
+    buildCompactRouterSessionExtra(ex, tmplEx, out);
+  }
   return out;
 }
 
@@ -476,6 +480,7 @@ function buildAppliedOverridePayload(atom, draft) {
   const rows = draft.stages || [];
   const next = {};
   if (draft.engine) next.engine = draft.engine;
+  if (aid === "router_session_affinity_kv" && typeof draft.includeUnpinnedControl === "boolean") next.include_unpinned_control = draft.includeUnpinnedControl;
   if (Object.keys(sharedExtra).length) next.extra_params = sharedExtra;
 
   // Keep single-stage scalar override lean when a single-stage atom stays single-stage
@@ -653,14 +658,13 @@ function renderAtomOverridePanel() {
   });
   const applyBtn = $("btn-ov-apply");
   if (applyBtn) applyBtn.addEventListener("click", () => {
+    if (typeof checkRouterSessionTuneBeforeApply === "function" && !checkRouterSessionTuneBeforeApply(atom.atom_id)) return;
     readSharedFieldsIntoDraft(atom, draft);
     clearAtomOverridesFor(atom.atom_id);
     const applied = buildAppliedOverridePayload(atom, draft);
     if (applied) state.atomOverrides[atom.atom_id] = applied;
     closeAtomTuneDialog();
-    resetFlowForChoiceChange();
-    syncPolicyUi();
-    renderExecutionBlueprint();
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
     showToast(applied ? "已更新阶段参数" : "参数与默认一致，无需覆盖", "ok");
   });
 

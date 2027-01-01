@@ -428,6 +428,7 @@ class TransportExecutionContext:
     soak_state: SoakSessionState
     pacer: PoissonPacer | None = None
     soak_enabled: bool = False
+    duration_ignored_reason: str = ""
 
 
 def init_execution_context(
@@ -442,7 +443,13 @@ def init_execution_context(
     extra = spec.extra_params
     timeout_sec = float(extra.get("request_timeout_sec", default_timeout_sec))
     read_timeout = float(extra.get("read_timeout_sec", min(timeout_sec, 120.0)))
-    duration_sec = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
+    raw_duration_sec = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
+    duration_ignored_reason = ""
+    if raw_duration_sec > 0.0 and (has_causal_groups(planned) or has_dual_streams(planned)):
+        duration_sec = 0.0
+        duration_ignored_reason = "causal_or_dual_stream_stage"
+    else:
+        duration_sec = raw_duration_sec
     window_sec = max(5.0, float(extra.get("window_sec", 60.0) or 60.0))
     warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
     warmup_reqs = (
@@ -468,6 +475,7 @@ def init_execution_context(
         window_sec=window_sec, warmup_n=warmup_n, warmup_reqs=warmup_reqs,
         prefix_prime_reqs=prefix_prime_reqs, max_retry=max_retry, api_key=api_key,
         headers=headers, cb=cb, pacer=None, soak_state=soak_state, soak_enabled=soak_enabled,
+        duration_ignored_reason=duration_ignored_reason,
     )
 
 
@@ -496,6 +504,8 @@ def finalize_execution_meta(
         "circuit_breaker_tripped": bool(ctx.cb and ctx.cb.tripped),
         "warmup_sec": round(warmup_sec, 4),
     }
+    if ctx.duration_ignored_reason:
+        meta["duration_ignored_reason"] = ctx.duration_ignored_reason
     if include_zero_warmup or ctx.warmup_reqs:
         meta["warmup_requests"] = len(ctx.warmup_reqs)
     if ctx.prefix_prime_reqs:

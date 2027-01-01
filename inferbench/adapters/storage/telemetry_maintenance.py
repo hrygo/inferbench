@@ -177,8 +177,8 @@ inst_raw AS (
         b.ts_ns,
         (b.ts_ns / ?1) * ?2 AS bucket_ts_ns,
         COALESCE(
-            NULLIF(TRIM(CAST(json_extract(je.value, '$.metrics_url') AS TEXT)), ''),
             NULLIF(TRIM(CAST(json_extract(je.value, '$.instance_id') AS TEXT)), ''),
+            NULLIF(TRIM(CAST(json_extract(je.value, '$.metrics_url') AS TEXT)), ''),
             NULLIF(TRIM(CAST(json_extract(je.value, '$.url') AS TEXT)), ''),
             NULLIF(TRIM(CAST(json_extract(je.value, '$.endpoint') AS TEXT)), ''),
             CAST(je.key AS TEXT)

@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 try:
-    from pydantic import BaseModel, Field  # type: ignore[import-not-found]
+    from pydantic import BaseModel, Field, field_validator  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover
     BaseModel = None  # type: ignore[assignment]
     Field = None  # type: ignore[assignment]
+    field_validator = None  # type: ignore[assignment]
 
 from inferbench import __version__
+from inferbench.domain.routing_policy import validate_session_id_header
 
 
 def has_pydantic() -> bool:
@@ -145,8 +147,6 @@ if BaseModel is not None:
         node_id: str = ""
         service_id: str = ""
         isolation_policy: str = ""
-        topology_auto: bool = True
-        routing_overrides: dict[str, Any] = Field(default_factory=dict)
         recipe_id: str | None = None
         atom_ids: list[str] = Field(default_factory=list)
         model: str = "DeepSeek-V4-Flash"
@@ -166,6 +166,25 @@ if BaseModel is not None:
         topology_auto: bool = True
         routing_overrides: dict[str, Any] | None = None
         create_draft: bool = True
+
+        @field_validator("routing_overrides")
+        @classmethod
+        def _check_routing_overrides(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+            if isinstance(value, dict) and "session_id_header" in value and value["session_id_header"] is not None:
+                cleaned = validate_session_id_header(value["session_id_header"])
+                return {**value, "session_id_header": cleaned}
+            return value
+
+        @field_validator("overrides")
+        @classmethod
+        def _check_atom_overrides(cls, value: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+            for ov in (value or {}).values():
+                if not isinstance(ov, dict):
+                    continue
+                ex = ov.get("extra_params")
+                if isinstance(ex, dict) and "session_id_header" in ex and ex["session_id_header"] is not None:
+                    ex["session_id_header"] = validate_session_id_header(ex["session_id_header"])
+            return value
 
     class WaitJobRequest(BaseModel):
         max_wait_sec: float = 90.0
