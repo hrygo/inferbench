@@ -89,8 +89,8 @@ index 478a01fd..0502577a 100644
 -        import tomllib
 +        try:
 +            import tomllib
-+                        except ImportError:
-+                            import tomli as tomllib
++        except ImportError:
++            import tomli as tomllib
  
          with path.open("rb") as config_file:
              parsed = tomllib.load(config_file)
