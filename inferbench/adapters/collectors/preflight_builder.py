@@ -9,6 +9,7 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from inferbench.adapters.collectors.hygon_driver_probe import collect_hygon_preflight_sections
 from inferbench.adapters.collectors.smi_resolver import (
     resolve_hy_smi_bin,
     resolve_npu_smi_bin,
@@ -87,6 +88,8 @@ def build_readonly_preflight_tar(
     runner: CommandRunnerPort,
     output_dir: Path,
     timeout_sec: float = 5.0,
+    fs_root: Path = Path("/"),
+    hy_smi_bin: str | None = None,
 ) -> Path:
     """Collect read-only host/driver/PCIe/IOMMU/NUMA/cgroup/clock/network diagnostics into *_raw.tar.gz."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -107,7 +110,12 @@ def build_readonly_preflight_tar(
         "net_stats.txt": ("ip", "-s", "link"),
         "rdma_link.txt": ("rdma", "link"),
     }
-    commands.update(_vendor_preflight_commands(vendor))
+    vendor_cmds = _vendor_preflight_commands(vendor)
+    if vendor.strip().lower() == "hygon" and hy_smi_bin:
+        vendor_cmds = {
+            fname: (hy_smi_bin, *argv[1:]) for fname, argv in vendor_cmds.items()
+        }
+    commands.update(vendor_cmds)
 
     meta: dict[str, object] = {
         "node_id": node_id,
@@ -140,6 +148,17 @@ def build_readonly_preflight_tar(
                 "error": redact_text(res.error),
             }
             _write_tar_text(tar, f"{node_id}_raw/{fname}", body)
+
+        if vendor.strip().lower() == "hygon":
+            extra_sections, _ = collect_hygon_preflight_sections(
+                runner,
+                hy_smi_bin=hy_smi_bin or resolve_hy_smi_bin(),
+                fs_root=fs_root,
+                timeout_sec=timeout_sec,
+            )
+            for fname, (body, sec_meta) in extra_sections.items():
+                sections[fname] = sec_meta
+                _write_tar_text(tar, f"{node_id}_raw/{fname}", body)
 
         _write_tar_text(
             tar,
