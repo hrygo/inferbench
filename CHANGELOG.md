@@ -9,7 +9,12 @@
 ## Unreleased
 
 ### 新增
+- **实时与离线集群拓扑图宿主泳道升级（共享零状态渲染与 EGM 加固）**：新增共享零全局状态渲染模块 `inferbench/interfaces/web_ui/app-topology-swimlane.js`，统一驱动实时拓扑（`app-topology.js` / `app-topology-helpers.js`）与离线只读镜像拓扑（`app-offline-topology.js`）的宿主分组泳道布局，消除 330+ 行重复代码并删除旧离线 SVG 死代码；收敛路由至计算池的单通道 HTTP / RDMA KV 总线（`ResizeObserver` 自适应对齐）、隔离进程健康态与宿主 HBM/温度告警（含单机独立部署卡片一致性）、精准展示 GPU 卡数及超 16 卡显式溢出徽章、动态适配 PD 泳道列数并保留混合集群 `unified` 补充池、补齐离线多集群可见标题与按集群隔离 RDMA 判定，并更新 `styles.css?v=20261231r2` 与脚本缓存版本号及打包白名单与回归测试。
+- **预检内核 KFD/OOM 日志采集与 K8s 内存/SHM 审计字段（#264、#254）**：`preflight_builder.py` 升级 `kernel_hw_errors.txt` 采集带时间戳的 `dmesg -T --level=warn,err,crit,alert,emerg`（不支持时自动回退至 `dmesg --level=err,crit,alert,emerg`）并扩充 `kfd`/`amdgpu`/`hycu`/`hydcu`/`ttm`/OOM 过滤规则；`S0Auditor` 与 `s0_report.md.j2` 新增内核 OOM / KFD 日志计数、告警与最近样本摘录；`discover_k8s_inference_workloads` 在 `ext["k8s"]` 补齐只读内存请求/上限、`qosClass`、`/dev/shm` `emptyDir(Memory)` 容量上限及 `lastState.terminated`（如 `OOMKilled`）审计元数据，同时完整保留 NodePort 映射与白名单脱敏边界。
 - **A/B/N 对照实验三步创建工作台、逐阶段负载调参与打分卡 v2（策略引擎、防 p-hacking 锁定与 What-If 沙盒）**：将 `#create-study-dialog` 升级为三步创建 Studio（拓扑与实验臂、场景负载参数矩阵 + 740px 右侧滑出逐阶段调参抽屉、打分与验收策略及实时契约蓝图侧栏），扩展 `StudySuiteSpec`（`recipe_id`、`atom_overrides` 1..32 阶段、`intensity`、`engine`、`load_mode`、`execution_policy`，默认值省略保持历史 `suite_checksum`）；统一领域打分策略 `inferbench/domain/scoring_policy.py`（6 套场景预设及别名兼容、6 级裁决、4 级证据等级、收紧式平台硬护栏与 `policy_sha256` 锁定）与评分引擎 `inferbench/adapters/analysis/scoring_engine.py`（动态 Goodput、Baseline=60 无秩反转分段效用评分、Holm-Bonferroni 校正），新增 `GET /v1/scoring-presets` 与无状态只读 `POST /v1/studies/{study_id}/scorecard/simulate` What-If 试算接口，并同步三层结果卡、离线只读镜像及 `tool_contract.json`（119 工具）。
+
+### 修复
+- **v2.6.0 架构审查加固——K8s PD/TCP 拓扑发现、RFC 9110 会话头校验、因果阶段时长隔离与多实例遥测去重**：修复 K8s 发现中 PD 分离 `--disaggregation-bootstrap-port` 在 `serve_port` NodePort 回退时的误绑定与 UDP/SCTP 协议端口混入；在领域层、Wire 注入、CLI（兼容 `--session-id-header ""` 禁用头）、Control API Schema 与 Web UI（含调参弹窗公共参数保存）全链路强制执行 RFC 9110 HTTP Header Token 校验，阻断 CRLF/空格/冒号注入；将 `router_session_affinity` 纳入 `DURATION_INCOMPATIBLE_PROFILES` 并在 `init_execution_context` 中对因果/双流阶段自动钳位 `duration_sec=0` 防止打乱多轮因果顺序；将多实例累计计数器对齐与 SQLite 1m/15m Rollup 去重优先级调整为 `instance_id > metrics_url`，消除 PodIP + `hostPort` 双别名重复累加及 NodePort 回退切换断层；收紧 `resolve_service_engine_usage` 对缺失实例与单别名非零部分负载的失败关闭判定，并在 `ArmPreflight` 兼容双参 `service_idle_checker`；接通 `ordered_by_session` 参数、排除冷首轮失败会话的伪热轮次、补充流式截断告警与多阶段洞察确定性配对；移除 `styles.css` 新增的移动端媒体查询并同步 `atom_catalog.py`、`EGM.md` 与架构边界测试。
 
 ## 2.6.0 — 2026-12-31
 

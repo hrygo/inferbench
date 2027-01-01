@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import urllib.error
@@ -135,7 +136,18 @@ class ArmPreflight:
         scopes = service_scopes_by_node or {}
         for node_id in node_ids:
             node_scope = scopes.get(str(node_id))
-            snap = self.service_idle_checker(str(node_id), device_indices, node_scope)
+            try:
+                snap = self.service_idle_checker(str(node_id), device_indices, node_scope)
+            except TypeError as exc:
+                accepts_three = False
+                try:
+                    params = list(inspect.signature(self.service_idle_checker).parameters.values())
+                    accepts_three = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params) or len(params) >= 3
+                except (TypeError, ValueError):
+                    accepts_three = False
+                if accepts_three:
+                    raise exc
+                snap = self.service_idle_checker(str(node_id), device_indices)  # type: ignore[call-arg]
             if not isinstance(snap, Mapping):
                 unknown.append(str(node_id))
                 continue

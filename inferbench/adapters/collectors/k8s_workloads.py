@@ -32,55 +32,27 @@ _CLUSTER_LABEL = "inferbench.io/cluster"
 _DISCOVERY_NODE_LABEL = "inferbench.io/discovery-node-id"
 
 _INFERBENCH_LABEL_KEYS = frozenset(
-    {
-        _INFERENCE_LABEL,
-        _ENGINE_LABEL,
-        _ROLE_LABEL,
-        _MODEL_LABEL,
-        _CLUSTER_LABEL,
-        _DISCOVERY_NODE_LABEL,
-    }
+    {_INFERENCE_LABEL, _ENGINE_LABEL, _ROLE_LABEL, _MODEL_LABEL, _CLUSTER_LABEL, _DISCOVERY_NODE_LABEL}
 )
 _SAFE_LABEL_KEYS = _INFERBENCH_LABEL_KEYS | frozenset(
     {
-        "app",
-        "app.kubernetes.io/name",
-        "app.kubernetes.io/instance",
-        "app.kubernetes.io/component",
-        "leaderworkerset.sigs.k8s.io/name",
-        "statefulset.kubernetes.io/pod-name",
-        "job-name",
+        "app", "app.kubernetes.io/name", "app.kubernetes.io/instance", "app.kubernetes.io/component",
+        "leaderworkerset.sigs.k8s.io/name", "statefulset.kubernetes.io/pod-name", "job-name",
     }
 )
 _SAFE_ANNOTATION_KEYS = _INFERBENCH_LABEL_KEYS | frozenset(
     {
-        "pod-ip",
-        "cni.projectcalico.org/podIP",
-        "cni.projectcalico.org/podIPs",
-        "leaderworkerset.sigs.k8s.io/name",
-        "statefulset.kubernetes.io/pod-name",
-        "app.kubernetes.io/instance",
-        "app",
-        "job-name",
+        "pod-ip", "cni.projectcalico.org/podIP", "cni.projectcalico.org/podIPs",
+        "leaderworkerset.sigs.k8s.io/name", "statefulset.kubernetes.io/pod-name",
+        "app.kubernetes.io/instance", "app", "job-name",
     }
 )
 _ALLOWED_ROLES = frozenset({"unified", "prefill", "decode", "router", "coordinator", "exporter"})
 _ENGINE_RE = re.compile(r"^[a-z0-9_.-]{1,32}$")
 _PORT_FLAG_RE = re.compile(r"(?:--port|--http-port|-p)(?:=|\s+)(\d{1,5})\b")
 _INFERENCE_TOKENS = (
-    "vllm",
-    "sglang",
-    "sgl-router",
-    "sgl_router",
-    "mindie",
-    "trtllm",
-    "tensorrt",
-    "triton",
-    "text-generation",
-    "ollama",
-    "envoy",
-    "nginx",
-    "exporter",
+    "vllm", "sglang", "sgl-router", "sgl_router", "mindie", "trtllm",
+    "tensorrt", "triton", "text-generation", "ollama", "envoy", "nginx", "exporter",
 )
 _SGL_ROUTER_TOKENS = ("sgl-router", "sgl_router", "sglang_router", "sglang-router", "launch_router")
 _ACCELERATOR_TOKENS = ("gpu", "ascend", "npu", "dcu", "hcu", "mig")
@@ -103,27 +75,15 @@ class K8sInferenceWorkload:
     cluster_hint: str = ""
 
     def analyze_kwargs(self, *, node_id: str, host_ip: str) -> dict[str, Any]:
-        pod_ref = (
-            f"{self.container.k8s_namespace}/{self.container.k8s_pod_name}"
-            if self.container.k8s_namespace
-            else self.container.k8s_pod_name
-        )
+        ns, pod = self.container.k8s_namespace, self.container.k8s_pod_name
+        pod_ref = f"{ns}/{pod}" if ns else pod
         instance_key = f"{node_id}:{pod_ref}:{self.container.name}:{self.primary_port}"
         return {
-            "node_id": node_id,
-            "host_ip": host_ip,
-            "port": self.primary_port,
-            "pid": None,
-            "process_name": self.process_name,
-            "raw_cmdline": self.cmdline,
-            "container": self.container,
-            "extra_ports": self.extra_ports,
-            "instance_id_override": instance_key,
-            "engine_hint": self.engine_hint,
-            "role_hint": self.role_hint,
-            "model_hints": self.model_hints,
-            "cluster_hint_override": self.cluster_hint,
-            "serving_port_hint": self.primary_port,
+            "node_id": node_id, "host_ip": host_ip, "port": self.primary_port, "pid": None,
+            "process_name": self.process_name, "raw_cmdline": self.cmdline, "container": self.container,
+            "extra_ports": self.extra_ports, "instance_id_override": instance_key,
+            "engine_hint": self.engine_hint, "role_hint": self.role_hint, "model_hints": self.model_hints,
+            "cluster_hint_override": self.cluster_hint, "serving_port_hint": self.primary_port,
         }
 
 
@@ -450,6 +410,7 @@ def _service_records(
                     "port": port,
                     "target_port": target_port,
                     "node_port": node_port,
+                    "protocol": str(port_obj.get("protocol") or "tcp").strip().lower(),
                 }
             )
         ep = endpoint_map.get((namespace, name), {})
@@ -489,8 +450,13 @@ def _resolve_target_container_port(
     *,
     target_port: int | str | None,
     service_port: int,
+    protocol: str = "tcp",
 ) -> int | None:
-    declared = {int(p["container_port"]) for p in container_ports}
+    proto = str(protocol or "tcp").strip().lower()
+    proto_ports = tuple(
+        p for p in container_ports if str(p.get("protocol") or "tcp").strip().lower() == proto
+    )
+    declared = {int(p["container_port"]) for p in proto_ports}
     if isinstance(target_port, int):
         return target_port if target_port in declared else None
     if isinstance(target_port, str) and target_port.strip():
@@ -498,7 +464,7 @@ def _resolve_target_container_port(
         if text.isdigit():
             port_num = int(text)
             return port_num if port_num in declared else None
-        for port_entry in container_ports:
+        for port_entry in proto_ports:
             if str(port_entry.get("name") or "") == text:
                 return int(port_entry["container_port"])
         return None
@@ -515,8 +481,8 @@ def _node_port_mappings(
 
     A Service NodePort is attributed to the pod only when the Service Endpoints
     contain exactly this pod's IP (otherwise the NodePort may route to another
-    pod) and a container port resolves to a single NodePort. Conflicts are
-    dropped so the preflight attribution fails closed to node-level totals.
+    pod) and a TCP container port resolves to a single TCP NodePort. Conflicts
+    are dropped so the preflight attribution fails closed to node-level totals.
     """
     by_name = {str(rec.get("name") or ""): rec for rec in service_records}
     candidates: dict[int, set[int]] = {}
@@ -530,6 +496,8 @@ def _node_port_mappings(
         for port_entry in rec.get("ports") or ():
             if not isinstance(port_entry, Mapping):
                 continue
+            if str(port_entry.get("protocol") or "tcp").strip().lower() != "tcp":
+                continue
             node_port = port_entry.get("node_port")
             if not isinstance(node_port, int):
                 continue
@@ -538,6 +506,7 @@ def _node_port_mappings(
                 container_ports,
                 target_port=port_entry.get("target_port"),
                 service_port=service_port if isinstance(service_port, int) else 0,
+                protocol="tcp",
             )
             if container_port is None:
                 continue
@@ -555,7 +524,11 @@ def _primary_and_extra_ports(
     watch_ports: tuple[int, ...],
     explicit: bool,
 ) -> tuple[int, tuple[int, ...]]:
-    declared = [int(p["container_port"]) for p in ports]
+    declared = [
+        int(p["container_port"])
+        for p in ports
+        if str(p.get("protocol") or "tcp").strip().lower() == "tcp"
+    ]
     cli_port = _port_from_cmdline(cmdline)
     watch_set = set(watch_ports)
     candidates: list[int] = []
@@ -580,6 +553,43 @@ def _container_status(pod_status: Mapping[str, Any], container_name: str) -> dic
         if str(obj.get("name") or "") == container_name:
             return dict(obj)
     return {}
+
+
+def _shm_size_limit(pod_spec: Mapping[str, Any], container_spec: Mapping[str, Any]) -> str:
+    shm_names = {
+        str(_mapping(vm).get("name") or "").strip()
+        for vm in _items(container_spec.get("volumeMounts"))
+        if str(_mapping(vm).get("mountPath") or "").rstrip("/") == "/dev/shm"
+    } - {""}
+    for raw_vol in _items(pod_spec.get("volumes")) if shm_names else ():
+        vol = _mapping(raw_vol)
+        empty_dir = _mapping(vol.get("emptyDir"))
+        if str(vol.get("name") or "").strip() in shm_names and str(empty_dir.get("medium") or "").strip().lower() == "memory":
+            return str(empty_dir.get("sizeLimit") or "").strip()[:32] or "unbounded"
+    return ""
+
+
+def _container_memory_audit(
+    pod_spec: Mapping[str, Any],
+    pod_status: Mapping[str, Any],
+    container_spec: Mapping[str, Any],
+    container_status: Mapping[str, Any],
+) -> dict[str, Any]:
+    res = _mapping(container_spec.get("resources"))
+    audit: dict[str, Any] = {
+        "memory_request": str(_mapping(res.get("requests")).get("memory") or "").strip()[:32],
+        "memory_limit": str(_mapping(res.get("limits")).get("memory") or "").strip()[:32],
+    }
+    if qos := str(pod_status.get("qosClass") or "").strip()[:32]:
+        audit["qos_class"] = qos
+    if shm_limit := _shm_size_limit(pod_spec, container_spec):
+        audit["shm_size_limit"] = shm_limit
+    term = _mapping(_mapping(container_status.get("lastState")).get("terminated"))
+    if reason := re.sub(r"[^A-Za-z0-9_.-]", "", str(term.get("reason") or "").strip())[:64]:
+        audit["last_terminated_reason"] = reason
+        if isinstance(term.get("exitCode"), int):
+            audit["last_terminated_exit_code"] = term["exitCode"]
+    return audit
 
 
 def discover_k8s_inference_workloads(
@@ -736,69 +746,45 @@ def discover_k8s_inference_workloads(
                 or ""
             )
             safe_env = filter_safe_env(container_spec.get("env"))
-            safe_ext: dict[str, Any] = {
-                "k8s": {
-                    "node_name": str(spec.get("nodeName") or "")[:128],
-                    "services": matched,
-                }
+            k8s_meta: dict[str, Any] = {
+                "node_name": str(spec.get("nodeName") or "")[:128],
+                "services": matched,
+                **_container_memory_audit(spec, status, container_spec, container_status),
             }
             node_ports = _node_port_mappings(ports, matched, service_records, pod_ip)
             if node_ports:
-                safe_ext["k8s"]["node_ports"] = node_ports
+                k8s_meta["node_ports"] = node_ports
+            safe_ext: dict[str, Any] = {"k8s": k8s_meta}
             if safe_env:
                 safe_ext["env"] = safe_env
             cid = f"k8s-{host_uid}-{container_name}"[:80]
             container = ContainerWorkload(
-                container_id=cid,
-                runtime="kubernetes",
-                name=container_name[:128],
-                image=image[:256],
-                status="running",
-                k8s_namespace=pod_namespace[:128],
-                k8s_pod_name=pod_name[:253],
-                k8s_pod_uid=pod_uid[:128],
-                k8s_pod_ip=pod_ip[:64],
-                k8s_workload_kind=workload_kind[:64],
-                k8s_workload_name=workload_name[:128],
-                labels=safe_labels,
-                annotations=safe_annotations,
-                host_network=pod_host_network,
-                pid=None,
-                allocated_devices=_accelerator_devices(container_spec),
+                container_id=cid, runtime="kubernetes", name=container_name[:128], image=image[:256],
+                status="running", k8s_namespace=pod_namespace[:128], k8s_pod_name=pod_name[:253],
+                k8s_pod_uid=pod_uid[:128], k8s_pod_ip=pod_ip[:64], k8s_workload_kind=workload_kind[:64],
+                k8s_workload_name=workload_name[:128], labels=safe_labels, annotations=safe_annotations,
+                host_network=pod_host_network, pid=None, allocated_devices=_accelerator_devices(container_spec),
                 ports=tuple(dict(port) for port in ports),
                 started_at=str(container_status.get("startedAt") or status.get("startTime") or ""),
-                restart_count=int(container_status.get("restartCount") or 0),
-                ext=safe_ext,
+                restart_count=int(container_status.get("restartCount") or 0), ext=safe_ext,
             )
             containers.append(container)
             workloads.append(
                 K8sInferenceWorkload(
-                    container=container,
-                    primary_port=primary_port,
-                    extra_ports=extra_ports,
-                    process_name=process_name,
-                    cmdline=cmdline,
-                    engine_hint=engine_hint_value,
-                    role_hint=role_hint_value,
-                    model_hints=model_override,
-                    cluster_hint=cluster_hint,
+                    container=container, primary_port=primary_port, extra_ports=extra_ports,
+                    process_name=process_name, cmdline=cmdline, engine_hint=engine_hint_value,
+                    role_hint=role_hint_value, model_hints=model_override, cluster_hint=cluster_hint,
                 )
             )
 
     containers.sort(key=lambda c: c.container_id)
     workloads.sort(key=lambda w: (w.primary_port, w.container.container_id))
     summary = {
-        "enabled": True,
-        "pods_scanned": len(pods),
-        "pods_claimed": pods_claimed,
-        "containers_discovered": len(containers),
-        "services_scanned": len(services),
-        "endpoints_scanned": endpoint_count,
-        "services_matched": len(matched_service_names),
+        "enabled": True, "pods_scanned": len(pods), "pods_claimed": pods_claimed,
+        "containers_discovered": len(containers), "services_scanned": len(services),
+        "endpoints_scanned": endpoint_count, "services_matched": len(matched_service_names),
     }
     return K8sDiscoveryResult(
-        containers=tuple(containers),
-        workloads=tuple(workloads),
-        summary=summary,
-        warnings=tuple(dict.fromkeys(warnings)),
+        containers=tuple(containers), workloads=tuple(workloads),
+        summary=summary, warnings=tuple(dict.fromkeys(warnings)),
     )

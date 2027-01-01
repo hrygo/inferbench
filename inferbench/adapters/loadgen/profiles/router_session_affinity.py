@@ -50,6 +50,12 @@ def build_router_session_affinity_requests(spec: StageSpec) -> list[PlannedReque
     ratio = min(0.95, max(0.30, float(extra.get("shared_prefix_ratio", 0.85) or 0.85)))
     turn_growth_tokens = max(0, int(extra.get("turn_growth_tokens", 256) or 0))
     turn_pause_ms = max(0, int(extra.get("turn_pause_ms", 0) or 0))
+    raw_ordered = extra.get("ordered_by_session", True)
+    ordered_by_session = (
+        raw_ordered
+        if isinstance(raw_ordered, bool)
+        else str(raw_ordered).strip().lower() not in ("0", "false", "no", "off")
+    )
     default_seed = 131 if affinity_mode == "sticky" else 271
     seed = int(extra.get("seed", default_seed) or default_seed)
     session_salt = str(extra.get("session_salt") or affinity_mode).strip()
@@ -110,6 +116,7 @@ def build_router_session_affinity_requests(spec: StageSpec) -> list[PlannedReque
             "session_group": session_group,
             "session_idx": session_idx,
             "shared_prefix_ratio": ratio,
+            "ordered_by_session": ordered_by_session,
         }
         if turn_pause_ms > 0:
             req_extra["turn_pause_ms"] = turn_pause_ms
@@ -125,7 +132,7 @@ def build_router_session_affinity_requests(spec: StageSpec) -> list[PlannedReque
                 user_id=user_id,
                 turn_idx=turn_idx,
                 is_cold=is_cold,
-                causal_group_key=session_group,
+                causal_group_key=session_group if ordered_by_session else "",
                 extra=req_extra,
             )
         )

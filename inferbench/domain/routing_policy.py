@@ -6,6 +6,7 @@ runtime probes live behind the RoutingProbePort adapter contract.
 
 from __future__ import annotations
 
+import re
 import zlib
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
@@ -28,6 +29,30 @@ SENSITIVITY_DEFAULT_FALLBACK: dict[str, str] = {
 
 _LEGACY_DISABLED_MODES = frozenset({"off", "none", "disabled", "false", "0"})
 _LEGACY_WIRE_MODES = frozenset({"json_body", "http_header"})
+_RFC9110_HEADER_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$")
+_HEADER_CONTROL_CHARS = ("\r", "\n", "\x00")
+
+
+def validate_session_id_header(raw: Any, *, allow_empty: bool = True) -> str:
+    """Validate an HTTP session/routing header name as an RFC 9110 token (or '' when disabled)."""
+    if raw is None:
+        if allow_empty:
+            return ""
+        raise ValueError("session_id_header cannot be None")
+    if not isinstance(raw, str):
+        raise ValueError(f"session_id_header must be a string, got {type(raw).__name__}")
+    if any(ch in raw for ch in _HEADER_CONTROL_CHARS):
+        raise ValueError("session_id_header must not contain CR, LF, or NUL control characters")
+    val = raw.strip()
+    if val == "":
+        if allow_empty:
+            return ""
+        raise ValueError("session_id_header must be a non-empty RFC 9110 HTTP header token")
+    if not _RFC9110_HEADER_TOKEN_RE.fullmatch(val):
+        raise ValueError(
+            f"Invalid session_id_header {raw!r}: must be a valid RFC 9110 HTTP header token (1..128 chars)"
+        )
+    return val
 
 
 def _pick(value: Any, allowed: Sequence[str], default: str) -> str:
@@ -70,10 +95,22 @@ class DPRoutingPolicy:
         object.__setattr__(self, "hash_algorithm", "crc32")
         if not str(self.dp_rank_body_key or "").strip():
             object.__setattr__(self, "dp_rank_body_key", "routed_dp_rank")
-        if not str(self.dp_rank_header or "").strip():
+        if self.dp_rank_header is None or (isinstance(self.dp_rank_header, str) and self.dp_rank_header == ""):
             object.__setattr__(self, "dp_rank_header", "X-Data-Parallel-Rank")
+        else:
+            object.__setattr__(
+                self,
+                "dp_rank_header",
+                validate_session_id_header(self.dp_rank_header, allow_empty=False),
+            )
         if self.session_id_header is None:
             object.__setattr__(self, "session_id_header", "X-Session-Id")
+        else:
+            object.__setattr__(
+                self,
+                "session_id_header",
+                validate_session_id_header(self.session_id_header, allow_empty=True),
+            )
 
     @property
     def injects_dp_rank(self) -> bool:
@@ -228,9 +265,18 @@ def _normalize_overrides(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     for key, value in (raw or {}).items():
         if value is None:
             continue
-        if value == "" and str(key) != "session_id_header":
+        skey = str(key)
+        if skey == "session_id_header":
+            out[skey] = validate_session_id_header(value, allow_empty=True)
             continue
-        out[str(key)] = value
+        if skey == "dp_rank_header":
+            if isinstance(value, str) and value == "":
+                continue
+            out[skey] = validate_session_id_header(value, allow_empty=False)
+            continue
+        if value == "":
+            continue
+        out[skey] = value
     return out
 
 
@@ -246,8 +292,10 @@ def normalize_legacy_routing_inputs(extra: Mapping[str, Any] | None) -> tuple[di
         "dp_routing_owner", "effective_dp_size", "dp_rank_body_key", "dp_rank_header",
         "session_id_header", "hash_algorithm",
     ):
-        if key == "session_id_header" and key in src and src.get(key) == "":
-            out[key] = ""
+        if key == "session_id_header" and key in src and src.get(key) is not None:
+            out[key] = validate_session_id_header(src[key], allow_empty=True)
+        elif key == "dp_rank_header" and src.get(key) not in (None, ""):
+            out[key] = validate_session_id_header(src[key], allow_empty=False)
         elif src.get(key) not in (None, ""):
             out[key] = src[key]
 

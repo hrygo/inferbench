@@ -553,6 +553,201 @@ class TestKubernetesWorkloadDiscovery(unittest.TestCase):
         self.assertEqual([w.container.k8s_pod_name for w in res_fb.workloads], ["mock-a"])
         self.assertIn("k8s_cluster_wide_403_fallback:inferbench-lab", res_fb.warnings)
 
+    def test_pd_bootstrap_port_is_resolved_independently_of_serve_nodeport_fallback(self) -> None:
+        proto = "http"
+        pod = _mock_pod(
+            "sgl-prefill-0",
+            uid="77777777-7777-7777-7777-777777777777",
+            pod_ip="10.244.0.142",
+            labels={"inferbench.io/engine": "sglang", "inferbench.io/role": "prefill"},
+        )
+        pod["spec"]["containers"][0]["args"] = [
+            "--model-path",
+            "DeepSeek-V4-Flash",
+            "--port",
+            "30000",
+            "--disaggregation-mode",
+            "prefill",
+            "--disaggregation-bootstrap-port",
+            "8998",
+        ]
+        pod["spec"]["containers"][0]["ports"] = [
+            {"name": "http", "containerPort": 30000, "protocol": "TCP"},
+            {"name": "bootstrap", "containerPort": 8998, "protocol": "TCP"},
+        ]
+
+        payloads = _discovery_payloads([pod])
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [{"name": "http", "port": 30000, "targetPort": 30000, "nodePort": 31000}]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+
+        def _http_get(url: str, _timeout: float) -> tuple[int, str]:
+            if ":31000/" in url:
+                if url.endswith("/v1/models"):
+                    return 200, json.dumps({"data": [{"id": "DeepSeek-V4-Flash"}]})
+                if url.endswith("/health"):
+                    return 200, "{}"
+                if url.endswith("/metrics"):
+                    return 200, "sglang:num_running_reqs 0\n"
+            raise ConnectionRefusedError(url)
+
+        with tempfile.TemporaryDirectory() as td:
+            snap = collect_node_topology(
+                node_id="NODE-0",
+                host_ip="10.244.0.134",
+                process_entries=[],
+                k8s_api_get=lambda path, _t: (200, payloads[path]),
+                http_get=_http_get,
+                fs_root=Path(td),
+                env={
+                    "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+                    "KUBERNETES_SERVICE_PORT": "443",
+                    "NODE_NAME": "desktop-control-plane",
+                    "POD_NAMESPACE": "inferbench-lab",
+                },
+            )
+        self.assertEqual(len(snap.services), 1)
+        svc = snap.services[0]
+        api_ep = next(ep for ep in svc.endpoints if ep.kind == "openai_api")
+        self.assertEqual(api_ep.url, f"{proto}://10.244.0.134:31000")
+        boot_ep = next(ep for ep in svc.endpoints if ep.kind == "bootstrap")
+        self.assertEqual(boot_ep.url, f"{proto}://10.244.0.142:8998")
+        self.assertEqual(boot_ep.port, 8998)
+        self.assertFalse(boot_ep.reachable)
+
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [
+                    {"name": "http", "port": 30000, "targetPort": 30000, "nodePort": 31000},
+                    {"name": "bootstrap", "port": 8998, "targetPort": 8998, "nodePort": 31998, "protocol": "TCP"},
+                ]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        endpoints = json.loads(payloads["/api/v1/namespaces/inferbench-lab/endpoints"])
+        for item in endpoints["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["subsets"][0]["ports"] = [{"port": 30000}, {"port": 8998}]
+        payloads["/api/v1/namespaces/inferbench-lab/endpoints"] = json.dumps(endpoints)
+
+        def _http_get_with_server_info(url: str, timeout: float) -> tuple[int, str]:
+            if ":31000/server_info" in url:
+                return 200, json.dumps({"disaggregation_mode": "prefill", "disaggregation_bootstrap_port": 8998})
+            return _http_get(url, timeout)
+
+        with tempfile.TemporaryDirectory() as td:
+            snap2 = collect_node_topology(
+                node_id="NODE-0",
+                host_ip="10.244.0.134",
+                process_entries=[],
+                k8s_api_get=lambda path, _t: (200, payloads[path]),
+                http_get=_http_get_with_server_info,
+                fs_root=Path(td),
+                env={
+                    "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+                    "KUBERNETES_SERVICE_PORT": "443",
+                    "NODE_NAME": "desktop-control-plane",
+                    "POD_NAMESPACE": "inferbench-lab",
+                },
+            )
+        boot_ep2 = next(ep for ep in snap2.services[0].endpoints if ep.kind == "bootstrap")
+        self.assertEqual(boot_ep2.url, f"{proto}://10.244.0.134:31998")
+        self.assertEqual(boot_ep2.port, 31998)
+        self.assertTrue(boot_ep2.reachable)
+
+    def test_non_tcp_service_and_container_ports_are_filtered_out(self) -> None:
+        pod = _mock_pod("mock-llm-udp", uid="88888888-8888-8888-8888-888888888888", pod_ip="10.244.0.142")
+        pod["spec"]["containers"][0]["ports"] = [
+            {"name": "gossip-udp", "containerPort": 30000, "hostPort": 39999, "protocol": "UDP"},
+            {"name": "http-tcp", "containerPort": 30000, "hostPort": 30080, "protocol": "TCP"},
+            {"name": "telemetry-udp", "containerPort": 9105, "protocol": "UDP"},
+        ]
+        payloads = _discovery_payloads([pod])
+        services = json.loads(payloads["/api/v1/namespaces/inferbench-lab/services"])
+        for item in services["items"]:
+            if item["metadata"]["name"] == "mock-llm":
+                item["spec"]["ports"] = [
+                    {"name": "udp-port", "port": 30000, "targetPort": 30000, "nodePort": 31999, "protocol": "UDP"},
+                    {"name": "tcp-port", "port": 30000, "targetPort": "http-tcp", "nodePort": 31000, "protocol": "TCP"},
+                ]
+        payloads["/api/v1/namespaces/inferbench-lab/services"] = json.dumps(services)
+        getter, _calls = self._getter(payloads)
+        res = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(30000,),
+            api_get=getter,
+        )
+        self.assertEqual(len(res.workloads), 1)
+        workload = res.workloads[0]
+        self.assertEqual(workload.primary_port, 30000)
+        self.assertEqual(workload.extra_ports, ())
+        self.assertEqual(workload.container.ext["k8s"]["node_ports"], {"30000": 31000})
+
+
+    def test_k8s_discovery_extracts_memory_limits_shm_and_oomkilled(self) -> None:
+        pod_limited = _vllm_pod()
+        pod_limited["metadata"]["name"] = "vllm-limited-0"
+        pod_limited["metadata"]["uid"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        pod_limited["spec"]["volumes"] = [
+            {"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": "32Gi"}},
+        ]
+        pod_limited["spec"]["containers"][0]["resources"] = {
+            "requests": {"memory": "96Gi", "hygon.com/dcu": "4"},
+            "limits": {"memory": "128Gi", "hygon.com/dcu": "4"},
+        }
+        pod_limited["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "dshm", "mountPath": "/dev/shm"},
+        ]
+        pod_limited["status"]["qosClass"] = "Burstable"
+        pod_limited["status"]["containerStatuses"] = [
+            {
+                "name": "vllm",
+                "restartCount": 2,
+                "state": {"running": {"startedAt": "2026-12-30T10:20:00Z"}},
+                "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}},
+            }
+        ]
+
+        pod_unbounded = _vllm_pod()
+        pod_unbounded["metadata"]["name"] = "vllm-unbounded-0"
+        pod_unbounded["metadata"]["uid"] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        pod_unbounded["spec"]["volumes"] = [
+            {"name": "shm", "emptyDir": {"medium": "Memory"}},
+        ]
+        pod_unbounded["spec"]["containers"][0]["volumeMounts"] = [
+            {"name": "shm", "mountPath": "/dev/shm/"},
+        ]
+        pod_unbounded["status"]["qosClass"] = "BestEffort"
+
+        getter, _calls = self._getter(_discovery_payloads([pod_limited, pod_unbounded]))
+        res = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            namespace="inferbench-lab",
+            watch_ports=(8000, 30000),
+            api_get=getter,
+        )
+        by_pod = {w.container.k8s_pod_name: w.container for w in res.workloads}
+
+        lim_k8s = by_pod["vllm-limited-0"].ext["k8s"]
+        self.assertEqual(lim_k8s["qos_class"], "Burstable")
+        self.assertEqual(lim_k8s["memory_request"], "96Gi")
+        self.assertEqual(lim_k8s["memory_limit"], "128Gi")
+        self.assertEqual(lim_k8s["shm_size_limit"], "32Gi")
+        self.assertEqual(lim_k8s["last_terminated_reason"], "OOMKilled")
+        self.assertEqual(lim_k8s["last_terminated_exit_code"], 137)
+        self.assertEqual(by_pod["vllm-limited-0"].restart_count, 2)
+
+        unb_k8s = by_pod["vllm-unbounded-0"].ext["k8s"]
+        self.assertEqual(unb_k8s["qos_class"], "BestEffort")
+        self.assertEqual(unb_k8s["memory_request"], "")
+        self.assertEqual(unb_k8s["memory_limit"], "")
+        self.assertEqual(unb_k8s["shm_size_limit"], "unbounded")
+        self.assertNotIn("last_terminated_reason", unb_k8s)
+
+
 
 if __name__ == "__main__":
     unittest.main()

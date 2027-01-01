@@ -755,6 +755,35 @@ class TestCollectors(unittest.TestCase):
         with mock.patch("platform.machine", return_value="aarch64"):
             self.assertEqual(AscendCollector(runner, driver_bin="npu-smi").capabilities().arch, Arch.AARCH64)
 
+    def test_preflight_captures_timestamped_kfd_oom_and_redacts(self) -> None:
+        dmesg_out = (
+            "[Tue Dec 30 09:00:01 2026] benign unrelated kernel message\n"
+            "[Tue Dec 30 10:15:22 2026] Memory cgroup out of memory: Killed process 8812 (python3) Bearer secret_tok_9876543210\n"
+            "[Tue Dec 30 10:15:23 2026] kfd kfd: amdgpu: Process 8812 evicted queues due to memory pressure\n"
+            "[Tue Dec 30 10:15:24 2026] hycu 0000:c1:00.0: ring gfx_0.0.0 timeout, triggering GPU reset\n"
+        )
+        runner = FakeCommandRunner(
+            {
+                ("dmesg", "-T", "--level=warn,err,crit,alert,emerg"): CommandResult(
+                    argv=("dmesg", "-T", "--level=warn,err,crit,alert,emerg"),
+                    returncode=0,
+                    stdout=dmesg_out,
+                    stderr="",
+                ),
+            }
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tar_path = HygonCollector(runner).preflight(node_id="node-sim-1", output_dir=Path(td))
+            with tarfile.open(tar_path, "r:gz") as tar:
+                kerr = tar.extractfile("node-sim-1_raw/kernel_hw_errors.txt").read().decode("utf-8")  # type: ignore[union-attr]
+        self.assertNotIn("benign unrelated", kerr)
+        self.assertNotIn("secret_tok_9876543210", kerr)
+        self.assertIn("***REDACTED***", kerr)
+        self.assertIn("[Tue Dec 30 10:15:22 2026]", kerr)
+        self.assertIn("Memory cgroup out of memory", kerr)
+        self.assertIn("kfd kfd: amdgpu: Process 8812 evicted", kerr)
+        self.assertIn("hycu 0000:c1:00.0: ring gfx_0.0.0 timeout", kerr)
+
 
 if __name__ == "__main__":
     unittest.main()

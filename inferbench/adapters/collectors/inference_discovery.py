@@ -514,7 +514,9 @@ def _pick_host_port(container: ContainerWorkload | None, container_port: int) ->
     if container is None:
         return None
     for pm in container.ports:
-        if isinstance(pm, Mapping) and _parse_int(pm.get("container_port")) == container_port:
+        if not isinstance(pm, Mapping) or str(pm.get("protocol") or "tcp").strip().lower() != "tcp":
+            continue
+        if _parse_int(pm.get("container_port")) == container_port:
             hp = _parse_int(pm.get("host_port"))
             if hp and 1 <= hp <= 65535:
                 return hp
@@ -522,12 +524,14 @@ def _pick_host_port(container: ContainerWorkload | None, container_port: int) ->
 
 
 def _pick_node_ports(container: ContainerWorkload | None, container_port: int) -> tuple[int, ...]:
-    """Return NodePorts attributed to ``container_port`` by K8s discovery."""
+    """Return TCP NodePorts attributed to ``container_port`` by K8s discovery."""
     if container is None:
         return ()
     out: list[int] = []
     for pm in container.ports:
-        if isinstance(pm, Mapping) and _parse_int(pm.get("container_port")) == container_port:
+        if not isinstance(pm, Mapping) or str(pm.get("protocol") or "tcp").strip().lower() != "tcp":
+            continue
+        if _parse_int(pm.get("container_port")) == container_port:
             np = _parse_int(pm.get("node_port"))
             if np and 1 <= np <= 65535 and np not in out:
                 out.append(np)
@@ -588,7 +592,7 @@ def _container_primary_port(
     }
     declared: list[int] = []
     for mapping in container.ports:
-        if isinstance(mapping, Mapping):
+        if isinstance(mapping, Mapping) and str(mapping.get("protocol") or "tcp").strip().lower() == "tcp":
             port = _parse_int(mapping.get("container_port"))
             if port and port not in declared:
                 declared.append(port)
@@ -826,6 +830,23 @@ def _probe_instance_endpoints(
             return pod_ip, port
         return node_target_host, mapped or port
 
+    def _resolve_bootstrap_endpoint(boot_port: int) -> tuple[str, int, bool]:
+        if not is_pod_net:
+            return node_target_host, boot_port, True
+        mapped_hp = _pick_host_port(container, boot_port)
+        if mapped_hp:
+            return node_target_host, mapped_hp, True
+        boot_nps = _pick_node_ports(container, boot_port)
+        serve_resolved = resolved_target.get(serve_port)
+        serve_via_np = bool(serve_resolved is not None and serve_resolved[2])
+        if pod_ip and not serve_via_np:
+            return pod_ip, boot_port, True
+        if len(boot_nps) == 1:
+            return node_target_host, boot_nps[0], True
+        if pod_ip:
+            return pod_ip, boot_port, False
+        return node_target_host, boot_port, False
+
     if inst.role != "exporter":
         code, body, lat = _call("/v1/models", serve_port)
         if code is not None and 200 <= code < 300:
@@ -882,7 +903,6 @@ def _probe_instance_endpoints(
                     p_dict["disaggregation_mode"] = str(info["disaggregation_mode"]).lower()
                 if info.get("disaggregation_bootstrap_port"):
                     p_dict["bootstrap_port"] = int(info["disaggregation_bootstrap_port"])
-                    p_dict["bootstrap_host"] = _pub_for(serve_port)[0]
                 par = ParallelismSpec.from_dict(p_dict)
                 ext["dp_detection_source"] = source
                 if resolution.conflict:
@@ -964,10 +984,12 @@ def _probe_instance_endpoints(
             break
 
     if par.bootstrap_port:
-        boot_host = _pub_for(serve_port)[0]
+        boot_host, boot_ep_port, boot_ok = _resolve_bootstrap_endpoint(int(par.bootstrap_port))
+        par = ParallelismSpec.from_dict({**par.to_dict(), "bootstrap_host": boot_host, "bootstrap_port": boot_ep_port})
+        url_host = f"[{boot_host}]" if ":" in boot_host and not boot_host.startswith("[") else boot_host
         endpoints.append(DiscoveredEndpoint(
-            endpoint_id=f"{inst.instance_id}:bootstrap:{par.bootstrap_port}", kind="bootstrap",
-            url=f"http://{boot_host}:{par.bootstrap_port}", host=boot_host, port=par.bootstrap_port, path="", reachable=True,
+            endpoint_id=f"{inst.instance_id}:bootstrap:{boot_ep_port}", kind="bootstrap",
+            url=f"http://{url_host}:{boot_ep_port}", host=boot_host, port=boot_ep_port, path="", reachable=boot_ok,
         ))
 
     role = par.disaggregation_mode if par.disaggregation_mode in ("prefill", "decode") else inst.role

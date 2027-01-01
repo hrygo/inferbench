@@ -392,7 +392,10 @@ class RouterSessionAffinityTest(unittest.TestCase):
 
     def test_e2e_mock_sgl_router_sticky_vs_unpinned_and_turn_ordering(self) -> None:
         router = _MockSessionAwareRouter(header_name=CUSTOM_HEADER, num_workers=8)
-        base_url = router.start()
+        try:
+            base_url = router.start()
+        except PermissionError:
+            self.skipTest("loopback TCP socket bind is blocked in sandbox")
         try:
             engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
             with TemporaryDirectory() as td:
@@ -517,6 +520,310 @@ class RouterSessionAffinityTest(unittest.TestCase):
         self.assertIn("signed_rate", core_js)
         self.assertIn(".router-session-bar", styles_css)
         self.assertIn(".insight-chip.is-bad", styles_css)
+        self.assertNotIn(".router-session-grid { grid-template-columns: 1fr; }", styles_css)
+        self.assertIn("buildCompactRouterSessionExtra", compose_bundle)
+        self.assertIn("isValidRsaHeaderToken", compose_bundle)
+
+    def test_rfc9110_header_validation_and_cli_empty_header_override(self) -> None:
+        from inferbench.adapters.loadgen.dp_routing_wire import inject_session_header
+        from inferbench.domain.routing_policy import DPRoutingPolicy, validate_session_id_header
+        from inferbench.interfaces.cli.cmd_atoms import cmd_compose
+
+        self.assertEqual(validate_session_id_header(""), "")
+        self.assertEqual(validate_session_id_header("  X-Custom_Session.1  "), "X-Custom_Session.1")
+
+        for bad_hdr in (
+            "X-Session-Id\r\nX-Injected: 1",
+            "X-Session-Id\r\n",
+            "X-Session-Id\nEvil: true",
+            "X-Session\x00Id",
+            "X Session Id",
+            "X-Session:Id",
+            "X-Session/Id",
+            "a" * 129,
+        ):
+            with self.subTest(bad_hdr=bad_hdr):
+                with self.assertRaises(ValueError):
+                    validate_session_id_header(bad_hdr)
+                with self.assertRaises(ValueError):
+                    DPRoutingPolicy(session_id_header=bad_hdr)
+                with self.assertRaises(ValueError):
+                    inject_session_header({}, "sess-1", bad_hdr)
+                with self.assertRaises((ValueError, TypeError)):
+                    ExperimentComposeRequest(
+                        node_id="node-gw",
+                        atom_ids=["router_session_affinity_kv"],
+                        routing_overrides={"session_id_header": bad_hdr},
+                    )
+                with self.assertRaises((ValueError, TypeError)):
+                    ExperimentComposeRequest(
+                        node_id="node-gw",
+                        atom_ids=["router_session_affinity_kv"],
+                        overrides={"router_session_affinity_kv": {"extra_params": {"session_id_header": bad_hdr}}},
+                    )
+
+        with self.assertRaises(ValueError):
+            inject_session_header({}, "sess-1\r\nEvil: 1", "X-Session-Id")
+
+        parser = build_parser()
+        with TemporaryDirectory() as td:
+            out_empty = Path(td) / "empty.json"
+            args_empty = parser.parse_args(
+                [
+                    "compose",
+                    "--node-id",
+                    "node-gw",
+                    "--atom",
+                    "router_session_affinity_kv",
+                    "--session-id-header",
+                    "",
+                    "--output",
+                    str(out_empty),
+                ]
+            )
+            self.assertEqual(args_empty.session_id_header, "")
+            self.assertEqual(cmd_compose(args_empty), 0)
+            composed_empty = json.loads(out_empty.read_text(encoding="utf-8"))
+            self.assertEqual(composed_empty["stages"][0]["extra_params"]["session_id_header"], "")
+
+            args_bad = parser.parse_args(
+                [
+                    "compose",
+                    "--node-id",
+                    "node-gw",
+                    "--atom",
+                    "router_session_affinity_kv",
+                    "--session-id-header",
+                    "Bad Header: 1",
+                ]
+            )
+            with self.assertRaises(ValueError):
+                cmd_compose(args_bad)
+
+        args_unset = parser.parse_args(
+            ["compose", "--node-id", "node-gw", "--atom", "router_session_affinity_kv"]
+        )
+        self.assertIsNone(args_unset.session_id_header)
+
+    def test_duration_sec_rejected_or_clamped_on_router_session_affinity(self) -> None:
+        from inferbench.adapters.loadgen.runtime_routing import prepare_runtime_executor
+        from inferbench.adapters.loadgen.transport_common import (
+            finalize_execution_meta,
+            init_execution_context,
+        )
+
+        proto = "http"
+        ep = f"{proto}://203.0.113.10:30000"
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="node-gw",
+                atom_ids=["router_session_affinity_kv"],
+                target_urls=[ep],
+                overrides={"router_session_affinity_kv": {"duration_sec": 60}},
+                strict_policy=True,
+            )
+
+        non_strict = compose_experiment_spec(
+            node_id="node-gw",
+            atom_ids=["router_session_affinity_kv"],
+            target_urls=[ep],
+            overrides={"router_session_affinity_kv": {"stages": [{"duration_sec": 900, "concurrency": 4, "num_requests": 16}]}},
+            strict_policy=False,
+        )
+        st = non_strict["stages"][0]
+        self.assertNotIn("duration_sec", st["extra_params"])
+        self.assertEqual(st["estimated_duration_sec"], 180)
+        self.assertTrue(any("duration_sec=900 is unsupported" in w for w in non_strict["warnings"]))
+
+        direct_spec = StageSpec(
+            seq_no=1,
+            stage_name="01_router_session_sticky",
+            node_id="node-gw",
+            profile="router_session_affinity",
+            model="DeepSeek-V4-Flash",
+            concurrency=4,
+            num_requests=16,
+            prompt_tokens=512,
+            max_tokens=16,
+            target_urls=(ep,),
+            extra_params={"duration_sec": 45, "turns_per_session": 4},
+        )
+        planned = build_router_session_affinity_requests(direct_spec)
+        ctx = init_execution_context(
+            planned,
+            spec=direct_spec,
+            checkpoint_store=None,
+            default_timeout_sec=30.0,
+        )
+        self.assertEqual(ctx.duration_sec, 0.0)
+        self.assertEqual(ctx.duration_ignored_reason, "causal_or_dual_stream_stage")
+        meta = finalize_execution_meta(
+            transport="httpx2",
+            ctx=ctx,
+            prepared=prepare_runtime_executor(direct_spec, planned, allow_gate0=False),
+            warmup_sec=0.0,
+            measurement_wall_sec=1.0,
+            stream_options_fallback_count=0,
+            total_comp_tokens=32,
+            reasoning_tokens=0,
+            acc=None,
+        )
+        self.assertEqual(meta["duration_ignored_reason"], "causal_or_dual_stream_stage")
+
+    def test_ordered_by_session_cold_fail_exclusion_truncation_warning_and_stage_pairing(self) -> None:
+        from inferbench.adapters.loadgen.sse_aggregation import aggregate_bench_result
+        from inferbench.adapters.loadgen.sse_metrics import LiveAccumulator
+        from inferbench.application.insight_extractors import extract_router_session_affinity_insights
+        from inferbench.domain.models import RequestTraceRecord
+
+        unordered_spec = StageSpec(
+            seq_no=1,
+            stage_name="01_router_session_sticky",
+            node_id="node-gw",
+            profile="router_session_affinity",
+            model="DeepSeek-V4-Flash",
+            concurrency=4,
+            num_requests=8,
+            prompt_tokens=512,
+            max_tokens=16,
+            extra_params={"turns_per_session": 2, "ordered_by_session": False},
+        )
+        unordered_reqs = build_router_session_affinity_requests(unordered_spec)
+        self.assertTrue(all(r.causal_group_key == "" for r in unordered_reqs))
+
+        ordered_spec = StageSpec(
+            seq_no=1,
+            stage_name="01_router_session_sticky",
+            node_id="node-gw",
+            profile="router_session_affinity",
+            model="DeepSeek-V4-Flash",
+            concurrency=2,
+            num_requests=4,
+            prompt_tokens=1000,
+            max_tokens=16,
+            extra_params={"sessions": 2, "turns_per_session": 2},
+        )
+        planned = build_router_session_affinity_requests(ordered_spec)
+        by_st = {(r.user_id, r.turn_idx): r for r in planned}
+        s0_id, s1_id = sorted({r.user_id for r in planned})
+        traces = [
+            RequestTraceRecord(
+                req_id=by_st[(s0_id, 0)].req_id,
+                template_id="rsa",
+                prompt_sha256="sha-s0-t0",
+                ts_start_ns=1_000_000,
+                ts_end_ns=20_000_000,
+                http_status=503,
+                error_code="HTTP_503",
+                prompt_tokens=1000,
+                completion_tokens=0,
+                turn_idx=0,
+            ),
+            RequestTraceRecord(
+                req_id=by_st[(s0_id, 1)].req_id,
+                template_id="rsa",
+                prompt_sha256="sha-s0-t1",
+                ts_start_ns=25_000_000,
+                ts_end_ns=125_000_000,
+                ttft_ms=90.0,
+                tpot_ms=5.0,
+                e2e_ms=100.0,
+                http_status=200,
+                prompt_tokens=1000,
+                completion_tokens=16,
+                cache_hit_tokens=0,
+                turn_idx=1,
+            ),
+            RequestTraceRecord(
+                req_id=by_st[(s1_id, 0)].req_id,
+                template_id="rsa",
+                prompt_sha256="sha-s1-t0",
+                ts_start_ns=1_000_000,
+                ts_end_ns=95_000_000,
+                ttft_ms=80.0,
+                tpot_ms=5.0,
+                e2e_ms=94.0,
+                http_status=200,
+                prompt_tokens=1000,
+                completion_tokens=16,
+                cache_hit_tokens=0,
+                turn_idx=0,
+            ),
+            RequestTraceRecord(
+                req_id=by_st[(s1_id, 1)].req_id,
+                template_id="rsa",
+                prompt_sha256="sha-s1-t1",
+                ts_start_ns=100_000_000,
+                ts_end_ns=125_000_000,
+                ttft_ms=12.0,
+                tpot_ms=5.0,
+                e2e_ms=25.0,
+                http_status=200,
+                prompt_tokens=1000,
+                completion_tokens=16,
+                cache_hit_tokens=850,
+                turn_idx=1,
+            ),
+        ]
+        agg = aggregate_bench_result(spec=ordered_spec, traces=traces, wall_sec=0.2, meta={}, planned=planned)
+        self.assertEqual(agg.extra["warm_turns_excluded_cold_failed"], 1)
+        self.assertAlmostEqual(agg.extra["warm_cache_hit_rate"], 0.85, places=4)
+        self.assertEqual(agg.extra["warm_hit_consistency"], 1.0)
+        self.assertAlmostEqual(agg.extra["warm_turn_ttft_p95_ms"], 12.0, places=2)
+
+        acc = LiveAccumulator(total_est=4, duration_sec=0.0, window_sec=60.0, progress_cb=None)
+        acc.record(traces[3])
+        trunc_agg = aggregate_bench_result(
+            spec=ordered_spec,
+            traces=[],
+            wall_sec=0.2,
+            meta={"traces_truncated_from_ram": 100},
+            planned=planned,
+            stream_stats=acc,
+        )
+        self.assertEqual(trunc_agg.extra["kv_cache_usage_skipped_reason"], "stream_stats_truncated_or_soak")
+        self.assertIn("kv_cache_usage_warning", trunc_agg.extra)
+        self.assertTrue(any("MAX_IN_MEMORY_TRACES" in w for w in trunc_agg.extra["warnings"]))
+
+        insights = extract_router_session_affinity_insights(
+            [
+                {
+                    "stage_name": "01_router_session_sticky_c4",
+                    "metrics": {
+                        "ttft_p95_ms": 20.0,
+                        "extra": {
+                            "warm_turn_ttft_p95_ms": 10.0,
+                            "warm_cache_hit_rate": 0.85,
+                            "warm_hit_consistency": 1.0,
+                        },
+                    },
+                },
+                {
+                    "stage_name": "02_router_session_unpinned_c4",
+                    "metrics": {
+                        "ttft_p95_ms": 45.0,
+                        "extra": {
+                            "warm_turn_ttft_p95_ms": 40.0,
+                            "warm_cache_hit_rate": 0.20,
+                        },
+                    },
+                },
+                {
+                    "stage_name": "03_router_session_sticky_c32",
+                    "metrics": {
+                        "ttft_p95_ms": 90.0,
+                        "extra": {
+                            "warm_turn_ttft_p95_ms": 80.0,
+                            "warm_cache_hit_rate": 0.80,
+                            "warm_hit_consistency": 0.95,
+                        },
+                    },
+                },
+            ]
+        )
+        self.assertIn("router_session_duplicate_stages_warning", insights)
+        self.assertAlmostEqual(insights["router_affinity_ttft_speedup"], 4.0, places=3)
+        self.assertAlmostEqual(insights["router_affinity_cache_hit_gain"], 0.65, places=4)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from inferbench.domain.routing_policy import (
     normalize_entry_urls,
     normalize_legacy_routing_inputs,
     policy_from_stage_extra,
+    validate_session_id_header,
 )
 from inferbench.ports.routing_probe import RoutingProbePort
 
@@ -209,9 +210,9 @@ def _legacy_policy(
         return DPRoutingPolicy(), "service_topology", warnings, None
     if "session_id_header" in extra:
         raw_sh = extra.get("session_id_header")
-        session_header = "" if (raw_sh is None or raw_sh is False) else str(raw_sh).strip()
+        session_header = "" if (raw_sh is None or raw_sh is False) else validate_session_id_header(raw_sh)
     else:
-        session_header = str(overrides.get("session_id_header") or "X-Session-Id").strip()
+        session_header = validate_session_id_header(overrides.get("session_id_header", "X-Session-Id"))
     has_session_key = any(
         str((r.get("user_id") if isinstance(r, Mapping) else getattr(r, "user_id", "")) or "").strip()
         for r in planned

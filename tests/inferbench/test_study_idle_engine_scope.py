@@ -827,6 +827,64 @@ class TestStudyIdleServiceScopeWiring(unittest.TestCase):
             finally:
                 svc.shutdown()
 
+    def test_missing_instance_ids_and_partial_busy_aliases_fail_closed_and_two_arg_checker_compat(self) -> None:
+        from inferbench.adapters.collectors.arm_preflight import ArmPreflight
+
+        proto = "http"
+        url_a = f"{proto}://10.244.1.11:8000/metrics"
+        url_b_pod = f"{proto}://10.244.1.12:8000/metrics"
+        url_b_host = f"{proto}://{_NODE_IP}:30002/metrics"
+
+        snapshot = _snapshot(
+            services=[_service("inst-a", [_metrics_ep("inst-a", url_a)], container_id="pod-a")],
+            containers=[_container("pod-a", "10.244.1.11", ({"container_port": 8000},))],
+        )
+        missing_inst = resolve_service_engine_usage(
+            _sample([_entry(url_a, 0, 0)], running=5, queue=2),
+            node={"host_ip": _NODE_IP},
+            scope={"instance_ids": ["inst-ghost"], "metrics_urls": [url_a]},
+            topology_snapshot=snapshot,
+        )
+        self.assertFalse(missing_inst.scoped)
+        self.assertEqual(missing_inst.fallback_reason, "missing_service_instance")
+        self.assertIn("inst-ghost", missing_inst.unmatched_targets)
+
+        alias_snapshot = _snapshot(
+            services=[_service("inst-b", [_metrics_ep("inst-b", url_b_host)], container_id="pod-b")],
+            containers=[_container("pod-b", "10.244.1.12", ({"container_port": 8000, "host_port": 30002},))],
+        )
+        partial_busy_sample = _sample(
+            [
+                {"metrics_url": url_b_pod, "running_requests": 4, "queue_depth": None},
+                {"metrics_url": url_b_host, "running_requests": 0, "queue_depth": 0},
+            ],
+            running=4,
+            queue=0,
+        )
+        partial_busy = resolve_service_engine_usage(
+            partial_busy_sample,
+            node={"host_ip": _NODE_IP},
+            scope={"instance_ids": ["inst-b"], "metrics_urls": [url_b_host]},
+            topology_snapshot=alias_snapshot,
+        )
+        self.assertFalse(partial_busy.scoped)
+        self.assertEqual(partial_busy.fallback_reason, "missing_service_instance")
+
+        called_args: list[tuple[str, tuple[int, ...]]] = []
+
+        def _legacy_two_arg_checker(nid: str, dev_idx: tuple[int, ...]) -> dict[str, Any]:
+            called_args.append((nid, tuple(dev_idx)))
+            return {"idle": True, "engine_running_requests": 0, "engine_queue_depth": 0}
+
+        pf = ArmPreflight(service_idle_checker=_legacy_two_arg_checker)  # type: ignore[arg-type]
+        chk = pf.check_online_idle(
+            [_NODE_ID],
+            device_indices=(0, 1),
+            service_scopes_by_node={_NODE_ID: {"instance_ids": ["inst-b"], "metrics_urls": [url_b_host]}},
+        )
+        self.assertTrue(chk.passed)
+        self.assertEqual(called_args, [(_NODE_ID, (0, 1))])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,6 +132,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "application" / "insight_extractors.py",
             INFERBENCH_ROOT / "application" / "presets.py",
             INFERBENCH_ROOT / "domain" / "atom_registry.py",
+            INFERBENCH_ROOT / "domain" / "engine_scope.py",
             INFERBENCH_ROOT / "domain" / "execution_policy.py",
             INFERBENCH_ROOT / "domain" / "steady_state.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "dp_shard_coordinator.py",
@@ -153,6 +154,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "adapters" / "loadgen" / "slo_knee_controller.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "atomic_profiles.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "mece_profiles.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "router_session_affinity.py",
             INFERBENCH_ROOT / "adapters" / "ledger" / "publication_bridge.py",
             INFERBENCH_ROOT / "adapters" / "analysis" / "warehouse_bundle.py",
             INFERBENCH_ROOT / "adapters" / "analysis" / "scorecard_basis.py",
@@ -245,6 +247,22 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             if loc > 800:
                 violations.append(f"{path.relative_to(REPO_ROOT).as_posix()}: {loc} LOC (> 800)")
         self.assertEqual(violations, [], "LOC budget exceeded:\n" + "\n".join(violations))
+
+    def test_topology_swimlane_has_no_global_runtime_state(self) -> None:
+        """Shared swimlane renderer must stay pure with zero global store references."""
+        swimlane_path = INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-topology-swimlane.js"
+        text = swimlane_path.read_text(encoding="utf-8")
+        # Strip // line comments before checking code references.
+        code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+        forbidden = (
+            "state.nodes",
+            "topoData",
+            "SVC_STATE",
+            "offlineState",
+            "document.getElementById",
+        )
+        found = [token for token in forbidden if token in code]
+        self.assertEqual(found, [], f"Forbidden global state references in {swimlane_path.name}: {found}")
 
 
 if __name__ == "__main__":
