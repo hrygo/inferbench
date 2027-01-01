@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 07_pack_airgap_kit.sh — Audit redlines (zero internal IPs/tokens, LF line endings) and package air-gap tarball.
+# Includes scripts, studies, plan docs, and engine_overlay/sglang_pr59492_overlay.tar.gz (+ linux wheels),
+# while keeping 60+ GiB model weights separate for `01_prepare_weights.sh --mode pack` 16 GiB chunked transfer.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +16,7 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-# Allow 127.0.0.1, 0.0.0.0, and RFC 5737 TEST-NET-1 (192.0.2.x); block private LAN literals 10.x / 172.16-31.x / 192.168.x
+# Allow 127.0.0.1, 0.0.0.0, and RFC 5737 TEST-NET-1/2/3; block private LAN literals 10.x / 172.16-31.x / 192.168.x
 lan_ip_re = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
 
 checked = 0
@@ -23,11 +25,21 @@ for p in sorted(root.rglob("*")):
         continue
     rel = p.relative_to(root).as_posix()
     if (
-        rel.startswith(("dist/", "logs_", "rendered_studies/", "scorecards/", "intel_500_results/"))
+        rel.startswith((
+            "dist/",
+            "var/",
+            "logs_",
+            "rendered_studies/",
+            "scorecards/",
+            "intel_500_results/",
+            "weights/",
+            "weights_relay_chunks/",
+            "engine_overlay/sglang-pr",
+        ))
         or "/__pycache__/" in f"/{rel}"
         or p.name.startswith("._")
         or p.name == ".DS_Store"
-        or rel.endswith((".tar.gz", "env.bw1100.local", ".pyc", ".whl"))
+        or rel.endswith((".tar.gz", "env.bw1100.local", ".pyc", ".whl", ".safetensors", ".bin", ".db", ".db-shm", ".db-wal"))
     ):
         continue
     raw = p.read_bytes()
@@ -48,21 +60,26 @@ ARCHIVE="${DIST_DIR}/muse-glimmer-15-bw1100-tp2-kit.tar.gz"
 MANIFEST="${DIST_DIR}/SHA256SUMS"
 
 export COPYFILE_DISABLE=1
+rm -rf "${KIT_ROOT}/var"
 find "$KIT_ROOT" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 find "$KIT_ROOT" \( -name ".DS_Store" -o -name "._*" \) -type f -delete 2>/dev/null || true
 
+KIT_NAME="$(basename "$KIT_ROOT")"
 tar -C "$(dirname "$KIT_ROOT")" \
-  --exclude="$(basename "$KIT_ROOT")/dist" \
-  --exclude="$(basename "$KIT_ROOT")/logs_*" \
-  --exclude="$(basename "$KIT_ROOT")/env.bw1100.local" \
-  --exclude="$(basename "$KIT_ROOT")/intel_500_results" \
-  --exclude="$(basename "$KIT_ROOT")/rendered_studies" \
-  --exclude="$(basename "$KIT_ROOT")/scorecards" \
-  --exclude="$(basename "$KIT_ROOT")/engine_overlay/sglang-pr*" \
+  --exclude="${KIT_NAME}/dist" \
+  --exclude="${KIT_NAME}/var" \
+  --exclude="${KIT_NAME}/weights" \
+  --exclude="${KIT_NAME}/weights_relay_chunks" \
+  --exclude="${KIT_NAME}/logs_*" \
+  --exclude="${KIT_NAME}/env.bw1100.local" \
+  --exclude="${KIT_NAME}/intel_500_results" \
+  --exclude="${KIT_NAME}/rendered_studies" \
+  --exclude="${KIT_NAME}/scorecards" \
+  --exclude="${KIT_NAME}/engine_overlay/sglang-pr*" \
   --exclude="__pycache__" \
   --exclude=".DS_Store" \
   --exclude="._*" \
-  -czf "$ARCHIVE" "$(basename "$KIT_ROOT")"
+  -czf "$ARCHIVE" "$KIT_NAME"
 
 (
   cd "$DIST_DIR"
