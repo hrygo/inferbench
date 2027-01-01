@@ -140,7 +140,7 @@ def _extract_json_payload(text: str) -> Any | None:
 
 
 def _mapping_cards(mapping: Mapping[str, Any]) -> list[tuple[int, Mapping[str, Any]]]:
-    cards: list[tuple[int, Mapping[str, Any]]]= []
+    cards: list[tuple[int, Mapping[str, Any]]] = []
     for key, value in mapping.items():
         if not isinstance(value, Mapping):
             continue
