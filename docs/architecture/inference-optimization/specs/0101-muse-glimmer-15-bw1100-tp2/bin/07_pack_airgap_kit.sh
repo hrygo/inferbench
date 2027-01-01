@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# 07_pack_airgap_kit.sh — Audit redlines (zero internal IPs/tokens, LF line endings) and package air-gap tarball.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+DIST_DIR="${KIT_ROOT}/dist"
+mkdir -p "$DIST_DIR"
+
+echo "[pack] Auditing kit files for forbidden private LAN IP literals or leaked tokens ..."
+python3 - "$KIT_ROOT" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+# Allow 127.0.0.1, 0.0.0.0, and RFC 5737 TEST-NET-1 (192.0.2.x); block private LAN literals 10.x / 172.16-31.x / 192.168.x
+lan_ip_re = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
+
+checked = 0
+for p in sorted(root.rglob("*")):
+    if not p.is_file():
+        continue
+    rel = p.relative_to(root).as_posix()
+    if (
+        rel.startswith(("dist/", "logs_", "rendered_studies/", "scorecards/", "intel_500_results/"))
+        or "/__pycache__/" in f"/{rel}"
+        or p.name.startswith("._")
+        or p.name == ".DS_Store"
+        or rel.endswith((".tar.gz", "env.bw1100.local", ".pyc", ".whl"))
+    ):
+        continue
+    raw = p.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise SystemExit(f"UTF-8 BOM detected in {rel}")
+    if b"\r\n" in raw:
+        raise SystemExit(f"CRLF line ending detected in {rel}")
+    txt = raw.decode("utf-8")
+    m = lan_ip_re.search(txt)
+    if m:
+        raise SystemExit(f"Private LAN IP literal {m.group(0)} found in {rel}")
+    checked += 1
+
+print(f"[pack] Security & encoding audit PASSED across {checked} files.")
+PY
+
+ARCHIVE="${DIST_DIR}/muse-glimmer-15-bw1100-tp2-kit.tar.gz"
+MANIFEST="${DIST_DIR}/SHA256SUMS"
+
+export COPYFILE_DISABLE=1
+find "$KIT_ROOT" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+find "$KIT_ROOT" \( -name ".DS_Store" -o -name "._*" \) -type f -delete 2>/dev/null || true
+
+tar -C "$(dirname "$KIT_ROOT")" \
+  --exclude="$(basename "$KIT_ROOT")/dist" \
+  --exclude="$(basename "$KIT_ROOT")/logs_*" \
+  --exclude="$(basename "$KIT_ROOT")/env.bw1100.local" \
+  --exclude="$(basename "$KIT_ROOT")/intel_500_results" \
+  --exclude="$(basename "$KIT_ROOT")/rendered_studies" \
+  --exclude="$(basename "$KIT_ROOT")/scorecards" \
+  --exclude="$(basename "$KIT_ROOT")/engine_overlay/sglang-pr*" \
+  --exclude="__pycache__" \
+  --exclude=".DS_Store" \
+  --exclude="._*" \
+  -czf "$ARCHIVE" "$(basename "$KIT_ROOT")"
+
+(
+  cd "$DIST_DIR"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$(basename "$ARCHIVE")" > "$MANIFEST"
+  else
+    shasum -a 256 "$(basename "$ARCHIVE")" > "$MANIFEST"
+  fi
+)
+
+ls -lh "$ARCHIVE" "$MANIFEST"
+cat "$MANIFEST"

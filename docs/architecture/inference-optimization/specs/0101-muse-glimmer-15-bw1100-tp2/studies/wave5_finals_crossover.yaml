@@ -1,0 +1,98 @@
+name: "muse-glimmer-15-mm-halfnode-tp2-w5-finals-crossover"
+description: "多模态锁定 (+ViT) 双半机 2×TP=2 决赛交叉复验：官方默认多模态基线 vs Wave 1-4 胜出最优组合"
+topology_mode: two_arm_ab
+default_switch_mode: manual_gate
+hardware_alignment: matched_node_parallel
+common_invariants:
+  model: "Muse-Glimmer-1.5-30B"
+  temperature: 0.0
+  cache_cleanup_enabled: true
+suite_spec:
+  atoms:
+    - "tool_call_structured_gate"
+    - "spec_decode_code_edit"
+    - "prefill_decode_interference"
+    - "goodput_concurrency_sweep"
+    - "router_session_affinity_kv"
+    - "coding_multiturn_session"
+  ignore_eos_perf: true
+  max_tokens_by_atom:
+    spec_decode_code_edit: 1024
+    prefill_decode_interference: 1024
+    goodput_concurrency_sweep: 1024
+    router_session_affinity_kv: 1024
+    coding_multiturn_session: 1536
+  rounds_by_atom:
+    coding_multiturn_session: 5
+  replicates: 3
+  warmup_requests: 8
+  prompt_seed: 20270105
+  telemetry_t1_enabled: true
+  telemetry_interval_sec: 5
+  steady_state_window_mode: trim_pct
+  steady_state_trim_pct: 0.15
+  prompt_length_calibration: auto
+  context_growth_mode: snowball
+guardrail_policy:
+  p0_safety_floor:
+    error_count_max: 0
+    retracted_delta_max: 0
+    ttft_gt_120s_count_max: 0
+    hbm_peak_pct_max: 92.0
+    ram_peak_pct_max: 85.0
+  p0_quality_gates:
+    tag_leak_count_max: 0
+    ufffd_count_max: 0
+    empty_content_count_max: 0
+  p1_slo_targets:
+    s2b_tpot_p95_ms: {green_max: 35.0, yellow_max: 45.0}
+    s2b_hot_cache_hit_rate: {green_min: 0.90, yellow_min: 0.85}
+    s3_short_ttft_p95_regression_pct: {green_max: 20.0, yellow_max: 20.0}
+  noise_floor_pct: 3.0
+  expected_retractions: false
+comparability_policy:
+  require_same_suite_checksum: true
+  require_same_hardware_class_fingerprint: true
+  forbid_mixed_semantic_scope: true
+  finals_max_window_hours: 24
+pareto_axes:
+  - {metric: goodput_tok_s_per_gpu, direction: maximize, unit: tok/s/gpu}
+  - {metric: s2b_tpot_p95_ms, direction: minimize, slo_threshold: 35.0, unit: ms}
+tracks:
+  - name: "wave5-mm-finals-crossover"
+    track_kind: "exploration"
+    waves:
+      - wave_no: 1
+        name: "Wave 5: Official Multimodal Baseline vs Locked Tuned Winner"
+        arms:
+          - label: "W5-A0-official-base"
+            role: "control"
+            service_id: "<service-id-half-a>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 15
+              chunked_prefill_size: 8192
+              max_running_requests: 16
+              kv_cache_dtype: "auto"
+            effective_server_info:
+              mem_fraction_static: 0.84
+              router_cache_threshold: 0.55
+            purpose: "官方默认多模态参数组合 (block=16, chunk=8192, mrr=16, mem=0.84, router=0.55)"
+          - label: "W5-B1-tuned-winner"
+            role: "challenger"
+            parent_label: "W5-A0-official-base"
+            service_id: "<service-id-half-b>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 7
+              chunked_prefill_size: 8192
+              max_running_requests: 16
+              kv_cache_dtype: "auto"
+            effective_server_info:
+              mem_fraction_static: 0.84
+              router_cache_threshold: 0.40
+            purpose: "Wave 1-4 锁定胜出参数组合 (可通过 06_run_ab_study.py render-specs 动态注入各波次实测胜者)"
