@@ -129,12 +129,22 @@ def cmd_register_half_services(args: argparse.Namespace) -> int:
     scheme = "http"
     url_a = args.url_a or f"{scheme}://{args.host_a}:30010"
     url_b = args.url_b or f"{scheme}://{args.host_b}:30020"
+    node_a = args.node_a
     node_b = args.node_b or args.node_a
+    if node_a == node_b and not getattr(args, "allow_shared_node_id", False):
+        base_node = node_a
+        node_a = f"{base_node}-numa0"
+        node_b = f"{base_node}-numa1"
+        print(
+            f"[register] INFO: Split single physical host '{base_node}' into two isolated logical NUMA half-nodes "
+            f"('{node_a}' & '{node_b}') so matched_node_parallel A/B leases never collide.",
+            file=sys.stderr,
+        )
     payloads = [
         _build_half_service_payload(
             service_id=args.service_a,
-            display_name=f"Muse-Glimmer-1.5 Half-Node A ({args.node_a} GPUs {args.gpus_a})",
-            node_id=args.node_a,
+            display_name=f"Muse-Glimmer-1.5 Half-Node A ({node_a} GPUs {args.gpus_a})",
+            node_id=node_a,
             entry_url=url_a,
             gpus_csv=args.gpus_a,
             model=args.model,
@@ -399,6 +409,11 @@ def main() -> int:
     p_rg.add_argument("--gpus-a", default="0,1,2,3")
     p_rg.add_argument("--gpus-b", default="4,5,6,7")
     p_rg.add_argument("--model", default="Muse-Glimmer-1.5-30B")
+    p_rg.add_argument(
+        "--allow-shared-node-id",
+        action="store_true",
+        help="Disable auto -numa0/-numa1 logical node_id split on single physical host",
+    )
     p_rg.add_argument("--local-cli", action="store_true")
     p_rg.add_argument("--state-dir", default="")
     p_rg.set_defaults(func=cmd_register_half_services)

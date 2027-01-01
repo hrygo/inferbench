@@ -323,8 +323,12 @@ def run_parity_probe(url_a: str, url_b: str, model: str, api_key: str, max_drift
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Gate-0 Multimodal + SWA + Muse Parser + Dual-Half Parity Verifier")
-    parser.add_argument("--endpoint-a", default="http://127.0.0.1:30010", help="Half-Node A router/worker base URL")
-    parser.add_argument("--endpoint-b", default="", help="Optional Half-Node B base URL for <=3% parity check")
+    parser.add_argument(
+        "--endpoint-a", "--url-a", dest="endpoint_a", default="http://127.0.0.1:30010", help="Half-Node A router/worker base URL"
+    )
+    parser.add_argument(
+        "--endpoint-b", "--url-b", dest="endpoint_b", default="", help="Optional Half-Node B base URL for <=3% parity check"
+    )
     parser.add_argument("--worker-info-url", default="", help="Optional direct worker URL (e.g. http://127.0.0.1:8100) for /get_server_info")
     parser.add_argument("--model", default="Muse-Glimmer-1.5-30B")
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY", help="Env var holding API key (default EMPTY)")
@@ -338,12 +342,15 @@ def main() -> int:
     api_key = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
     gates = {}  # type: Dict[str, Any]
 
-    # G0-1: Models & optional worker server_info
+    # G0-1: Models & optional worker server_info (auto-infer :8100 from :30010 router when unset)
     st_m, body_m = http_json("GET", args.endpoint_a.rstrip("/") + "/v1/models", api_key=api_key, timeout=15.0)
     g1_ok = st_m == 200
+    worker_info_target = args.worker_info_url.strip()
+    if not worker_info_target and ":30010" in args.endpoint_a:
+        worker_info_target = args.endpoint_a.replace(":30010", ":8100")
     server_info = {}  # type: Dict[str, Any]
-    if args.worker_info_url:
-        st_i, body_i = http_json("GET", args.worker_info_url.rstrip("/") + "/get_server_info", api_key=api_key, timeout=15.0)
+    if worker_info_target:
+        st_i, body_i = http_json("GET", worker_info_target.rstrip("/") + "/get_server_info", api_key=api_key, timeout=15.0)
         if st_i == 200 and isinstance(body_i, dict):
             server_info = {
                 k: body_i.get(k)

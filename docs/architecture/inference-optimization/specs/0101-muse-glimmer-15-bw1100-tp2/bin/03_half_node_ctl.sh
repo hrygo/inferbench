@@ -53,11 +53,13 @@ Commands:
                         prod-merge  Launch both Half-Nodes with Winner config + unified 4xTP=2 HA router on :30000
   start-a             Start Half-Node A (:30010) with current env parameters
   start-b             Start Half-Node B (:30020) with current env parameters
+  start-both          Start both Half-Node A (:30010) and Half-Node B (:30020)
+  smoke-stage1        Launch Half-Node A in Stage-1 non-speculative mode (SPEC_MODE=off) to isolate DTK + ViT + RMSNorm
   stop-a              Gracefully stop Half-Node A router and 2xTP=2 workers
   stop-b              Gracefully stop Half-Node B router and 2xTP=2 workers
   stop-all            Stop Half-Node A, Half-Node B, and :30000 production merged router
-  flush-cache         POST /flush_cache on all 4 underlying TP=2 worker endpoints (:8100,:8101,:8200,:8201)
-  inspect-kv          Audit worker logs for SWAKVPool (`KV full` ~13.45M tokens + `SWA` pool) and DFLASH status
+  flush-cache         POST /flush_cache on Half-Node routers (:30010,:30020) and all 4 underlying TP=2 workers
+  inspect-kv          Audit worker logs for SWAKVPool (`KV full` + `SWA` pool), triton_attn, and DFLASH status
   status              Show health, active_profile.json, and listening ports for Half-Node A, B, and Merged Pool
 EOF
 }
@@ -116,6 +118,15 @@ case "$CMD" in
     stop_half B
     start_half_b "${DRAFT_TOKENS:-$W1_WINNER_DRAFT}" "${CHUNK_SIZE:-$W2_WINNER_CHUNK}" "${MAX_RUNNING:-$W3_WINNER_MRR}" "${MEM_FRAC:-$W3_WINNER_MEM}" "${CACHE_THRESH:-$W4_WINNER_THRESH}"
     ;;
+  start-both)
+    stop_half A; stop_half B
+    start_half_a "${DRAFT_TOKENS:-$W1_WINNER_DRAFT}" "${CHUNK_SIZE:-$W2_WINNER_CHUNK}" "${MAX_RUNNING:-$W3_WINNER_MRR}" "${MEM_FRAC:-$W3_WINNER_MEM}" "${CACHE_THRESH:-$W4_WINNER_THRESH}"
+    start_half_b "${DRAFT_TOKENS:-$W1_WINNER_DRAFT}" "${CHUNK_SIZE:-$W2_WINNER_CHUNK}" "${MAX_RUNNING:-$W3_WINNER_MRR}" "${MEM_FRAC:-$W3_WINNER_MEM}" "${CACHE_THRESH:-$W4_WINNER_THRESH}"
+    ;;
+  smoke-stage1)
+    stop_half A
+    SPEC_MODE="off" start_half_a "${DRAFT_TOKENS:-$W1_WINNER_DRAFT}" "${CHUNK_SIZE:-$W2_WINNER_CHUNK}" "${MAX_RUNNING:-$W3_WINNER_MRR}" "${MEM_FRAC:-$W3_WINNER_MEM}" "${CACHE_THRESH:-$W4_WINNER_THRESH}"
+    ;;
   stop-a) stop_half A ;;
   stop-b) stop_half B ;;
   stop-all)
@@ -127,7 +138,7 @@ case "$CMD" in
     fi
     ;;
   flush-cache)
-    for port in "${HALF_A_BASE_PORT}" "$((HALF_A_BASE_PORT + 1))" "${HALF_B_BASE_PORT}" "$((HALF_B_BASE_PORT + 1))"; do
+    for port in "${HALF_A_ROUTER_PORT}" "${HALF_B_ROUTER_PORT}" "${HALF_A_BASE_PORT}" "$((HALF_A_BASE_PORT + 1))" "${HALF_B_BASE_PORT}" "$((HALF_B_BASE_PORT + 1))"; do
       echo -n "[flush] :${port}/flush_cache -> "
       curl -fsS -X POST "http://127.0.0.1:${port}/flush_cache" || echo "unreachable"
       echo ""
@@ -136,7 +147,7 @@ case "$CMD" in
   inspect-kv)
     for tag in A B; do
       echo "=== Half-Node ${tag} KV & Speculative Log Audit ==="
-      grep -E "KV full|SWA|max_total_num_tokens|DFLASH|Disable DFLASH" "${KIT_ROOT}/logs_half_${tag}"/sglang_w*.log 2>/dev/null || echo "(no logs yet)"
+      grep -E "KV full|SWA|max_total_num_tokens|DFLASH|triton_attn" "${KIT_ROOT}/logs_half_${tag}"/sglang_w*.log 2>/dev/null || echo "(no logs yet)"
     done
     ;;
   status)
@@ -200,6 +211,8 @@ case "$CMD" in
         MERGE_CMD=(
           python3 -m sglang_router.launch_router
           --policy cache_aware
+          --model-path "$MODEL_DIR"
+          --tokenizer-path "$MODEL_DIR"
           --cache-threshold "$W4_WINNER_THRESH"
           --balance-abs-threshold 3
           --balance-rel-threshold 1.5
@@ -212,9 +225,9 @@ case "$CMD" in
           "http://${HALF_B_HOST:-127.0.0.1}:$((HALF_B_BASE_PORT + 1))"
         )
         if [[ "${DRY_RUN:-0}" == "1" ]]; then
-          echo "[DRY-RUN][Prod-Merge] ${MERGE_CMD[*]}"
+          echo "[DRY-RUN][Prod-Merge] HF_HUB_OFFLINE=1 ${MERGE_CMD[*]}"
         else
-          "${MERGE_CMD[@]}" > "${KIT_ROOT}/logs_prod_merge/router_${PROD_MERGE_PORT}.log" 2>&1 &
+          HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "${MERGE_CMD[@]}" > "${KIT_ROOT}/logs_prod_merge/router_${PROD_MERGE_PORT}.log" 2>&1 &
           echo $! > "${KIT_ROOT}/logs_prod_merge/router.pid"
           sleep 2
           echo "[Prod-Merge] Unified 4xTP=2 HA Pool READY on :${PROD_MERGE_PORT} (725.28 GiB total KV)"

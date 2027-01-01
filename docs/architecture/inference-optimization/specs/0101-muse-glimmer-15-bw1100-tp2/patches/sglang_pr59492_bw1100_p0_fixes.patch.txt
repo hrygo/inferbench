@@ -1,0 +1,96 @@
+diff --git a/python/sglang/kernels/ops/attention/metadata.py b/python/sglang/kernels/ops/attention/metadata.py
+index 45855d6a..563d6743 100644
+--- a/python/sglang/kernels/ops/attention/metadata.py
++++ b/python/sglang/kernels/ops/attention/metadata.py
+@@ -652,7 +652,10 @@ def normal_decode_set_metadata(
+         BLOCK_COLS=block_cols,
+         SKIP_PAGE_TABLE=skip_page_table,
+         ZERO_TAIL=zero_tail,
+-        num_warps=block_cols // 32,
++        num_warps=min(
++            16 if getattr(torch.version, "hip", None) else 32,
++            max(1, block_cols // (64 if getattr(torch.version, "hip", None) else 32)),
++        ),
+         num_stages=3,
+     )
+ 
+diff --git a/python/sglang/kernels/ops/grammar/bitmask_ops.py b/python/sglang/kernels/ops/grammar/bitmask_ops.py
+index e439effa..410190fa 100644
+--- a/python/sglang/kernels/ops/grammar/bitmask_ops.py
++++ b/python/sglang/kernels/ops/grammar/bitmask_ops.py
+@@ -136,6 +136,9 @@ def apply_token_bitmask_inplace_triton(
+         bitmask_shape[1],
+         NUM_SMS,
+         BLOCK_SIZE,
+-        num_warps=BLOCK_SIZE // 32 // (16 // logits.element_size()),
++        num_warps=min(
++            16 if getattr(torch.version, "hip", None) else 32,
++            max(1, BLOCK_SIZE // (64 if getattr(torch.version, "hip", None) else 32) // max(1, 16 // logits.element_size())),
++        ),
+         num_stages=3,
+     )
+diff --git a/python/sglang/srt/function_call/muse_glimmer_format.py b/python/sglang/srt/function_call/muse_glimmer_format.py
+index 2f626226..8622af9b 100644
+--- a/python/sglang/srt/function_call/muse_glimmer_format.py
++++ b/python/sglang/srt/function_call/muse_glimmer_format.py
+@@ -45,11 +45,11 @@ def could_start_header(text: str) -> bool:
+         return True
+     if not (stripped.startswith("to=") or "to=".startswith(stripped[:3])):
+         return False
+-    if MESSAGE in stripped:
+-        return True
+     recipient, angle, marker = stripped[3:].partition("<")
+     if any(c.isspace() for c in recipient):
+         return False
++    if MESSAGE in stripped:
++        return True
+     return not angle or MESSAGE.startswith("<" + marker)
+ 
+ 
+diff --git a/python/sglang/srt/layers/layernorm.py b/python/sglang/srt/layers/layernorm.py
+index 69015685..162bc4e9 100644
+--- a/python/sglang/srt/layers/layernorm.py
++++ b/python/sglang/srt/layers/layernorm.py
+@@ -475,7 +475,9 @@ class RMSNorm(BaseFusedOp):
+         if self.has_weight:
+             self.weight = nn.Parameter(torch.ones(hidden_size, dtype=weight_dtype))
+         else:
+-            self.weight = torch.ones(hidden_size, dtype=weight_dtype)
++            self.register_buffer(
++                "weight", torch.ones(hidden_size, dtype=weight_dtype), persistent=False
++            )
+         self.variance_epsilon = eps
+         self.hidden_size = hidden_size
+         self.variance_size_override = (
+diff --git a/python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py b/python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py
+index 6b21acd7..fc22be7d 100644
+--- a/python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py
++++ b/python/sglang/srt/mem_cache/hybrid_cache/hybrid_cache_controller.py
+@@ -629,7 +629,10 @@ class HybridCacheController(BaseHiCacheController):
+                     if ext == ".json":
+                         extra_config = json.load(f)
+                     elif ext == ".toml":
+-                        import tomllib
++                        try:
++                            import tomllib
++                        except ImportError:
++                            import tomli as tomllib
+ 
+                         extra_config = tomllib.load(f)
+                     elif ext in (".yaml", ".yml"):
+diff --git a/python/sglang/srt/mem_cache/storage/tensorcast_store/host_allocator.py b/python/sglang/srt/mem_cache/storage/tensorcast_store/host_allocator.py
+index 478a01fd..0502577a 100644
+--- a/python/sglang/srt/mem_cache/storage/tensorcast_store/host_allocator.py
++++ b/python/sglang/srt/mem_cache/storage/tensorcast_store/host_allocator.py
+@@ -476,7 +476,10 @@ def _load_extra_config(source: str) -> Mapping[str, object]:
+         with path.open(encoding="utf-8") as config_file:
+             parsed = json.load(config_file)
+     elif suffix == ".toml":
+-        import tomllib
++        try:
++            import tomllib
++                        except ImportError:
++                            import tomli as tomllib
+ 
+         with path.open("rb") as config_file:
+             parsed = tomllib.load(config_file)

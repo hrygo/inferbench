@@ -439,10 +439,35 @@ curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent
   "$INFERBENCH_CONTROL_URL/v1/mirrors/export"
 ```
 
-## 七、 参考资料与上游证据索引
+## 七、 全链路落地障碍审计、双 DTK（26.10 / 26.04.1）自适应加固与应急预案
+
+基于对 `sglang#59492`（commit `a26effc9`）源码、海光 BW1100 现网容器基线、上游 ROCm / DFlash-2 / Router 缺陷库及 `InferBench` 控制面租约机制的交叉审计，工程包已在进入内网前完成以下全链路加固闭环：
+
+### 1. 源码级 P0 / Wave64 必选热补丁（`patches/apply_sglang_pr59492_bw1100_fixes.py` + `sglang_pr59492_bw1100_p0_fixes.patch.txt`）
+
+| 补丁项 | 源码位置与触发机理 | 固化修复逻辑 |
+| :--- | :--- | :--- |
+| **`RMSNorm(has_weight=False)` CPU Tensor 漏注册**（`sglang#59547`） | `muse_glimmer.py:255,388,1083` 的 QK-Norm 与多模态 `perception_emb_norm` 启用 `has_weight=False`，而 `srt/layers/layernorm.py:478` 直接赋值普通属性 `self.weight = torch.ones(...)`，导致 `.cuda()` 后权重滞留 CPU `float32`，首次前向触发 `cuda:0 and cpu` 设备冲突崩溃 | 改为 `self.register_buffer("weight", torch.ones(hidden_size, dtype=weight_dtype), persistent=False)`，随模型自动迁移至 HBM3 与目标精度 |
+| **海光 Wave64 结构化输出线程块越界** | `kernels/ops/grammar/bitmask_ops.py:139` 按 NVIDIA Warp=32 计算 `num_warps = 4096 // 32 // 4 = 32`；在海光 BW1100（**Wave64，`warp_size = 64`**）上申请 `32 × 64 = 2048` 线程，突破硬件 `1024` 线程/Block 上限导致 XGrammar `tool_call_structured_gate` 报 `OutOfResources` | 检测到 `torch.version.hip` 时按 `64` 折算并强制封顶 `num_warps <= 16`（`<= 1024` 线程）；同步加固 `kernels/ops/attention/metadata.py:655` |
+| **非流式前缀误截断**（`sglang#57232`）与 **Py3.10 `tomllib` 回退** | `muse_glimmer_format.py:48` 在校验 `recipient` 不含空白前提前判定 `<|message|>`，导致 `stream=False` 下 `to=...` 普通文本被误吞；Python 3.10 标准库无 `tomllib` | 调整 `could_start_header()` 先校验 `recipient` 无空白；在混合缓存加载器中增加 `except ImportError: import tomli as tomllib` |
+
+### 2. 运行时防挂死、离线路由与 ROCm 全长 Draft KV 显存重核
+
+- **海光 BW + `DFlash-2` 死锁与后端覆盖防护**：强制导出 `TRITON_HIP_USE_ASYNC_COPY=0`（规避 `sglang#60934` 海光 BW 在 `DFlash-2` extend 阶段的异步拷贝挂死），显式指定 `--attention-backend triton --mm-attention-backend triton_attn --speculative-draft-attention-backend triton`（锁定 4K 多图线性显存 `VisionTritonAttention`，并防止非 SM100 卡回退覆盖至 `flashinfer` 引发 `sglang#60165` 图捕获挂死），同时导出 `SGLANG_USE_AITER=0`（防止 ROCm `aiter` 在长上下文下对 `mem_fraction_static` 施加 `0.85×` 隐式扣减）。
+- **断网环境 `sglang-router 0.3.2` 120s `/health` 假死根治**（`sglang#29764`）：`v0.3.2` 网关后台无条件触发 `submit_tokenizer_job`，若未显式绑定本地路径会在内网断网环境下陷入约 120 秒外网重试并占满 Tokio 工作线程。半机与合池 Router 均已强制传入 `--model-path "$MODEL_DIR" --tokenizer-path "$MODEL_DIR"` 并导出 `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1`。
+- **ROCm 下 Draft KV 全长分配显存重核**（`sglang#58576`）：`DFlashDraftKVRing` 仅在 `is_cuda=True` 且 `trtllm_mha/fa3/fa4` 下生效；在海光 ROCm/Triton 路径下，5 层 Draft 头会分配与主模型等长 `max_total_num_tokens` 的独立 KV 池（`TP=2` 下单卡额外 `10 KiB/tok`）。在单卡 `144.0 GiB`、`--mem-fraction-static 0.84` 下，扣除主模型+ViT（`27.73 GiB/卡`）与 Draft（`2.58 GiB/卡`）后净 KV 池仍达 **`90.65 GiB/卡`（单实例 `181.30 GiB`）**，实得容量仍高达 **`1.8M ~ 2.8M` tokens/实例**；将稳态默认 `--context-length` 收敛至 **`131072`（128K）** 并设置 `SGLANG_VIT_MAX_PATCHES=16384`、`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`，即可为 ViT 未命中激活峰值（`#55738`）与 DFlash 首次请求懒加载 Triton 内核（`#60165`）保留完整的 `23.04 GiB/卡` 动态安全区。
+- **容器设备可见性、`numactl` 自降级与控制面防锁冲突**：同时注入 `HIP_VISIBLE_DEVICES` 与 `CUDA_VISIBLE_DEVICES`；启动前探测 `numactl --membind` 权限，在无 `CAP_SYS_NICE` 的容器内自动降级至 `--cpunodebind`；`06_run_ab_study.py` 在单台 8 卡机注册双半机时自动拆分为 `<node>-numa0` 与 `<node>-numa1` 两个逻辑节点，规避 `InferBench` `matched_node_parallel` 模式下 `acquire_leases_atomic` 的同 `node_id` 租约互斥冲突。
+
+### 3. `DTK 26.10` 首选底座与 `DTK 26.04.1` 兼容底座双栈准入红线
+
+- **首选底座 `DTK 26.10`（宿主机内核驱动 `>= rock-6.4.2-V2.1.0`）**：推荐使用 `sglang0.5.22-ubuntu22.04-dtk2610-py3.12-sf_b075`（`Python 3.12 + Torch 2.11 + LLVM 22 COV6 + Triton 3.6/3.7`），原生满足 `PR #59492` 的 `Python >= 3.11` 要求。容器启动必须遵守四条红线：① **只挂载 `/opt/hyhal`，严禁将宿主机 `/opt/dtk` 挂入容器**且必须 `unset TRITON_HIP_CLANG_PATH`；② 同时透传 `--device=/dev/kfd --device=/dev/mkfd --device=/dev/dri`（缺 `/dev/mkfd` 会导致 `hy-smi` 无法采集功耗/利用率）并配 `--ipc=host`（或 K8s `64Gi` Memory `emptyDir` + `224Gi` Pod 内存上限）；③ 统一使用 `bash -lc` 启动以加载 `/etc/profile.d/vendor.sh` 动态库路径；④ 严守 `--no-deps` 按需补齐缺失辅助 wheel，保持 `numpy 1.26.x`（低于 `2.0`）C ABI 不被篡改。
+- **向下兼容底座 `DTK 26.04.1`（宿主机内核驱动 `rock-6.3.30+`）**：在暂未升级宿主机驱动的存量节点上，套件通过 `--ignore-requires-python`、`00_sglang_pr59492_overlay.pth` 路径抢占及离线预置的 `cp310` / `tomli` wheel 无缝兼容现网 `0.5.18-dtk26041` / `0.5.23-dtk26041` 镜像。
+
+## 八、 参考资料与上游证据索引
 
 1. Meta Superintelligence Labs — [Muse Glimmer 1.5 官方模型与规格文档](https://dev.meta.ai/docs/muse-glimmer/get-the-model) · [DFlash-2 投机解码技术说明](https://dev.meta.ai/docs/muse-glimmer/spec-decode) · [采样与思考强度配置](https://dev.meta.ai/docs/muse-glimmer/settings)
 2. Hugging Face 官方权重与配置 — [meta-models/Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) · [meta-models/Muse-Glimmer-1.5-30B-assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant)
 3. SGLang 官方与社区工程证据 — [SGLang Muse Glimmer 1.5 部署手册 (`sglang#59492`)](https://lmsysorg.mintlify.app/cookbook/autoregressive/Meta/MuseGlimmer1.5) · [SGLang Attention Backend ROCm `aiter` SWA BF16 规范](https://sgl-project.github.io/advanced_features/attention_backend.html) · [TP2 + DFLASH 图捕获与 `SWAKVPool` 实测日志 (`sglang#60165`)](https://github.com/sgl-project/sglang/issues/60165) · [DFLASH Prefill BCG 断言修复 (`sglang#35437`)](https://github.com/sgl-project/sglang/issues/35437) · [ROCm/HIP 投机采样死锁排查 (`sglang#29347`)](https://github.com/sgl-project/sglang/issues/29347)
 4. vLLM 与第三方独立压测基准 — [vLLM Muse Glimmer 1.5 技术博客](https://vllm-project.github.io/2026/12/21/muse-glimmer-1-5.html) · [vLLM DFlash-2 禁用 SWA 块回收缺陷 (`vllm#75894`)](https://github.com/vllm-project/vllm/issues/75894) · [Spheron Research: SGLang BF16 DFlash-2 并发加速比实测](https://www.spheron.network/research/muse-glimmer-15-nvfp4-dflash2-kv/)
 5. 海光 BW1100 硬件与生态基线 — [Hygon BW1100 144GB HBM3 硬件规格](https://gpus.runwhere.cn/accelerators/hygon-bw1100?lang=en) · [HYGON-AI DCU 推理手册 (`NCCL_GRAPH_MIXING_SUPPORT=1`)](https://github.com/HYGON-AI/inference-cookbook-das) · 本地 `InferBench` 集群 S0 硬件拓扑审计归档（`hy_smi_topo.txt` `HSW` 8×8 1-hop 矩阵与 `inferbench-study` 多臂实验规范）
+6. 上游缺陷与加固核验索引 — [Muse-Glimmer `RMSNorm(has_weight=False)` CPU Tensor 修复 (`sglang#59547`)](https://github.com/sgl-project/sglang/issues/59547) · [海光 BW `DFlash-2` Extend 挂死与 `TRITON_HIP_USE_ASYNC_COPY=0` (`sglang#60934`)](https://github.com/sgl-project/sglang/issues/60934) · [`sglang-router v0.3.2` 离线 Tokenizer 阻塞排查 (`sglang#29764`)](https://github.com/sgl-project/sglang/issues/29764) · [非 CUDA 平台 `DFlashDraftKVRing` 全长 KV 分配说明 (`sglang#58576`)](https://github.com/sgl-project/sglang/issues/58576) · [多图未命中 ViT 批编码上限 `SGLANG_VIT_MAX_PATCHES` (`sglang#55738`)](https://github.com/sgl-project/sglang/issues/55738) · [`MuseGlimmerDetector` 非流式前缀解析边界 (`sglang#57232`)](https://github.com/sgl-project/sglang/issues/57232)
