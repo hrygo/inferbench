@@ -1,0 +1,110 @@
+# Kubernetes Half-Node Golden Unit Deployment Template (4x Hygon BW1100 144GiB = 2x(TP2+EP2) + cache_aware Router)
+# Enforces BW1100 & DTK 26.10 Production Redlines:
+#   - strategy.type: Recreate (prevents exclusive DCU RollingUpdate Pending deadlock)
+#   - Memory-backed /dev/shm emptyDir: 64Gi + container memory limit 224Gi (PLE resides in HBM3, Host PLE = 0 GiB)
+#   - Mounts /opt/hyhal:ro ONLY (never host /opt/dtk) + persistent NVMe compile cache (/cache/qwen4_dtk2610)
+#   - startupProbe allows up to 20 minutes (120 * 10s = 1200s) for cold AITER + Decode HIP Graph JIT compile
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-a3b-bw1100-half-a
+  labels:
+    app: qwen4-35b-a3b
+    half-unit: half-a
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: qwen4-35b-a3b
+      half-unit: half-a
+  template:
+    metadata:
+      labels:
+        app: qwen4-35b-a3b
+        half-unit: half-a
+    spec:
+      containers:
+        - name: vllm-qwen4-half-node
+          image: hygon-vllm:0.33.0-ubuntu22.04-dtk2610-py3.12
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              cd /workspace/qwen4_kit
+              export DEPLOY_MODE=half_node HALF_TAG=A NUMA_NODE=0
+              export GPU_PAIR_0=0,1 GPU_PAIR_1=2,3 BASE_PORT=8100 ROUTER_PORT=30010
+              export MODEL_DIR=/models/Qwen4-35B-A3B-channel-w8a8-slimquant
+              export CACHE_ROOT=/cache/qwen4_dtk2610
+              ./start_qwen4_bw1100_4xtp2ep2.sh
+              tail -F logs_half_A/router_30010.log logs_half_A/vllm_w0_8100.log logs_half_A/vllm_w1_8101.log
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+          ports:
+            - name: router-http
+              containerPort: 30010
+            - name: worker-0
+              containerPort: 8100
+            - name: worker-1
+              containerPort: 8101
+          resources:
+            requests:
+              cpu: "32"
+              memory: "128Gi"
+              dcu-bw1100: "4"
+            limits:
+              cpu: "64"
+              memory: "224Gi"
+              dcu-bw1100: "4"
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: 30010
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: 30010
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: hyhal
+              mountPath: /opt/hyhal
+              readOnly: true
+            - name: model-weights
+              mountPath: /models/Qwen4-35B-A3B-channel-w8a8-slimquant
+              readOnly: true
+            - name: compile-cache
+              mountPath: /cache/qwen4_dtk2610
+            - name: qwen4-kit
+              mountPath: /workspace/qwen4_kit
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi
+        - name: hyhal
+          hostPath:
+            path: /opt/hyhal
+            type: Directory
+        - name: model-weights
+          hostPath:
+            path: /data/models/Qwen4-35B-A3B-channel-w8a8-slimquant
+            type: Directory
+        - name: compile-cache
+          hostPath:
+            path: /data/nvme_cache/qwen4_dtk2610
+            type: DirectoryOrCreate
+        - name: qwen4-kit
+          hostPath:
+            path: /data/qwen4-35b-a3b-bw1100-tp2ep2
+            type: Directory
