@@ -1,0 +1,97 @@
+# Kubernetes Half-Node Golden Unit Deployment Template (4x Hygon BW1100 144GiB = 2xTP=2 + cache_aware Router)
+# Enforces BW1100 Production Redlines:
+#   - strategy.type: Recreate (prevents exclusive GPU RollingUpdate Pending deadlock)
+#   - Memory-backed /dev/shm emptyDir: 64Gi + container memory limit 224Gi (absorbs 64Gi dshm + 60.6GiB mmap page-cache)
+#   - Mounts /opt/hyhal only (never host /opt/dtk), launches via `bash -lc` with unset TRITON_HIP_CLANG_PATH
+#   - startupProbe allows up to 10 minutes (60 * 10s) for BF16 load + Triton JIT + HIP Graph capture
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: muse-glimmer-15-bw1100-half-a
+  labels:
+    app: muse-glimmer-15
+    half-unit: half-a
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: muse-glimmer-15
+      half-unit: half-a
+  template:
+    metadata:
+      labels:
+        app: muse-glimmer-15
+        half-unit: half-a
+    spec:
+      containers:
+        - name: sglang-half-node
+          image: hygon-sglang:muse-glimmer-15-dtk
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              cd /workspace/muse_kit
+              export HALF_TAG=A NUMA_NODE=0 GPU_PAIR_0=0,1 GPU_PAIR_1=2,3 BASE_PORT=8100 ROUTER_PORT=30010
+              export MODEL_DIR=/data/models/meta-models/Muse-Glimmer-1.5-30B
+              export DRAFT_DIR=/data/models/meta-models/Muse-Glimmer-1.5-30B-assistant
+              ./start_half_node_multimodal.sh
+              tail -F logs_half_A/router_30010.log logs_half_A/sglang_w0_8100.log logs_half_A/sglang_w1_8101.log
+          ports:
+            - name: router-http
+              containerPort: 30010
+            - name: worker-0
+              containerPort: 8100
+            - name: worker-1
+              containerPort: 8101
+          resources:
+            requests:
+              cpu: "64"
+              memory: "160Gi"
+              dcu-bw1100: "4"
+            limits:
+              cpu: "64"
+              memory: "224Gi"
+              dcu-bw1100: "4"
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: 30010
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: 30010
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: hyhal
+              mountPath: /opt/hyhal
+              readOnly: true
+            - name: models
+              mountPath: /data/models/meta-models
+              readOnly: true
+            - name: muse-kit
+              mountPath: /workspace/muse_kit
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi
+        - name: hyhal
+          hostPath:
+            path: /opt/hyhal
+            type: Directory
+        - name: models
+          hostPath:
+            path: /data/models/meta-models
+            type: Directory
+        - name: muse-kit
+          hostPath:
+            path: /data/muse-glimmer-15-bw1100-tp2
+            type: Directory

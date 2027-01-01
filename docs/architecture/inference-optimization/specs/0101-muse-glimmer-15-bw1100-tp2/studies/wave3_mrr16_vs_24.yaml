@@ -1,0 +1,90 @@
+name: "muse-glimmer-15-mm-halfnode-tp2-w3-mrr16-vs-24"
+description: "多模态锁定 (+ViT) 双半机 2×TP=2 同窗并行对比 (mrr=16, mem=0.84) vs (mrr=24, mem=0.86) 并发与显存水位边界"
+topology_mode: two_arm_ab
+default_switch_mode: manual_gate
+hardware_alignment: matched_node_parallel
+common_invariants:
+  model: "Muse-Glimmer-1.5-30B"
+  temperature: 0.0
+  cache_cleanup_enabled: true
+suite_spec:
+  atoms:
+    - "slo_knee_point_finder"
+    - "goodput_concurrency_sweep"
+    - "kv_cache_eviction_thrash"
+    - "heavy_tail_trace_replay"
+  ignore_eos_perf: true
+  max_tokens_by_atom:
+    slo_knee_point_finder: 1024
+    goodput_concurrency_sweep: 1024
+    kv_cache_eviction_thrash: 512
+    heavy_tail_trace_replay: 1536
+  replicates: 3
+  warmup_requests: 8
+  prompt_seed: 20270103
+  telemetry_t1_enabled: true
+  telemetry_interval_sec: 5
+  steady_state_window_mode: trim_pct
+  steady_state_trim_pct: 0.15
+  prompt_length_calibration: auto
+guardrail_policy:
+  p0_safety_floor:
+    error_count_max: 0
+    retracted_delta_max: 0
+    ttft_gt_120s_count_max: 0
+    hbm_peak_pct_max: 92.0
+    ram_peak_pct_max: 85.0
+  p0_quality_gates:
+    tag_leak_count_max: 0
+    ufffd_count_max: 0
+    empty_content_count_max: 0
+  p1_slo_targets:
+    s2b_tpot_p95_ms: {green_max: 35.0, yellow_max: 45.0}
+    s2b_hot_cache_hit_rate: {green_min: 0.90, yellow_min: 0.85}
+    s3_short_ttft_p95_regression_pct: {green_max: 20.0, yellow_max: 20.0}
+  noise_floor_pct: 3.0
+  expected_retractions: null
+comparability_policy:
+  require_same_suite_checksum: true
+  require_same_hardware_class_fingerprint: true
+  forbid_mixed_semantic_scope: true
+  finals_max_window_hours: 24
+pareto_axes:
+  - {metric: goodput_tok_s_per_gpu, direction: maximize, unit: tok/s/gpu}
+  - {metric: s2b_tpot_p95_ms, direction: minimize, slo_threshold: 35.0, unit: ms}
+tracks:
+  - name: "wave3-mm-concurrency-cap"
+    track_kind: "exploration"
+    waves:
+      - wave_no: 1
+        name: "Wave 3: Concurrency & Static Memory Guardrail (16/0.84 vs 24/0.86)"
+        arms:
+          - label: "W3-A0-mrr16"
+            role: "control"
+            service_id: "<service-id-half-a>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 7
+              chunked_prefill_size: 8192
+              max_running_requests: 16
+              kv_cache_dtype: "auto"
+            effective_server_info:
+              mem_fraction_static: 0.84
+            purpose: "多模态稳健水位 (mrr=16, mem_fraction_static=0.84, 预留 3.5 GiB ViT + 10.9 GiB 净余量)"
+          - label: "W3-B1-mrr24"
+            role: "challenger"
+            parent_label: "W3-A0-mrr16"
+            service_id: "<service-id-half-b>"
+            engine: "sglang"
+            cli_params:
+              tp_size: 2
+              speculative_algorithm: "DFLASH"
+              speculative_block_size: 7
+              chunked_prefill_size: 8192
+              max_running_requests: 24
+              kv_cache_dtype: "auto"
+            effective_server_info:
+              mem_fraction_static: 0.86
+            purpose: "高吞吐激进水位 (mrr=24, mem_fraction_static=0.86) 摸顶验证"

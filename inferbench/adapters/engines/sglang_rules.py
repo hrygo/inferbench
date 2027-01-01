@@ -32,12 +32,20 @@ FINGERPRINT_KEYS = (
     "kv_cache_dtype",
 )
 
+# Algorithms where SGLang `--cuda-graph-max-bs` indexes request batch size rather than
+# flattened draft-token verification slots (SGLang PR #59492 DFLASH block verification).
+REQUEST_BATCH_GRAPH_SPEC_ALGOS = frozenset({"DFLASH"})
+
 
 def normalize_server_info(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     out = dict(raw or {})
     for native, canonical in NATIVE_TO_CANONICAL.items():
         if native in out and canonical not in out:
             out[canonical] = out[native]
+    if "speculative_num_draft_tokens" in out and "speculative_block_size" not in out:
+        draft_n = _positive_int(out.get("speculative_num_draft_tokens"))
+        if draft_n is not None and draft_n >= 2:
+            out["speculative_block_size"] = draft_n - 1
     return out
 
 
@@ -49,7 +57,12 @@ def merge_effective_params(
     merged = normalize_server_info(effective_server_info)
     merged.update(cli)
     if "speculative_algorithm" in cli and cli.get("speculative_algorithm") is None:
-        for key in ("speculative_block_size", "speculative_dspark_block_size", "speculative_algorithm"):
+        for key in (
+            "speculative_block_size",
+            "speculative_dspark_block_size",
+            "speculative_num_draft_tokens",
+            "speculative_algorithm",
+        ):
             merged.pop(key, None)
     return merged
 
@@ -90,6 +103,7 @@ class SGLangValidationRule:
         mrr = merged.get("max_running_requests")
         cuda_graph_max_bs = merged.get("cuda_graph_max_bs")
         speculative_algorithm = merged.get("speculative_algorithm")
+        algo_upper = str(speculative_algorithm or "").strip().upper()
         spec_int = _positive_int(merged.get("speculative_block_size"))
         if speculative_algorithm is None:
             spec_multiplier = 1
@@ -108,13 +122,14 @@ class SGLangValidationRule:
             if mrr_int is None:
                 mrr_int = 0
             per_rank = math.ceil(mrr_int / dp_size) if enable_dp else mrr_int
-            if cuda_int is not None and per_rank * spec_multiplier > cuda_int:
+            graph_slots = per_rank if algo_upper in REQUEST_BATCH_GRAPH_SPEC_ALGOS else per_rank * spec_multiplier
+            if cuda_int is not None and graph_slots > cuda_int:
                 findings.append(
                     RuleFinding(
                         "error",
                         "CUDA_GRAPH_SLOT_EXCEEDED",
                         "",
-                        f"per-rank CUDA Graph slots {per_rank * spec_multiplier} exceed cuda_graph_max_bs {cuda_graph_max_bs}",
+                        f"per-rank CUDA Graph slots {graph_slots} exceed cuda_graph_max_bs {cuda_graph_max_bs}",
                     )
                 )
             if enable_dp and per_rank * spec_multiplier > 128:
