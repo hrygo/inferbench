@@ -139,6 +139,7 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "studies", "mirror_batch_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "studies", "gate_opened_at", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "studies", "auto_resume_if_idle", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "studies", "scoring_policy_json", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:

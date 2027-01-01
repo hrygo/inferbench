@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 新增
+- **A/B/N 对照实验三步创建工作台、逐阶段负载调参与打分卡 v2（策略引擎、防 p-hacking 锁定与 What-If 沙盒）**：将 `#create-study-dialog` 升级为三步创建 Studio（拓扑与实验臂、场景负载参数矩阵 + 740px 右侧滑出逐阶段调参抽屉、打分与验收策略及实时契约蓝图侧栏），扩展 `StudySuiteSpec`（`recipe_id`、`atom_overrides` 1..32 阶段、`intensity`、`engine`、`load_mode`、`execution_policy`，默认值省略保持历史 `suite_checksum`）；统一领域打分策略 `inferbench/domain/scoring_policy.py`（6 套场景预设及别名兼容、6 级裁决、4 级证据等级、收紧式平台硬护栏与 `policy_sha256` 锁定）与评分引擎 `inferbench/adapters/analysis/scoring_engine.py`（动态 Goodput、Baseline=60 无秩反转分段效用评分、Holm-Bonferroni 校正），新增 `GET /v1/scoring-presets` 与无状态只读 `POST /v1/studies/{study_id}/scorecard/simulate` What-If 试算接口，并同步三层结果卡、离线只读镜像及 `tool_contract.json`（119 工具）。
+
 ## 2.6.0 — 2026-12-31
 
 ### 新增

@@ -141,7 +141,9 @@
         "abort_study",
         "record_study_waiver",
         "list_study_waivers",
+        "list_scoring_presets",
         "get_study_scorecard",
+        "simulate_study_scorecard",
         "select_study_winner",
         "assemble_study_finals",
         "start_study_s4",
@@ -1578,7 +1580,7 @@
           },
           "suite_spec": {
             "type": "object",
-            "description": "StudySuiteSpec (atoms, ignore_eos_perf, max_tokens_by_atom, rounds_by_atom, replicates, warmup_requests, prompt_seed, telemetry_t1_enabled, telemetry_interval_sec, optional steady_state_window_mode [off|trim_pct|full_concurrency], steady_state_trim_pct [0.0..0.35; >0 required for trim_pct], open_loop_unbounded, input_range_ratio [0.0..0.95], output_range_ratio [0.0..0.95], prompt_length_calibration [off|auto], context_growth_mode [fixed_budget|snowball], scoring_metric_basis [full_span|steady_state])."
+            "description": "StudySuiteSpec (atoms, optional recipe_id [display metadata excluded from checksum], atom_overrides [scalar/dot-key/stages 1..32], intensity [single_stream|quick|standard|heavy], engine [auto|httpx|evalscope|sglang_bench|vllm_bench], load_mode [remote|local_agent], execution_policy, ignore_eos_perf, max_tokens_by_atom, rounds_by_atom, replicates, warmup_requests, prompt_seed, telemetry_t1_enabled, telemetry_interval_sec, optional steady_state_window_mode [off|trim_pct|full_concurrency], steady_state_trim_pct [0.0..0.35; >0 required for trim_pct], open_loop_unbounded, input_range_ratio [0.0..0.95], output_range_ratio [0.0..0.95], prompt_length_calibration [off|auto], context_growth_mode [fixed_budget|snowball], scoring_metric_basis [full_span|steady_state])."
           },
           "guardrail_policy": {
             "type": "object"
@@ -1593,6 +1595,10 @@
             "type": "boolean",
             "default": false,
             "description": "Run static validation immediately on DRAFT creation."
+          },
+          "scoring_policy": {
+            "type": "object",
+            "description": "Optional scenario-aware ScoringPolicy contract (preset_id [interactive_chat|throughput_first|long_context_reasoning|offline_batch|quality_locked|strict_pareto|custom] or aliases, weights normalized to 1.0, slo_targets / ttft_p95_slo_ms / tpot_p95_slo_ms, guardrail_violation_mode [hard_veto|soft_penalty], stage_weights). Locked with scoring_policy_sha256."
           }
         }
       }
@@ -1691,7 +1697,7 @@
       ],
       "input_schema": {
         "type": "object",
-        "description": "Partial Study DRAFT/WAITING_GATE fields to update under optimistic locking."
+        "description": "Partial Study DRAFT/WAITING_GATE fields to update under optimistic locking (supports suite_spec with atom_overrides/intensity/engine/load_mode/execution_policy/recipe_id and DRAFT-only scoring_policy)."
       }
     },
     {
@@ -1915,6 +1921,16 @@
       "description": "List Study waivers"
     },
     {
+      "name": "list_scoring_presets",
+      "method": "GET",
+      "path": "/v1/scoring-presets",
+      "skill": "inferbench-study",
+      "description": "List Scorecard v2 scenario presets with optional workload-aware recommendation",
+      "query_params": {
+        "atoms": "optional comma-separated workload atom IDs for recommendation"
+      }
+    },
+    {
       "name": "get_study_scorecard",
       "method": "GET",
       "path": "/v1/studies/{study_id}/scorecard",
@@ -1924,6 +1940,38 @@
         "baseline_arm_ref": "optional arm ref override",
         "stage_filter": "optional stage filter",
         "pareto_axes": "comma-separated metric:direction pairs"
+      }
+    },
+    {
+      "name": "simulate_study_scorecard",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/scorecard/simulate",
+      "skill": "inferbench-study",
+      "description": "Stateless read-only What-If Scorecard v2 simulation without mutating the locked Study policy",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "scoring_policy": {
+            "type": "object",
+            "description": "Preset shorthand or full ScoringPolicy override for simulation"
+          },
+          "baseline_arm_ref": {
+            "type": "string"
+          },
+          "stage_filter": {
+            "type": "string"
+          },
+          "pareto_axes": {
+            "type": "array"
+          },
+          "scoring_metric_basis": {
+            "type": "string",
+            "enum": [
+              "full_span",
+              "steady_state"
+            ]
+          }
+        }
       }
     },
     {

@@ -15,17 +15,15 @@
     multi_track_tournament: "多轨锦标赛需至少分属 2 条探索轨，汇总决赛复测",
   };
   const VERDICT_ZH = { PASS: "通过", WARN: "告警", FAIL: "失败", ABORTED: "已中止", COMPLETED: "已完成" };
-  const ALIGN_ZH = { same_host_serial: "同节点串行", cross_host_parallel: "跨节点并行", parallel_explore_serial_finals: "并行探索+串行决赛" };
-  const SWITCH_ZH = { manual_gate: "切臂人工核验", auto_if_disjoint: "独立服务并发" };
+  const ALIGN_ZH = { same_host_serial: "同节点串行", matched_node_parallel: "同构节点并行", parallel_explore_serial_finals: "并行探索+串行决赛" };
+  const SWITCH_ZH = { manual_gate: "切臂人工核验", managed_k8s: "K8s 托管切臂", managed_ssh: "SSH 托管切臂" };
   const LINKED_PAIR = new Set(["max_running_requests", "cuda_graph_max_bs"]);
 
   function _byId(id) { return typeof $ === "function" ? $(id) : (typeof document !== "undefined" ? document.getElementById(id) : null); }
 
   function studyEsc(value) {
     if (typeof esc === "function") return esc(value);
-    return String(value == null ? "" : value)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   function studyParseScalar(raw) {
@@ -150,15 +148,9 @@
   }
 
   function buildServiceOptions(services, emptyLabel) {
-    if (typeof buildServiceSelectOptionsHtml === "function") {
-      return buildServiceSelectOptionsHtml(services, emptyLabel || "跟随默认服务");
-    }
-    if (typeof studyServiceOptionFallbackHtml === "function") {
-      return studyServiceOptionFallbackHtml(services, emptyLabel || "跟随默认服务");
-    }
-    return '<option value="">' + studyEsc(emptyLabel || "跟随默认服务") + '</option>' + (services || []).map((s) =>
-      '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>'
-    ).join("");
+    if (typeof buildServiceSelectOptionsHtml === "function") return buildServiceSelectOptionsHtml(services, emptyLabel || "跟随默认服务");
+    if (typeof studyServiceOptionFallbackHtml === "function") return studyServiceOptionFallbackHtml(services, emptyLabel || "跟随默认服务");
+    return '<option value="">' + studyEsc(emptyLabel || "跟随默认服务") + '</option>' + (services || []).map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join("");
   }
 
   function _setModeCardsVisual(mode) {
@@ -176,7 +168,6 @@
     const m = String(mode || "two_arm_ab");
     if (_byId("sc-mode")) _byId("sc-mode").value = m;
     _setModeCardsVisual(m);
-    const defSvc = (_byId("sc-service") && _byId("sc-service").value) || "";
     const arms = studyUi.wizardArms || (studyUi.wizardArms = []);
     if (m === "two_arm_ab") {
       while (arms.length > 2) {
@@ -224,8 +215,16 @@
       let micro = "";
       if (isDup) micro = '<span class="study-arm-micro is-warn">需与同服务他臂参数区分</span>';
       else if (isOfat) { const [txt, tone] = _ofatDiffInfo(arm, wizardArms); micro = '<span class="study-ofat-pill ' + tone + '">' + studyEsc(txt) + '</span>'; }
+      else if (arm.role === "control") micro = '<span class="study-ofat-pill is-base">基线锚点</span>';
+      else if (arm.role === "quality_anchor") micro = '<span class="study-ofat-pill is-ok">锚点 ✓</span>';
+      else if (String(arm.cli_params_text || "").trim()) micro = '<span class="study-ofat-pill is-ok">已区分 ✓</span>';
       const ph = arm.role === "control" ? "如 mode=base" : "如 chunked_prefill=true";
       const notePh = arm.role === "control" ? "如：当前线上基线" : "如：开启前缀缓存";
+      const rawCli = String(arm.cli_params_text || "");
+      const useTextarea = rawCli.length > 28 || rawCli.indexOf(",") >= 0 || rawCli.indexOf("\n") >= 0;
+      const paramCtrl = useTextarea
+        ? ('<textarea rows="2" class="study-arm-param-ta" data-arm-field="cli_params_text" placeholder="' + ph + '" aria-label="参数差异">' + studyEsc(rawCli) + '</textarea>')
+        : ('<input type="text" data-arm-field="cli_params_text" value="' + studyEsc(rawCli) + '" placeholder="' + ph + '" aria-label="参数差异" />');
       return '<div class="study-arm-edit-row' + modCls + (isDup ? " is-dup-param" : "") + '" data-arm-idx="' + idx + '" data-role="' + studyEsc(arm.role || "challenger") + '">' +
         '<input type="text" data-arm-field="label" value="' + studyEsc(arm.label) + '" placeholder="A0" aria-label="臂标签" />' +
         '<select data-arm-field="role" aria-label="臂角色">' +
@@ -235,9 +234,10 @@
         '</select>' +
         '<select data-arm-field="service_id" aria-label="目标服务">' + svcOpts + '</select>' +
         extraCol +
-        '<div class="study-arm-param-cell"><input type="text" data-arm-field="cli_params_text" value="' + studyEsc(arm.cli_params_text || "") + '" placeholder="' + ph + '" aria-label="参数差异" />' + micro + '</div>' +
+        '<div class="study-arm-param-cell">' + paramCtrl + micro + '</div>' +
         '<input type="text" data-arm-field="notes" value="' + studyEsc(arm.notes || "") + '" placeholder="' + notePh + '" aria-label="变更说明" />' +
-        '<button class="btn btn--ghost btn--small" type="button" data-remove-arm="' + idx + '"' + (wizardArms.length <= 2 ? " disabled" : "") + ' aria-label="删除臂">×</button></div>';
+        '<div class="study-arm-ops"><button class="btn btn--ghost btn--small" type="button" data-dup-arm="' + idx + '" title="复制臂" aria-label="复制臂">⧉</button>' +
+        '<button class="btn btn--ghost btn--small" type="button" data-remove-arm="' + idx + '"' + (wizardArms.length <= 2 ? " disabled" : "") + ' title="删除臂" aria-label="删除臂">×</button></div></div>';
     }).join("");
     return hdr + rows;
   }
@@ -247,8 +247,8 @@
     const defaultSvc = (_byId("sc-service") && _byId("sc-service").value) || "";
     const { shared, dupIdx } = _findSameServiceConflicts(studyUi.wizardArms || [], defaultSvc);
     if (!studyUi.advTouched) {
-      if (_byId("sc-alignment")) _byId("sc-alignment").value = shared.length ? "same_host_serial" : ((studyUi.wizardArms || []).length >= 2 && defaultSvc === "" && (studyUi.wizardArms || []).some((a) => a.service_id) ? "cross_host_parallel" : "same_host_serial");
-      if (_byId("sc-switch-mode")) _byId("sc-switch-mode").value = shared.length ? "manual_gate" : "auto_if_disjoint";
+      if (_byId("sc-alignment")) _byId("sc-alignment").value = shared.length ? "same_host_serial" : ((studyUi.wizardArms || []).length >= 2 && defaultSvc === "" && (studyUi.wizardArms || []).some((a) => a.service_id) ? "matched_node_parallel" : "same_host_serial");
+      if (_byId("sc-switch-mode")) _byId("sc-switch-mode").value = "manual_gate";
       updateAdvSummary();
     }
     if (!banner) return;
@@ -279,13 +279,10 @@
   }
 
   function shortZhTitle(raw) {
-    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.cleanTitle === "function") {
-      return globalScope.InferBenchStageDisplay.cleanTitle(raw);
-    }
+    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.cleanTitle === "function") return globalScope.InferBenchStageDisplay.cleanTitle(raw);
     if (typeof cleanCatalogTitle === "function") return cleanCatalogTitle(raw);
     return String(raw || "").replace(/\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/, "").trim() || String(raw || "");
   }
-
   function _atomLabelById(id, catalog) {
     if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.resolveAtomTitle === "function") {
       const resolved = globalScope.InferBenchStageDisplay.resolveAtomTitle(id, catalog);
@@ -297,18 +294,16 @@
     const btn = (typeof document !== "undefined" && typeof document.querySelector === "function") ? document.querySelector('#sc-atoms .study-chip[data-atom="' + id + '"]') : null;
     return btn ? btn.textContent.trim() : String(id);
   }
-
   function _stageLabelForAggregate(stageName, catalog) {
-    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.formatStageLabel === "function") {
-      return globalScope.InferBenchStageDisplay.formatStageLabel(stageName, { catalog });
-    }
+    if (globalScope.InferBenchStageDisplay && typeof globalScope.InferBenchStageDisplay.formatStageLabel === "function") return globalScope.InferBenchStageDisplay.formatStageLabel(stageName, { catalog });
     return _atomLabelById(String(stageName || "").replace(/^\d+_/, ""), catalog);
   }
 
-  function renderSelectedAtomsStrip(catalog) {
+  function renderSelectedAtomsStrip(catalog, studyUi) {
     const host = _byId("sc-selected-atoms");
+    const tuneIds = (studyUi && globalScope.InferBenchStudyTune && typeof globalScope.InferBenchStudyTune.getSelectedAtomIds === "function") ? globalScope.InferBenchStudyTune.getSelectedAtomIds(studyUi) : [];
     const chips = (typeof document !== "undefined" && typeof document.querySelectorAll === "function") ? Array.from(document.querySelectorAll("#sc-atoms .study-chip.is-selected")) : [];
-    const ids = chips.map((c) => c.dataset.atom).filter(Boolean);
+    const ids = tuneIds.length ? tuneIds : chips.map((c) => c.dataset.atom).filter(Boolean);
     const cntEl = _byId("sc-atoms-count");
     if (cntEl) cntEl.textContent = "已选 " + ids.length + " 项";
     if (host) {
@@ -499,11 +494,13 @@
     }
     const arms = studyUi.wizardArms || [];
     const reps = Math.max(1, Math.min(10, Number((_byId("sc-replicates") && _byId("sc-replicates").value) || 3) || 3));
-    const atoms = document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
+    const tune = globalScope.InferBenchStudyTune;
+    const atoms = (tune && typeof tune.getSelectedAtomIds === "function" && tune.getSelectedAtomIds(studyUi).length) ? tune.getSelectedAtomIds(studyUi).length : document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
     const defSvc = (_byId("sc-service") && _byId("sc-service").value) || "";
     const { shared, dupIdx } = _findSameServiceConflicts(arms, defSvc);
     const ciTxt = reps >= 3 ? "支持 95% CI" : (reps === 2 ? "双轮极差" : "单次点估计");
-    const sched = shared.length ? "同服务串行" : "独立服务并行";
+    const alignVal = (_byId("sc-alignment") && _byId("sc-alignment").value) || "same_host_serial";
+    const sched = (shared.length || alignVal === "same_host_serial") ? "同节点串行" : (ALIGN_ZH[alignVal] || "独立服务并行");
     el.dataset.tone = dupIdx.size || atoms === 0 ? "warn" : "ok";
     const warn = dupIdx.size ? " · 同服务臂参数需区分" : (atoms === 0 ? " · 请至少选 1 项负载" : "");
     el.textContent = arms.length + " 臂 × " + reps + " 轮（共 " + (arms.length * reps) + " 次运行） · " + atoms + " 项负载 · " + sched + " · " + ciTxt + warn;
@@ -528,7 +525,10 @@
     if (new Set(labels).size !== labels.length) return { ok: false, message: "方案臂标签存在重复，请修改为唯一名称", focusEl: _byId("sc-arms-list") };
     if (mode === "two_arm_ab" && arms.length !== 2) return { ok: false, message: "双臂 A/B 对照需恰好 2 个方案臂（请切换为多臂矩阵或删除多余臂）", focusEl: _byId("sc-arms-list") };
     if (mode === "multi_arm_matrix" && arms.length < 3) return { ok: false, message: "多臂矩阵模式需至少 3 个方案臂", focusEl: _byId("sc-add-arm") };
-    const atoms = document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
+    const tune = globalScope.InferBenchStudyTune;
+    const atoms = (tune && typeof tune.getSelectedAtomIds === "function" && tune.getSelectedAtomIds(studyUi).length)
+      ? tune.getSelectedAtomIds(studyUi).length
+      : document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
     if (!atoms) return { ok: false, message: "请至少选择 1 项评测负载或场景配方", focusEl: _byId("sc-recipes") };
     const { dupIdx } = _findSameServiceConflicts(studyUi.wizardArms || [], (_byId("sc-service") && _byId("sc-service").value) || "");
     if (dupIdx.size) return { ok: false, message: "同服务方案臂的参数完全相同，请补充区分参数或点击「一键填充参数区分」", focusEl: _byId("sc-same-svc-banner") };
@@ -544,7 +544,12 @@
     _setModeCardsVisual(mode);
     studyUi.wizardArms = arms.map(([label, role, notes], i) => ({ label, role, notes, service_id: "", cli_params_text: "", parent_label: "", track_group: i % 2 === 0 ? "1" : "2" }));
     studyUi.wizardDirtySource = "form";
-    document.querySelectorAll("#sc-atoms .study-chip").forEach((c) => c.classList.toggle("is-selected", atoms.includes(c.dataset.atom)));
+    if (globalScope.InferBenchStudyTune && typeof globalScope.InferBenchStudyTune.setSelectedAtomIds === "function") {
+      studyUi.wizardRecipeId = "";
+      globalScope.InferBenchStudyTune.setSelectedAtomIds(studyUi, atoms);
+    } else {
+      document.querySelectorAll("#sc-atoms .study-chip").forEach((c) => c.classList.toggle("is-selected", atoms.includes(c.dataset.atom)));
+    }
     renderSelectedAtomsStrip(studyUi.atomCatalog);
     if (typeof renderArms === "function") renderArms();
     updateCreateSummary(studyUi);
@@ -595,8 +600,42 @@
       common_invariants: invariants,
       tracks,
     };
-    if (atoms.length) spec.suite_spec = { atoms, replicates: reps };
+    const tune = globalScope.InferBenchStudyTune;
+    const effAtoms = (tune && typeof tune.getSelectedAtomIds === "function" && tune.getSelectedAtomIds(studyUi).length)
+      ? tune.getSelectedAtomIds(studyUi)
+      : atoms;
+    if (effAtoms.length) {
+      spec.suite_spec = (tune && typeof tune.buildSuiteSpecPayload === "function")
+        ? tune.buildSuiteSpecPayload(studyUi, effAtoms, reps)
+        : { atoms: effAtoms, replicates: reps };
+    }
+    const polMod = globalScope.InferBenchStudyPolicy;
+    if (polMod && typeof polMod.buildScoringPolicyPayload === "function") {
+      const sp = polMod.buildScoringPolicyPayload(studyUi);
+      if (sp) spec.scoring_policy = sp;
+    }
     return spec;
+  }
+
+  function setWizardStep(step, studyUi) {
+    const n = Math.max(1, Math.min(3, Number(step) || 1));
+    studyUi.wizardStep = n;
+    document.querySelectorAll("#sc-stepper [data-wizard-step]").forEach((btn) => {
+      const s = Number(btn.dataset.wizardStep);
+      btn.classList.toggle("is-active", s === n);
+      btn.classList.toggle("is-done", s < n);
+      if (s === n) btn.setAttribute("aria-current", "step"); else btn.removeAttribute("aria-current");
+    });
+    document.querySelectorAll("[data-wizard-step-pane]").forEach((pane) => { pane.hidden = Number(pane.dataset.wizardStepPane) !== n; });
+    const isVisual = (studyUi.createMode || "visual") === "visual";
+    const back = _byId("sc-btn-prev"), next = _byId("sc-btn-next"), sub = _byId("study-create");
+    if (back) back.hidden = !isVisual || n <= 1;
+    if (next) { next.hidden = !isVisual || n >= 3; next.textContent = n === 1 ? "下一步：配置场景负载与调参 →" : "下一步：配置打分与验收策略 →"; }
+    if (sub) { sub.hidden = isVisual && n < 3; sub.textContent = isVisual ? "校验并创建对照实验" : "校验并创建"; }
+    if (_byId("sc-btn-precheck")) _byId("sc-btn-precheck").hidden = !isVisual || n >= 3;
+    if (_byId("sc-btn-export-yaml")) _byId("sc-btn-export-yaml").hidden = !isVisual || n < 3;
+    if (globalScope.InferBenchStudyPolicy && globalScope.InferBenchStudyPolicy.refreshStudioPanels) globalScope.InferBenchStudyPolicy.refreshStudioPanels(studyUi);
+    updateCreateSummary(studyUi);
   }
 
   function setCreateMode(mode, studyUi) {
@@ -610,39 +649,35 @@
     if (_byId("study-create-visual")) _byId("study-create-visual").hidden = mode !== "visual";
     if (_byId("study-create-aggregate")) _byId("study-create-aggregate").hidden = mode !== "aggregate";
     if (_byId("study-create-yaml")) _byId("study-create-yaml").hidden = mode !== "yaml";
-    const errEl = _byId("study-create-error");
-    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
-    if (mode === "yaml" && _byId("study-yaml") && studyUi.wizardDirtySource !== "yaml") {
-      _byId("study-yaml").value = JSON.stringify(buildSpecFromWizard(studyUi), null, 2);
-    }
-    updateCreateSummary(studyUi);
+    const stepper = _byId("sc-stepper");
+    if (stepper) stepper.hidden = mode !== "visual";
+    const errEl = _byId("study-create-error"); if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+    if (mode === "yaml" && _byId("study-yaml") && studyUi.wizardDirtySource !== "yaml") _byId("study-yaml").value = JSON.stringify(buildSpecFromWizard(studyUi), null, 2);
+    setWizardStep(studyUi.wizardStep || 1, studyUi); updateCreateSummary(studyUi);
   }
 
   function bindWizardExtraEvents(studyUi, renderArms) {
     const on = (id, ev, fn) => { const el = _byId(id); if (el && el.addEventListener) el.addEventListener(ev, fn); };
     const nameEl = _byId("sc-name"), nameErr = _byId("sc-name-err");
-    const syncNameErr = (show) => {
-      if (!nameEl) return;
-      const bad = show && !nameEl.value.trim();
-      if (nameEl.setAttribute) nameEl.setAttribute("aria-invalid", bad ? "true" : "false");
-      if (nameErr) nameErr.hidden = !bad;
-    };
+    const syncNameErr = (show) => { if (!nameEl) return; const bad = show && !nameEl.value.trim(); if (nameEl.setAttribute) nameEl.setAttribute("aria-invalid", bad ? "true" : "false"); if (nameErr) nameErr.hidden = !bad; };
+    const syncSide = () => { if (globalScope.InferBenchStudyPolicy && globalScope.InferBenchStudyPolicy.renderStudioSidebar) globalScope.InferBenchStudyPolicy.renderStudioSidebar(studyUi); };
+    const syncPanels = () => { if (globalScope.InferBenchStudyPolicy && globalScope.InferBenchStudyPolicy.refreshStudioPanels) globalScope.InferBenchStudyPolicy.refreshStudioPanels(studyUi); else syncSide(); };
     on("sc-name", "blur", () => syncNameErr(true));
-    on("sc-name", "input", () => { if (nameEl.value.trim()) syncNameErr(false); updateCreateSummary(studyUi); });
-    on("sc-replicates", "input", () => { syncReplicatesUi(); updateCreateSummary(studyUi); });
-    on("sc-replicates", "change", () => { syncReplicatesUi(); updateCreateSummary(studyUi); });
-    on("sc-alignment", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
-    on("sc-switch-mode", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
-    on("sc-cache-cleanup", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
-    on("sc-cold-verify", "change", () => { studyUi.advTouched = true; updateAdvSummary(); });
+    on("sc-name", "input", () => { if (nameEl.value.trim()) syncNameErr(false); updateCreateSummary(studyUi); syncSide(); });
+    on("sc-replicates", "input", () => { syncReplicatesUi(); updateCreateSummary(studyUi); syncPanels(); });
+    on("sc-replicates", "change", () => { syncReplicatesUi(); updateCreateSummary(studyUi); syncPanels(); });
+    ["sc-alignment", "sc-switch-mode", "sc-cache-cleanup", "sc-cold-verify"].forEach((id) => on(id, "change", () => { studyUi.advTouched = true; updateAdvSummary(); syncSide(); }));
     on("sc-atom-search", "input", (e) => filterAtomCatalog(e.target.value));
     on("sc-selected-atoms", "click", (e) => {
       const rm = e.target.closest("[data-remove-atom]");
       if (!rm) return;
       const chip = document.querySelector('#sc-atoms .study-chip[data-atom="' + rm.dataset.removeAtom + '"]');
       if (chip) chip.classList.remove("is-selected");
+      const remIds = Array.from(document.querySelectorAll("#sc-atoms .study-chip.is-selected")).map((c) => c.dataset && c.dataset.atom).filter(Boolean);
+      if (globalScope.InferBenchStudyTune && typeof globalScope.InferBenchStudyTune.setSelectedAtomIds === "function") globalScope.InferBenchStudyTune.setSelectedAtomIds(studyUi, remIds);
       studyUi.wizardDirtySource = "form";
       renderSelectedAtomsStrip(studyUi.atomCatalog);
+      syncPanels();
       updateCreateSummary(studyUi);
     });
     on("sc-same-svc-banner", "click", (e) => {
@@ -670,33 +705,12 @@
     });
     document.querySelectorAll("[data-rep-preset]").forEach((btn) => btn.addEventListener("click", () => {
       if (_byId("sc-replicates")) _byId("sc-replicates").value = btn.dataset.repPreset;
-      studyUi.wizardDirtySource = "form";
-      syncReplicatesUi();
-      updateCreateSummary(studyUi);
+      studyUi.wizardDirtySource = "form"; syncReplicatesUi(); updateCreateSummary(studyUi); syncPanels();
     }));
-    const setYamlStatus = (ok, msg) => {
-      const st = _byId("sc-yaml-status");
-      if (!st) return;
-      st.dataset.tone = ok ? "ok" : "error";
-      st.textContent = msg;
-    };
-    on("sc-yaml-sync", "click", () => {
-      if (_byId("study-yaml")) _byId("study-yaml").value = JSON.stringify(buildSpecFromWizard(studyUi), null, 2);
-      studyUi.wizardDirtySource = "form";
-      setYamlStatus(true, "已从表单重新生成 JSON");
-    });
-    on("sc-yaml-template", "click", () => {
-      const mode = (_byId("sc-mode") && _byId("sc-mode").value) || "two_arm_ab";
-      if (_byId("study-yaml")) _byId("study-yaml").value = buildYamlTemplate(mode);
-      studyUi.wizardDirtySource = "yaml";
-      setYamlStatus(true, "已载入 YAML 示例模板");
-    });
-    on("sc-yaml-validate", "click", () => {
-      const res = validateYamlEditorText(_byId("study-yaml") ? _byId("study-yaml").value : "");
-      setYamlStatus(res.ok, res.message);
-      const sum = _byId("sc-plan-summary");
-      if (sum) { sum.dataset.tone = res.ok ? "ok" : "warn"; sum.textContent = res.message; }
-    });
+    const setYamlStatus = (ok, msg) => { const st = _byId("sc-yaml-status"); if (!st) return; st.dataset.tone = ok ? "ok" : "error"; st.textContent = msg; };
+    on("sc-yaml-sync", "click", () => { if (_byId("study-yaml")) _byId("study-yaml").value = JSON.stringify(buildSpecFromWizard(studyUi), null, 2); studyUi.wizardDirtySource = "form"; setYamlStatus(true, "已从表单重新生成 JSON"); });
+    on("sc-yaml-template", "click", () => { const mode = (_byId("sc-mode") && _byId("sc-mode").value) || "two_arm_ab"; if (_byId("study-yaml")) _byId("study-yaml").value = buildYamlTemplate(mode); studyUi.wizardDirtySource = "yaml"; setYamlStatus(true, "已载入 YAML 示例模板"); });
+    on("sc-yaml-validate", "click", () => { const res = validateYamlEditorText(_byId("study-yaml") ? _byId("study-yaml").value : ""); setYamlStatus(res.ok, res.message); const sum = _byId("sc-plan-summary"); if (sum) { sum.dataset.tone = res.ok ? "ok" : "warn"; sum.textContent = res.message; } });
   }
 
   function resetCreateFormDefaults(studyUi, opts) {
@@ -755,32 +769,13 @@
   }
 
   globalScope.InferBenchStudyWizard = {
-    STUDY_PRESETS,
-    studyParseScalar,
-    studyParseYamlSubset,
-    parseCliParamsText,
-    renderWizardArmsHtml,
-    updateSameServiceBanner,
-    quickFillSameServiceParams,
-    renderAtomAndRecipeCatalog,
-    renderSelectedAtomsStrip,
-    filterAtomCatalog,
-    syncModeUi,
-    syncReplicatesUi,
-    updateAdvSummary,
-    updateCreateSummary,
-    validateWizardBeforeSubmit,
-    handlePreSubmitValidation,
-    resetCreateFormDefaults,
-    applyServiceAutoSelect,
-    toggleAggregateRun,
-    renderAggregateRunsHtml,
-    buildYamlTemplate,
-    validateYamlEditorText,
-    applyStudyPreset,
-    buildSpecFromWizard,
-    setCreateMode,
-    buildServiceOptions,
-    bindWizardExtraEvents,
+    STUDY_PRESETS, studyParseScalar, studyParseYamlSubset, parseCliParamsText,
+    renderWizardArmsHtml, updateSameServiceBanner, quickFillSameServiceParams,
+    renderAtomAndRecipeCatalog, renderSelectedAtomsStrip, filterAtomCatalog,
+    syncModeUi, syncReplicatesUi, updateAdvSummary, updateCreateSummary,
+    validateWizardBeforeSubmit, handlePreSubmitValidation, resetCreateFormDefaults,
+    applyServiceAutoSelect, toggleAggregateRun, renderAggregateRunsHtml,
+    buildYamlTemplate, validateYamlEditorText, applyStudyPreset,
+    buildSpecFromWizard, setWizardStep, setCreateMode, buildServiceOptions, bindWizardExtraEvents,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

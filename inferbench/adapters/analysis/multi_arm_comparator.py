@@ -24,6 +24,7 @@ from inferbench.adapters.analysis.perf_comparator import PerfComparator
 from inferbench.adapters.analysis.scorecard_basis import (
     attach_tier_ci_and_guardrails,
     bootstrap_mean_ci,
+    compute_legacy_goodput,
     extract_atom_breakdown,
     inspect_summary_execution_validity,
     iqr_pair,
@@ -31,9 +32,19 @@ from inferbench.adapters.analysis.scorecard_basis import (
     pct_linear,
     project_summary_for_basis,
     request_block_bootstrap_ci,
+    resolve_arm_traces,
+)
+from inferbench.adapters.analysis.scoring_engine import (
+    apply_policy_slo_to_axes,
+    compute_dynamic_goodput,
+    derive_scoring_metrics,
+    evaluate_policy_guardrails,
+    finalize_scorecard_decision,
+    resolve_effective_scoring_policy,
 )
 from inferbench.domain.cache_cleanup import is_stage_cold_ab_ineligible
-from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
+from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates, retractions_expected_enabled
+from inferbench.domain.scoring_policy import ScoringPolicy
 from inferbench.domain.study import (
     MIN_REPLICATE_BOOTSTRAP,
     ArmRole,
@@ -111,15 +122,19 @@ class MultiArmComparator:
         runs: Mapping[str, Any] | None = None,
         request_traces: Mapping[str, Any] | None = None,
         traces: Mapping[str, Any] | None = None,
+        scoring_policy: ScoringPolicy | Mapping[str, Any] | None = None,
+        is_simulation: bool = False,
+        scoring_metric_basis_override: str | None = None,
     ) -> StudyScorecard:
         study = bundle.study
-        scoring_basis = str(getattr(study.suite_spec, "scoring_metric_basis", "full_span") or "full_span")
+        eff_policy = resolve_effective_scoring_policy(study, scoring_policy)
+        use_v2 = eff_policy.mode == "weighted_utility"
+        scoring_basis = str(scoring_metric_basis_override or getattr(study.suite_spec, "scoring_metric_basis", "full_span") or "full_span")
         summaries_map = dict(run_summaries if run_summaries is not None else (runs or {}))
         trace_map = request_traces if request_traces is not None else (traces or {})
         base = self._resolve_baseline(bundle, baseline_arm_id)
-        axes = list(pareto_axes if pareto_axes is not None else study.pareto_axes) or list(DEFAULT_AXES)
+        axes = apply_policy_slo_to_axes(list(pareto_axes if pareto_axes is not None else study.pareto_axes) or list(DEFAULT_AXES), eff_policy)
         all_warnings: list[dict[str, Any]] = []
-        rows: list[dict[str, Any]] = []
         per_atom_breakdown: list[dict[str, Any]] = []
         raw_base = self._arm_summaries(bundle, base, summaries_map) if base is not None else []
         base_summaries = (
@@ -127,35 +142,54 @@ class MultiArmComparator:
             if base is not None else []
         )
         excluded_stages_by_arm: dict[str, set[str]] = {}
-        for arm in bundle.arms:
+        rows_by_id: dict[str, dict[str, Any]] = {}
+        base_metrics_ref: dict[str, Any] | None = None
+        eval_order = ([base] + [a for a in bundle.arms if a.arm_id != base.arm_id]) if (use_v2 and base is not None) else list(bundle.arms)
+        for arm in eval_order:
             arm_summaries = self._arm_summaries(bundle, arm, summaries_map)
             excluded_stages_by_arm[arm.arm_id] = {
                 rec["stage_name"]
                 for s in arm_summaries for rec in collect_excluded_cold_stages(s) if rec.get("stage_name")
             }
+            arm_traces = self._arm_traces(bundle, arm, trace_map, excluded_stages=excluded_stages_by_arm[arm.arm_id]) if use_v2 else None
             row, warnings = self._evaluate_arm(
-                bundle, arm, base, arm_summaries, trace_map, stage_filter, base_summaries, scoring_basis
+                bundle, arm, base, arm_summaries, trace_map, stage_filter, base_summaries, scoring_basis,
+                scoring_policy=eff_policy if use_v2 else None,
+                baseline_metrics=base_metrics_ref if (use_v2 and base is not None and arm.arm_id != base.arm_id) else None,
+                arm_traces=arm_traces,
             )
-            rows.append(row)
+            if use_v2 and base is not None and arm.arm_id == base.arm_id:
+                base_metrics_ref = dict(row.get("metrics") or {})
+            rows_by_id[arm.arm_id] = row
             all_warnings.extend(w.to_dict() for w in warnings)
             per_atom_breakdown.extend(self._extract_atom_breakdown(arm, arm_summaries, scoring_basis=scoring_basis))
-        if base is not None:
-            for row in rows:
-                if row["arm_id"] == base.arm_id:
-                    row["comparison"] = {"delta_pct": {}, "stat_status": "BASELINE"}
-        self._attach_ci(rows, bundle, base, trace_map, excluded_stages_by_arm=excluded_stages_by_arm)
-        self._attach_tier_ci_and_guardrails(rows, bundle, base)
-        verdict_raw, rationale, split_policy = self._decide_final(rows, base, axes)
+        rows = [rows_by_id[a.arm_id] for a in bundle.arms if a.arm_id in rows_by_id]
+        base_row = next((r for r in rows if base is not None and r["arm_id"] == base.arm_id), None)
+        if base is not None and base_row is not None:
+            base_row["comparison"] = {"delta_pct": {}, "stat_status": "BASELINE"}
+        self._attach_ci(rows, bundle, base, trace_map, excluded_stages_by_arm=excluded_stages_by_arm, scoring_policy=eff_policy if use_v2 else None)
+        self._attach_tier_ci_and_guardrails(rows, bundle, base, scoring_policy=eff_policy if use_v2 else None)
+        verdict_raw, rationale, split_policy, summary_v2 = finalize_scorecard_decision(
+            rows, base_row, per_atom_breakdown, eff_policy, axes,
+            seed=int(getattr(study.suite_spec, "prompt_seed", 20261222) or 20261222),
+            is_simulation=is_simulation,
+            legacy_decision=None if use_v2 else self._decide_final(rows, base, axes),
+        )
         pareto_views = build_pareto_views(rows, axes, baseline_arm_id=base.arm_id if base else None)
         ci_statuses = {
             str(row.get("ci_status")) for row in rows if row.get("arm_id") != (base.arm_id if base else None)
         }
         ci_status = "insufficient_replicates" if INSUFFICIENT in ci_statuses or not ci_statuses else "available"
+        pol_dict = eff_policy.to_dict()
         detail: dict[str, Any] = {
             "scoring_metric_basis": scoring_basis,
             "stat_tied": [r["arm_id"] for r in rows if r.get("stat_status") == STAT_TIED],
             "warnings": all_warnings, "rationale": rationale,
-            "noise_floor_pct": float(study.guardrail_policy.noise_floor_pct),
+            "noise_floor_pct": float(eff_policy.noise_floor_pct if use_v2 else study.guardrail_policy.noise_floor_pct),
+            "decision": summary_v2["decision"],
+            "evidence_grade": summary_v2["evidence_grade"],
+            "scoring_policy": pol_dict,
+            "scoring_policy_sha256": eff_policy.policy_sha256,
         }
         ineligible_ids = [
             r["arm_id"] for r in rows
@@ -168,6 +202,9 @@ class MultiArmComparator:
         return StudyScorecard(
             study.study_id, base.arm_id if base else None, rows, list(all_warnings),
             pareto_views, verdict_raw, ci_status, detail, per_atom_breakdown,
+            scoring_policy=pol_dict,
+            scoring_summary=summary_v2,
+            is_simulation=bool(is_simulation),
         )
 
     evaluate = evaluate_study
@@ -230,8 +267,10 @@ class MultiArmComparator:
         return extract_atom_breakdown(arm, summaries, scoring_basis=scoring_basis)
 
     @staticmethod
-    def _attach_tier_ci_and_guardrails(rows: list[dict[str, Any]], bundle: StudyBundle, base: Any) -> None:
-        attach_tier_ci_and_guardrails(rows, bundle, base)
+    def _attach_tier_ci_and_guardrails(
+        rows: list[dict[str, Any]], bundle: StudyBundle, base: Any, *, scoring_policy: ScoringPolicy | None = None,
+    ) -> None:
+        attach_tier_ci_and_guardrails(rows, bundle, base, scoring_policy=scoring_policy)
 
     @staticmethod
     def _filter_summary_stage(summary: Mapping[str, Any], stage_filter: str) -> Mapping[str, Any] | None:
@@ -251,7 +290,10 @@ class MultiArmComparator:
                 return {**{k: summary[k] for k in keep if k in summary}, **m, "stage_name": sname or stage_filter}
         return None
 
-    def _metrics_from_summary(self, summary: Mapping[str, Any], arm: Any, study: Any) -> tuple[dict[str, Any], Any]:
+    def _metrics_from_summary(
+        self, summary: Mapping[str, Any], arm: Any, study: Any, *,
+        scoring_policy: ScoringPolicy | None = None, arm_traces: Sequence[Mapping[str, Any]] | None = None,
+    ) -> tuple[dict[str, Any], Any]:
         norm = self.perf._dict_to_normalized(dict(summary))
         src = _extract_dict(summary)
         metrics: dict[str, Any] = {
@@ -279,44 +321,11 @@ class MultiArmComparator:
             for k in COLD_DERIVED_METRIC_KEYS:
                 metrics.pop(k, None)
 
-        def positive(value: Any) -> float | None:
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return None
-            num = float(value)
-            return num if math.isfinite(num) and num > 0 else None
-
-        def nonnegative(value: Any) -> float | None:
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return None
-            num = float(value)
-            return num if math.isfinite(num) and num >= 0 else None
-
-        wall, gpus = positive(metrics.get("wall_sec")), positive(metrics.get("total_allocated_gpus"))
-        tokens = nonnegative(metrics.get("completion_tokens_total"))
-        if tokens is None and norm.agg_output_tps is not None and wall is not None:
-            tokens = nonnegative(float(norm.agg_output_tps) * wall)
-        gp_info = src.get("goodput") if isinstance(src.get("goodput"), Mapping) else {}
-        if not gp_info and isinstance((norm.extra or {}).get("goodput"), Mapping):
-            gp_info = (norm.extra or {})["goodput"]
-        compliant_tokens = nonnegative(src.get("slo_compliant_tokens")) or nonnegative(gp_info.get("slo_compliant_tokens"))
-        slo_count = gp_info.get("slo_compliant_count", src.get("slo_compliant_count"))
-        direct_goodput = nonnegative(src.get("goodput_tok_s_per_gpu"))
-        metrics["goodput_tok_s_per_gpu"] = None
-        if norm.error_count == 0 and wall is not None and gpus is not None:
-            if compliant_tokens is not None:
-                metrics["goodput_tok_s_per_gpu"] = round(compliant_tokens / (wall * gpus), 4)
-            elif isinstance(slo_count, int) and not isinstance(slo_count, bool) and slo_count >= 0:
-                total_requests = int(norm.total_requests or metrics.get("total_requests") or 0)
-                if slo_count == 0:
-                    metrics["goodput_tok_s_per_gpu"] = 0.0
-                elif tokens is not None and slo_count == total_requests:
-                    metrics["goodput_tok_s_per_gpu"] = round(tokens / (wall * gpus), 4)
-            else:
-                ttft, tpot = norm.ttft_p95_ms, norm.tpot_p95_ms
-                ttft_ok = ttft is not None and not isinstance(ttft, bool) and math.isfinite(float(ttft)) and float(ttft) <= 2000.0
-                tpot_ok = tpot is not None and not isinstance(tpot, bool) and math.isfinite(float(tpot)) and float(tpot) <= 50.0
-                if ttft_ok and tpot_ok:
-                    metrics["goodput_tok_s_per_gpu"] = direct_goodput if direct_goodput is not None else (round(tokens / (wall * gpus), 4) if tokens is not None else None)
+        if scoring_policy is not None and scoring_policy.mode == "weighted_utility":
+            metrics["goodput_tok_s_per_gpu"] = compute_dynamic_goodput(src, norm, metrics, scoring_policy, traces=arm_traces)
+            metrics["s2b_tpot_p95_ms"] = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
+            return derive_scoring_metrics(metrics), norm
+        metrics["goodput_tok_s_per_gpu"] = compute_legacy_goodput(src, norm, metrics)
         metrics["s2b_tpot_p95_ms"] = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
         return metrics, norm
 
@@ -330,6 +339,10 @@ class MultiArmComparator:
         stage_filter: str | None,
         base_summaries: list[Mapping[str, Any]] | None = None,
         scoring_basis: str = "full_span",
+        *,
+        scoring_policy: ScoringPolicy | None = None,
+        baseline_metrics: Mapping[str, Any] | None = None,
+        arm_traces: Sequence[Mapping[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], list[ComparabilityWarning]]:
         _ = traces
         study = bundle.study
@@ -359,16 +372,28 @@ class MultiArmComparator:
 
         replicate_metrics: list[dict[str, Any]] = []
         p0_violations: list[str] = []
+        soft_penalties_last: list[dict[str, Any]] = []
+        guardrail_checks_last: list[dict[str, Any]] | None = None
         all_green, any_red = True, False
         for summary in projected_summaries:
-            metrics, norm = self._metrics_from_summary(summary, arm, study)
-            ev = evaluate_safety_gates(norm, policy=study.guardrail_policy)
-            if (p0 := ev.p0_safety) is not None and p0.verdict.value == "FAIL":
-                p0_violations.extend(c.name for c in p0.checks if not c.passed and c.name not in p0_violations)
-            p1 = ev.p1_slo
-            level = "RED" if p1 is not None and p1.verdict.value == "FAIL" else ("YELLOW" if p1 is not None and p1.verdict.value == "WARN" else "GREEN")
-            if p1 is not None and p1.recommendation == "P1_PENDING":
-                level = "PENDING"
+            metrics, norm = self._metrics_from_summary(summary, arm, study, scoring_policy=scoring_policy, arm_traces=arm_traces)
+            if scoring_policy is not None and scoring_policy.mode == "weighted_utility":
+                exp_ret = retractions_expected_enabled(study.guardrail_policy.expected_retractions, getattr(norm, "profile", ""))
+                ev_v2 = evaluate_policy_guardrails(norm, metrics, scoring_policy, baseline_metrics=baseline_metrics, expected_retractions=exp_ret)
+                for code in ev_v2["hard_violations"]:
+                    if code not in p0_violations:
+                        p0_violations.append(code)
+                level = ev_v2["p1_level"]
+                soft_penalties_last = ev_v2["soft_penalties"]
+                guardrail_checks_last = ev_v2["guardrail_checks"]
+            else:
+                ev = evaluate_safety_gates(norm, policy=study.guardrail_policy)
+                if (p0 := ev.p0_safety) is not None and p0.verdict.value == "FAIL":
+                    p0_violations.extend(c.name for c in p0.checks if not c.passed and c.name not in p0_violations)
+                p1 = ev.p1_slo
+                level = "RED" if p1 is not None and p1.verdict.value == "FAIL" else ("YELLOW" if p1 is not None and p1.verdict.value == "WARN" else "GREEN")
+                if p1 is not None and p1.recommendation == "P1_PENDING":
+                    level = "PENDING"
             if level in ("YELLOW", "PENDING"):
                 all_green = False
             if level == "RED":
@@ -429,6 +454,9 @@ class MultiArmComparator:
             "replicate_metrics": replicate_metrics,
             "comparability": "UNKNOWN_LEGACY" if unknown else ("MISMATCH" if blocking else "MATCH"),
         }
+        if guardrail_checks_last is not None:
+            row["_policy_guardrail_checks"] = guardrail_checks_last
+            row["_soft_penalties"] = soft_penalties_last
         return row, warnings
 
     @staticmethod
@@ -462,12 +490,14 @@ class MultiArmComparator:
         traces: Mapping[str, Any],
         *,
         excluded_stages_by_arm: Mapping[str, set[str]] | None = None,
+        scoring_policy: ScoringPolicy | None = None,
     ) -> None:
         if base is None or (base_row := next((r for r in rows if r["arm_id"] == base.arm_id), None)) is None:
             return
         excl_map = excluded_stages_by_arm or {}
         base_traces = self._arm_traces(bundle, base, traces, excluded_stages=excl_map.get(base.arm_id))
-        noise = bundle.study.guardrail_policy.noise_floor_pct
+        noise = scoring_policy.noise_floor_pct if scoring_policy is not None else bundle.study.guardrail_policy.noise_floor_pct
+        ttft_primary = bool(scoring_policy is not None and any(d.metric == "ttft_p95_ms" and d.weight > 0 for d in scoring_policy.dimensions))
         for row in rows:
             if row["arm_id"] == base.arm_id:
                 row["comparison"] = {"delta_pct": {}, "stat_status": "BASELINE"}
@@ -493,7 +523,7 @@ class MultiArmComparator:
                         overlaps, ci_basis, any_ci = replicate_delta_ci[0] <= 0.0 <= replicate_delta_ci[1], "paired_replicate_bootstrap", True
                 if prefer_request and (request_ci := request_block_bootstrap_ci(base_traces, cand_traces, metric="tpot_ms")) is not None:
                     overlaps, ci_basis, any_ci = request_ci[0] <= 0.0 <= request_ci[1], "request_block_bootstrap", True
-                is_primary, metric_status = metric != "ttft_p95_ms", "INSUFFICIENT_REPLICATES"
+                is_primary, metric_status = (metric != "ttft_p95_ms" or ttft_primary), "INSUFFICIENT_REPLICATES"
                 if overlaps is True or (delta is not None and abs(delta) < noise):
                     metric_status = STAT_TIED
                     tied = tied or is_primary
@@ -509,26 +539,7 @@ class MultiArmComparator:
     def _arm_traces(
         bundle: StudyBundle, arm: Any, traces: Mapping[str, Any] | None, *, excluded_stages: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        """Resolve request traces by arm_id, label, or any active/completed arm run id."""
-        if arm is None or not isinstance(traces, Mapping):
-            return []
-        keys = [arm.arm_id, arm.label, *(r.run_id for r in bundle.arm_runs_for(arm.arm_id) if r.status == "COMPLETED")]
-        for key in keys:
-            if (value := traces.get(key)) is None:
-                continue
-            if isinstance(value, Mapping):
-                for nested in ("requests", "traces", "rows"):
-                    if isinstance(value.get(nested), (list, tuple)):
-                        value = value[nested]
-                        break
-                else:
-                    value = [value]
-            rows = [v.to_dict() if hasattr(v, "to_dict") else dict(v) for v in value if not isinstance(v, (str, bytes))]
-            if excluded_stages:
-                rows = [r for r in rows if str(r.get("stage_name") or "") not in excluded_stages]
-            if rows:
-                return rows
-        return []
+        return resolve_arm_traces(bundle, arm, traces, excluded_stages=excluded_stages)
 
     def _decide_final(
         self, rows: list[dict[str, Any]], base: Any, axes: list[ParetoAxisSpec]

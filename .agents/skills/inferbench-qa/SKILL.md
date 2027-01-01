@@ -42,7 +42,7 @@ pytest -q tests/inferbench/test_inplace_upgrade_and_ota.py \
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、116 工具与 Control API 路由/OpenAPI/Pydantic/鉴权全量对齐、示例合法性守卫、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、119 工具与 Control API 路由/OpenAPI/Pydantic/鉴权全量对齐、示例合法性守卫、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。

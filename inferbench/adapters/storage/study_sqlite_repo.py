@@ -15,6 +15,7 @@ from inferbench.adapters.storage.study_state_guards import update_wave as _updat
 from inferbench.domain import study as _study
 from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.routing_policy import DPRoutingPolicy
+from inferbench.domain.scoring_policy import ScoringPolicy
 from inferbench.ports.errors import ImportedStudyReadonlyError, OptimisticLockError
 
 
@@ -72,6 +73,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
             study.publication_status.value, study.sealed_summary_sha256, study.supersedes_summary_sha256,
             study.publish_idempotency_key, study.published_at, study.created_at,
             study.updated_at, study.finished_at,
+            _dumps(study.scoring_policy.to_dict()) if study.scoring_policy is not None else "",
         )
     @staticmethod
     def _row_to_study(row: sqlite3.Row) -> _study.Study:
@@ -97,6 +99,9 @@ class StudySqliteRepo(StudyLifecycleMixin):
             common_invariants=_loads(row["common_invariants_json"], {}),
             suite_spec=_study.StudySuiteSpec.from_dict(_loads(row["suite_spec_json"], {})),
             guardrail_policy=GuardrailPolicy.from_dict(_loads(row["guardrail_policy_json"], {})),
+            scoring_policy=ScoringPolicy.from_dict(_loads(row["scoring_policy_json"], None))
+            if ("scoring_policy_json" in keys and row["scoring_policy_json"])
+            else None,
             comparability_policy=_study.ComparabilityPolicy(**_loads(row["comparability_policy_json"], {})),
             pareto_axes=[ParetoAxisSpec.from_dict(x) for x in _loads(row["pareto_axes_json"], [])],
             final_verdict_type=_study.StudyFinalVerdict(row["final_verdict_type"]),
@@ -243,10 +248,11 @@ class StudySqliteRepo(StudyLifecycleMixin):
                         "created_at",
                         "updated_at",
                         "finished_at",
+                        "scoring_policy_json",
                     ]
                 )
                 + ") VALUES ("
-                + ",".join(["?"] * 36)
+                + ",".join(["?"] * 37)
                 + ")",
                 self._study_values(study),
             )
@@ -522,6 +528,12 @@ class StudySqliteRepo(StudyLifecycleMixin):
                 spec = v if isinstance(v, _study.StudySuiteSpec) else _study.StudySuiteSpec.from_dict(v)
                 out["suite_spec_json"] = _dumps(spec.to_dict())
                 out["suite_checksum"] = spec.suite_checksum
+            elif k == "scoring_policy":
+                out["scoring_policy_json"] = (
+                    _dumps(v.to_dict() if hasattr(v, "to_dict") else ScoringPolicy.from_dict(v).to_dict())
+                    if v is not None
+                    else ""
+                )
             elif k in json_map:
                 out[json_map[k]] = _dumps(v.to_dict() if hasattr(v, "to_dict") else _plain(v))
         return out

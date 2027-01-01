@@ -269,7 +269,7 @@ def project_summary_for_basis(
 
     if stage_ss_list:
         win_secs = [float(s["window_sec"]) for s in stage_ss_list if isinstance(s.get("window_sec"), (int, float)) and float(s["window_sec"]) > 0]
-        win_toks = [float(s["window_output_tokens"]) for s in stage_ss_list if isinstance(s.get(k := "window_output_tokens"), (int, float))]
+        win_toks = [float(s["window_output_tokens"]) for s in stage_ss_list if isinstance(s.get("window_output_tokens"), (int, float))]
         tps_vals = [float(s["agg_output_tps"]) for s in stage_ss_list]
         if win_secs and sum(win_secs) > 0 and len(win_toks) == len(stage_ss_list):
             total_sec, total_tok = sum(win_secs), sum(win_toks)
@@ -347,12 +347,24 @@ def extract_atom_breakdown(
     return out
 
 
-def attach_tier_ci_and_guardrails(rows: list[dict[str, Any]], bundle: StudyBundle, base: Any) -> None:
+def attach_tier_ci_and_guardrails(
+    rows: list[dict[str, Any]],
+    bundle: StudyBundle,
+    base: Any,
+    *,
+    scoring_policy: Any = None,
+) -> None:
     """Attach 3-tier confidence intervals and human-readable guardrail checks to scorecard rows."""
     base_row = next((r for r in rows if base is not None and r["arm_id"] == base.arm_id), None)
     seed = int(getattr(bundle.study.suite_spec, "prompt_seed", 20261222) or 20261222)
     pol = bundle.study.guardrail_policy
-    tpot_lim = float((pol.p1_slo_targets.get("s2b_tpot_p95_ms") or {}).get("yellow_max", 50.0))
+    use_sp = scoring_policy is not None and getattr(scoring_policy, "mode", "strict_pareto") == "weighted_utility"
+    tpot_lim = (
+        float(scoring_policy.goodput_slo_tpot_p95_ms)
+        if use_sp and scoring_policy.goodput_slo_tpot_p95_ms is not None
+        else float((pol.p1_slo_targets.get("s2b_tpot_p95_ms") or {}).get("yellow_max", 50.0))
+    )
+    ttft_lim = float(scoring_policy.goodput_slo_ttft_p95_ms) if use_sp and scoring_policy.goodput_slo_ttft_p95_ms is not None else (None if use_sp else 2000.0)
     err_lim, hbm_lim = int(pol.error_count_max), float(pol.hbm_peak_pct_max)
     for row in rows:
         rep_rows, ci_map = row.get("replicate_metrics") or [], {}
@@ -378,26 +390,99 @@ def attach_tier_ci_and_guardrails(rows: list[dict[str, Any]], bundle: StudyBundl
                 elif tier == "replicate_minmax_2":
                     entry.update({"delta_pct_low": round((lo - float(bv)) / abs(float(bv)) * 100.0, 2), "delta_pct_high": round((hi - float(bv)) / abs(float(bv)) * 100.0, 2), "delta_ci_basis": "replicate_minmax_2"})
             ci_map[metric] = entry
-        row["ci"], m, checks = ci_map, row.get("metrics") or {}, []
-        if m.get("ttft_p95_ms") is not None:
-            v = float(m["ttft_p95_ms"])
-            checks.append({"code": "TTFT_P95", "label": "首字延迟 TTFT P95", "threshold": "≤ 2000 ms", "observed": f"{v:.1f} ms", "passed": v <= 2000.0})
-        if m.get("tpot_p95_ms") is not None:
-            v = float(m["tpot_p95_ms"])
-            checks.append({"code": "TPOT_P95", "label": "生成延迟 TPOT P95", "threshold": f"≤ {tpot_lim:.0f} ms", "observed": f"{v:.1f} ms", "passed": v <= tpot_lim})
-        if m.get("error_count") is not None:
-            ec = int(m["error_count"])
-            checks.append({"code": "ERROR_COUNT", "label": "错误请求数", "threshold": f"≤ {err_lim}", "observed": str(ec), "passed": ec <= err_lim})
-        if m.get("hbm_peak_pct") is not None:
-            hv = float(m["hbm_peak_pct"])
-            checks.append({"code": "HBM_PEAK", "label": "显存峰值 HBM", "threshold": f"≤ {hbm_lim:.0f}%", "observed": f"{hv:.1f}%", "passed": hv <= hbm_lim})
+        row["ci"], m = ci_map, row.get("metrics") or {}
+        pre_checks = row.pop("_policy_guardrail_checks", None)
+        if isinstance(pre_checks, list):
+            checks = pre_checks
+        else:
+            checks = []
+            if m.get("ttft_p95_ms") is not None and ttft_lim is not None:
+                v = float(m["ttft_p95_ms"])
+                checks.append({"code": "TTFT_P95", "label": "首字延迟 TTFT P95", "threshold": f"≤ {ttft_lim:.0f} ms", "observed": f"{v:.1f} ms", "passed": v <= ttft_lim})
+            if m.get("tpot_p95_ms") is not None:
+                v = float(m["tpot_p95_ms"])
+                checks.append({"code": "TPOT_P95", "label": "生成延迟 TPOT P95", "threshold": f"≤ {tpot_lim:.0f} ms", "observed": f"{v:.1f} ms", "passed": v <= tpot_lim})
+            if m.get("error_count") is not None:
+                ec = int(m["error_count"])
+                checks.append({"code": "ERROR_COUNT", "label": "错误请求数", "threshold": f"≤ {err_lim}", "observed": str(ec), "passed": ec <= err_lim})
+            if m.get("hbm_peak_pct") is not None:
+                hv = float(m["hbm_peak_pct"])
+                checks.append({"code": "HBM_PEAK", "label": "显存峰值 HBM", "threshold": f"≤ {hbm_lim:.0f}%", "observed": f"{hv:.1f}%", "passed": hv <= hbm_lim})
         row["guardrail_checks"] = checks
         row["ci_tier"] = "replicate_bootstrap_95" if len(rep_rows) >= MIN_REPLICATE_BOOTSTRAP else ("replicate_minmax_2" if len(rep_rows) == 2 else "single_run_point")
 
 
+def resolve_arm_traces(
+    bundle: StudyBundle, arm: Any, traces: Mapping[str, Any] | None, *, excluded_stages: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Resolve request traces by arm_id, label, or any active/completed arm run id."""
+    if arm is None or not isinstance(traces, Mapping):
+        return []
+    keys = [arm.arm_id, arm.label, *(r.run_id for r in bundle.arm_runs_for(arm.arm_id) if r.status == "COMPLETED")]
+    for key in keys:
+        if (value := traces.get(key)) is None:
+            continue
+        if isinstance(value, Mapping):
+            for nested in ("requests", "traces", "rows"):
+                if isinstance(value.get(nested), (list, tuple)):
+                    value = value[nested]
+                    break
+            else:
+                value = [value]
+        rows = [v.to_dict() if hasattr(v, "to_dict") else dict(v) for v in value if not isinstance(v, (str, bytes))]
+        if excluded_stages:
+            rows = [r for r in rows if str(r.get("stage_name") or "") not in excluded_stages]
+        if rows:
+            return rows
+    return []
+
+
+def compute_legacy_goodput(src: Mapping[str, Any], norm: Any, metrics: Mapping[str, Any]) -> float | None:
+    """Compute legacy (strict_pareto) goodput_tok_s_per_gpu with hardcoded TTFT<=2000ms / TPOT<=50ms fallback."""
+    def positive(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        num = float(value)
+        return num if math.isfinite(num) and num > 0 else None
+
+    def nonnegative(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        num = float(value)
+        return num if math.isfinite(num) and num >= 0 else None
+
+    wall, gpus = positive(metrics.get("wall_sec")), positive(metrics.get("total_allocated_gpus"))
+    tokens = nonnegative(metrics.get("completion_tokens_total"))
+    if tokens is None and norm.agg_output_tps is not None and wall is not None:
+        tokens = nonnegative(float(norm.agg_output_tps) * wall)
+    gp_info = src.get("goodput") if isinstance(src.get("goodput"), Mapping) else {}
+    if not gp_info and isinstance((norm.extra or {}).get("goodput"), Mapping):
+        gp_info = (norm.extra or {})["goodput"]
+    compliant_tokens = nonnegative(src.get("slo_compliant_tokens")) or nonnegative(gp_info.get("slo_compliant_tokens"))
+    slo_count = gp_info.get("slo_compliant_count", src.get("slo_compliant_count"))
+    direct_goodput = nonnegative(src.get("goodput_tok_s_per_gpu"))
+    if norm.error_count == 0 and wall is not None and gpus is not None:
+        if compliant_tokens is not None:
+            return round(compliant_tokens / (wall * gpus), 4)
+        if isinstance(slo_count, int) and not isinstance(slo_count, bool) and slo_count >= 0:
+            total_requests = int(norm.total_requests or metrics.get("total_requests") or 0)
+            if slo_count == 0:
+                return 0.0
+            if tokens is not None and slo_count == total_requests:
+                return round(tokens / (wall * gpus), 4)
+            return None
+        ttft, tpot = norm.ttft_p95_ms, norm.tpot_p95_ms
+        ttft_ok = ttft is not None and not isinstance(ttft, bool) and math.isfinite(float(ttft)) and float(ttft) <= 2000.0
+        tpot_ok = tpot is not None and not isinstance(tpot, bool) and math.isfinite(float(tpot)) and float(tpot) <= 50.0
+        if ttft_ok and tpot_ok:
+            return direct_goodput if direct_goodput is not None else (round(tokens / (wall * gpus), 4) if tokens is not None else None)
+    return None
+
+
 __all__ = [
     "STUDY_ARM_CLIENT_THROTTLED", "STUDY_ARM_SMOKE_CONFIDENCE", "STUDY_STEADY_STATE_DEGRADED",
-    "attach_tier_ci_and_guardrails", "bootstrap_mean_ci", "extract_atom_breakdown",
+    "attach_tier_ci_and_guardrails", "bootstrap_mean_ci", "compute_legacy_goodput", "extract_atom_breakdown",
     "inspect_summary_execution_validity", "iqr_pair", "paired_bootstrap_delta_ci",
-    "pct_linear", "project_stage_metrics_for_basis", "project_summary_for_basis", "request_block_bootstrap_ci",
+    "pct_linear", "project_stage_metrics_for_basis", "project_summary_for_basis",
+    "request_block_bootstrap_ci", "resolve_arm_traces",
 ]
