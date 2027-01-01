@@ -8,6 +8,9 @@
 
 ## Unreleased
 
+### 新增
+- **预检内核 KFD/OOM 日志采集与 K8s 内存/SHM 审计字段（#264、#254）**：`preflight_builder.py` 升级 `kernel_hw_errors.txt` 采集带时间戳的 `dmesg -T --level=warn,err,crit,alert,emerg`（不支持时自动回退至 `dmesg --level=err,crit,alert,emerg`）并扩充 `kfd`/`amdgpu`/`hycu`/`hydcu`/`ttm`/OOM 过滤规则；`S0Auditor` 与 `s0_report.md.j2` 新增内核 OOM / KFD 日志计数、告警与最近样本摘录；`discover_k8s_inference_workloads` 在 `ext["k8s"]` 补齐只读内存请求/上限、`qosClass`、`/dev/shm` `emptyDir(Memory)` 容量上限及 `lastState.terminated`（如 `OOMKilled`）审计元数据，同时完整保留 NodePort 映射与白名单脱敏边界。
+
 ## 2.6.0 — 2026-12-31
 
 ### 新增
