@@ -372,12 +372,12 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--timeout-sec", type=float, default=600.0)
     parser.add_argument("--limit", type=int, default=0, help="Optional cap for smoke testing (0 = full 500)")
-    parser.add_argument("--baseline-summary", default="", help="Optional baseline summary.json for delta >= -0.4% gate")
+    parser.add_argument("--baseline-summary", default="", help="Optional baseline summary.json for delta >= -0.4%% gate")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    api_key = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
+    auth_val = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
     chat_url = args.base_url.rstrip("/") + "/v1/chat/completions"
 
     planned = load_planned(args.base_url, args.model, args.max_tokens, args.timeout_sec)
@@ -396,14 +396,14 @@ def main() -> int:
         flush=True,
     )
 
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {auth_val}", "Content-Type": "application/json"}
     timeout = httpx.Timeout(connect=15.0, read=args.timeout_sec, write=60.0, pool=60.0)
     limits = httpx.Limits(max_connections=max(args.concurrency * 2, 4), max_keepalive_connections=args.concurrency)
     ckpt_lock = threading.Lock()
     scorer_lock = threading.Lock()
     scorer = IntelSandboxScorer(code_timeout_sec=5.0)
 
-    with httpx.Client(timeout=timeout, limits=limits) as client:
+    with httpx.Client(timeout=timeout, limits=limits, trust_env=False) as client:
 
         def _process_one(req: Any) -> dict[str, Any]:
             extra = req.extra

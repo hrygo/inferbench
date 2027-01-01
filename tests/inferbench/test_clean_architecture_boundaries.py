@@ -188,6 +188,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "adapters" / "analysis" / "multi_arm_comparator.py",
             INFERBENCH_ROOT / "adapters" / "analysis" / "scoring_engine.py",
             INFERBENCH_ROOT / "adapters" / "engines" / "sglang_rules.py",
+            INFERBENCH_ROOT / "adapters" / "engines" / "vllm_rules.py",
             INFERBENCH_ROOT / "adapters" / "collectors" / "arm_preflight.py",
             INFERBENCH_ROOT / "application" / "study_service.py",
             INFERBENCH_ROOT / "application" / "study_spec_parser.py",

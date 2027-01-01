@@ -74,6 +74,8 @@ def api_call(method: str, path: str, payload: dict[str, Any] | None = None, head
 
 
 def validate_spec_locally(spec_path: Path) -> dict[str, Any]:
+    from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
+    from inferbench.adapters.engines.vllm_rules import VLLMValidationRule
     from inferbench.application.study_spec_parser import parse_study_spec
     from inferbench.application.study_validator import StudyValidator
     from inferbench.domain.study import StudyBundle
@@ -81,7 +83,8 @@ def validate_spec_locally(spec_path: Path) -> dict[str, Any]:
 
     spec = load_study_spec(spec_path.read_text(encoding="utf-8"))
     study, tracks, waves, arms = parse_study_spec(spec)
-    return StudyValidator().validate(StudyBundle(study, tracks, waves, arms), strict=True).to_dict()
+    validator = StudyValidator({"sglang": SGLangValidationRule(), "vllm": VLLMValidationRule()})
+    return validator.validate(StudyBundle(study, tracks, waves, arms), strict=True).to_dict()
 
 
 def cmd_list_services(_args: argparse.Namespace) -> int:
@@ -216,6 +219,10 @@ def cmd_render_specs(args: argparse.Namespace) -> int:
         if wave_key in ("w2", "w3", "w4"):
             for arm in arms:
                 arm["cli_params"]["num_speculative_tokens"] = w1_mtp
+                if w1_mtp > 0:
+                    arm["cli_params"]["index_share_for_mtp_iteration"] = True
+                else:
+                    arm["cli_params"].pop("index_share_for_mtp_iteration", None)
         if wave_key in ("w3", "w4"):
             for arm in arms:
                 arm["cli_params"]["max_num_batched_tokens"] = w2_chunk
@@ -226,6 +233,10 @@ def cmd_render_specs(args: argparse.Namespace) -> int:
         if wave_key == "w5":
             winner_arm = arms[1]
             winner_arm["cli_params"]["num_speculative_tokens"] = w1_mtp
+            if w1_mtp > 0:
+                winner_arm["cli_params"]["index_share_for_mtp_iteration"] = True
+            else:
+                winner_arm["cli_params"].pop("index_share_for_mtp_iteration", None)
             winner_arm["cli_params"]["max_num_batched_tokens"] = w2_chunk
             winner_arm["cli_params"]["max_num_seqs"] = w3_seqs
             winner_arm["cli_params"]["gpu_memory_utilization"] = w3_util

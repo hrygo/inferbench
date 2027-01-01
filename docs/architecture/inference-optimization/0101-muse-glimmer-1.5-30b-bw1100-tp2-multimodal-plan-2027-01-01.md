@@ -56,9 +56,10 @@
 | **非静态区：50 层 ViT 多图 / 600 帧视频瞬态峰值** | **`3.50 GiB`** | **`7.00 GiB`** | **`14.00 GiB`** | **`28.00 GiB`** |
 | **非静态区：纯防 OOM 净安全余量** | **`10.94 GiB`** | **`21.88 GiB`** | **`43.76 GiB`** | **`87.52 GiB`** |
 
-**启动控制台双池日志一眼验真标准**：
-- **正常态（必须命中）**：每个 `TP=2` 实例启动日志打印双池容量，其中 **`KV full` 落在 `12,800,000 ~ 13,800,000 tokens`** 区间、**`SWA` 落在 `220,000 ~ 320,000 tokens`** 区间，且全程**不出现** `Disable DFLASH draft cuda graph`。
-- **异常回退态（立即阻断排查）**：若未出现 `+ SWA` 分池或总 token 数跌至 `~2,500,000` 左右，说明镜像缺失 `sglang#59492` / `#45700` 混合窗口块驱逐补丁（52+5 层退化为 `72 KiB/tok` 全长驻留）。
+**启动控制台双池日志一眼验真标准（区分 CUDA 环形草稿池与海光 ROCm/Triton 实机口径，详见 §七.2 `sglang#58576`）**：
+- **海光 BW1100 ROCm/Triton 实机正常态（`04_gate0_multimodal_verify.py` 自动识别为 `rocm_full_draft_kv_pool_sglang_58576`）**：因上游 `DFlashDraftKVRing` 当前仅在 CUDA `fa3/fa4/trtllm_mha` 下激活，海光 Triton 路径下 5 层草稿头会分配与主模型等长的独立 KV 池（单卡额外 `10 KiB/tok`），实机日志 `KV full / max_total_num_tokens` 落在 **`1,800,000 ~ 2,800,000 tokens/实例`** 区间（稳态推荐 `--context-length 131072`），且全程**不出现** `Disable DFLASH draft cuda graph`。
+- **启用 `DFlashDraftKVRing` 后的双池理论满血态（`swa_ring_dual_pool`）**：`KV full` 落在 **`12,800,000 ~ 13,800,000 tokens`** 区间、`SWA` 落在 `220,000 ~ 320,000 tokens` 区间。
+- **异常阻断态（立即停机排查）**：若出现 `Disable DFLASH` 图捕获回退，或可用总 token 数跌破 `1,400,000`，立即检查 `--mem-fraction-static` 与 `#59492` overlay 挂载优先级。
 
 ### 2. 多模态混合负载下的精确 KV 容量与推荐活跃并发护栏
 
@@ -112,24 +113,33 @@ CHUNK_SIZE="${CHUNK_SIZE:-8192}"            # Wave 2 对比: 8192 vs 4096
 MAX_RUNNING="${MAX_RUNNING:-16}"            # Wave 3 对比: 16 vs 24
 MEM_FRAC="${MEM_FRAC:-0.84}"                # Wave 3 对比: 0.84 vs 0.86 (多模态严禁 >0.86)
 CACHE_THRESH="${CACHE_THRESH:-0.55}"        # Wave 4 对比: 0.55 vs 0.40
-CONTEXT_LEN="${CONTEXT_LEN:-262144}"        # 默认开放 256K 上下文
+CONTEXT_LEN="${CONTEXT_LEN:-131072}"        # ROCm 全长草稿 KV 稳态默认 128K (超长文评测可覆写 262144)
 
-# 海光 DTK / RCCL 图捕获与多模态缓冲环境变量
-export NCCL_GRAPH_MIXING_SUPPORT=1
-unset USE_DCU_CUSTOM_ALLREDUCE
+# 海光 DTK 26.10 / RCCL / 离线防挂死与多模态缓冲环境变量（完整生产脚本见 specs/0101-muse-glimmer-15-bw1100-tp2/start_half_node_multimodal.sh）
+[[ -f /etc/profile.d/vendor.sh ]] && source /etc/profile.d/vendor.sh
+unset TRITON_HIP_CLANG_PATH USE_DCU_CUSTOM_ALLREDUCE DCU_VISIBLE_DEVICES http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export TRITON_HIP_USE_ASYNC_COPY=0          # P0 (#60934): 防海光 BW DFlash-2 extend 异步拷贝挂死
+export SGLANG_USE_AITER=0 SGLANG_ROCM_USE_AITER_MOE=0 SGLANG_VIT_MAX_PATCHES=16384
+export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
+export NCCL_GRAPH_MIXING_SUPPORT=1 NCCL_IB_DISABLE=1
 
 echo "[Half-${HALF_TAG}] Starting 2xTP=2 multimodal workers on NUMA=${NUMA_NODE} (${GPU_PAIR_0} & ${GPU_PAIR_1})..."
 for idx in 0 1; do
   PAIR=$([ "$idx" -eq 0 ] && echo "$GPU_PAIR_0" || echo "$GPU_PAIR_1")
   PORT=$((BASE_PORT + idx))
   # 注意：多模态模式下严禁传 --language-model-only，确保完整加载 50 层 ViT-G/14 视觉塔
-  CUDA_VISIBLE_DEVICES="$PAIR" numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" \
+  HIP_VISIBLE_DEVICES="$PAIR" CUDA_VISIBLE_DEVICES="$PAIR" numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" \
     python3 -m sglang.launch_server \
       --model-path "$MODEL_DIR" \
+      --served-model-name "Muse-Glimmer-1.5-30B" \
       --tp 2 \
       --speculative-algorithm DFLASH \
       --speculative-draft-model-path "$DRAFT_DIR" \
       --speculative-num-draft-tokens "$DRAFT_TOKENS" \
+      --speculative-draft-attention-backend triton \
+      --attention-backend triton \
+      --mm-attention-backend triton_attn \
       --reasoning-parser muse \
       --tool-call-parser muse \
       --context-length "$CONTEXT_LEN" \
@@ -140,6 +150,7 @@ for idx in 0 1; do
       --cuda-graph-max-bs "$MAX_RUNNING" \
       --disable-custom-all-reduce \
       --disable-prefill-cuda-graph \
+      --enable-metrics \
       --host 0.0.0.0 \
       --port "$PORT" \
       > "${LOG_DIR}/sglang_w${idx}_${PORT}.log" 2>&1 &
@@ -148,20 +159,22 @@ done
 for idx in 0 1; do
   PORT=$((BASE_PORT + idx))
   echo "[Half-${HALF_TAG}] Waiting for worker :${PORT}/health ..."
-  for _ in $(seq 1 180); do
-    if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  for _ in $(seq 1 450); do
+    if curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
       break
     fi
     sleep 2
   done
-  curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null
-  grep -E "KV full|SWA|Disable DFLASH" "${LOG_DIR}/sglang_w${idx}_${PORT}.log" | tail -n 5 || true
+  curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/health" >/dev/null
+  grep -E "KV full|SWA|max_total_num_tokens|Disable DFLASH" "${LOG_DIR}/sglang_w${idx}_${PORT}.log" | tail -n 5 || true
 done
 
-echo "[Half-${HALF_TAG}] Starting cache-aware sglang-router on :${ROUTER_PORT}..."
-numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" \
+echo "[Half-${HALF_TAG}] Starting offline-hardened cache-aware sglang-router on :${ROUTER_PORT}..."
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" \
   python3 -m sglang_router.launch_router \
     --policy cache_aware \
+    --model-path "$MODEL_DIR" \
+    --tokenizer-path "$MODEL_DIR" \
     --cache-threshold "$CACHE_THRESH" \
     --balance-abs-threshold 3 \
     --balance-rel-threshold 1.5 \
@@ -171,7 +184,7 @@ numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" \
     > "${LOG_DIR}/router_${ROUTER_PORT}.log" 2>&1 &
 
 sleep 2
-curl -fsS "http://127.0.0.1:${ROUTER_PORT}/v1/models" | head -c 400
+curl -fsS --noproxy '*' "http://127.0.0.1:${ROUTER_PORT}/v1/models" | head -c 400
 echo ""
 echo "[Half-${HALF_TAG}] READY on http://127.0.0.1:${ROUTER_PORT}"
 ```
@@ -181,8 +194,10 @@ echo "[Half-${HALF_TAG}] READY on http://127.0.0.1:${ROUTER_PORT}"
 A/B 调优锁定最优参数组合后，将半机 A 与半机 B 按同一冠军参数拉起，仅需替换顶层生产网关 `sglang-router` 挂载全部 4 个 Worker URL（无需停机重导权重）：
 
 ```bash
-python3 -m sglang_router.launch_router \
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -m sglang_router.launch_router \
   --policy cache_aware \
+  --model-path "$MODEL_DIR" \
+  --tokenizer-path "$MODEL_DIR" \
   --cache-threshold <WINNER_CACHE_THRESH> \
   --balance-abs-threshold 3 \
   --balance-rel-threshold 1.5 \
@@ -231,7 +246,7 @@ python3 -m sglang_router.launch_router \
 - **整池峰值有效吞吐（`temp=1.0` 默认 `xhigh` 开放多模态推理）**：**`2,580 ~ 2,940 tok/s`**（折合单卡 **`320 ~ 368 tok/s/card`**）。
 - **P0 安全与防降智硬底线**：`error_count == 0`、`retracted_delta == 0`（零 KV 抢占回退）、`hbm_peak_pct ≤ 92.0%`、`ram_peak_pct ≤ 85.0%`、`empty_content_count == 0`、`tag_leak_count == 0`、`tool_call_structured_gate` `8/8 HTTP 200`、多模态图像/视频理解与 `builtin_intelligence_500` 题库判定 `PASS`。
 
-## 六、 双半机同窗并行 A/B 参数调优实验方案（对接 `InferBench Study`）
+## 六、 双半机同窗并行 4 波次 OFAT + Wave 5 交叉互换 A/B 实验方案（对接 `InferBench Study`）
 
 依托 **半机资源 A（`:30010`）** 与 **半机资源 B（`:30020`）** 两块物理隔离的对称算力单元，采用 `InferBench` 原生支持的 `hardware_alignment: matched_node_parallel` + `topology_mode: two_arm_ab` 执行 **“Gate-0 对齐 + 4 波次单变量（OFAT）同窗擂台赛 + 交叉互换 Finals”**。
 
@@ -299,9 +314,8 @@ python3 -m sglang_router.launch_router \
 
 ### 3. `InferBench` 静态校验适配说明与四波次规范 Study YAML
 
-**重要工程避坑（`sglang_rules.py:97` 词元槽位口径差异）**：
-本地 `InferBench` 的 `inferbench/adapters/engines/sglang_rules.py` 当前按 `DSPARK` 词元槽位公式校验 `max_running_requests * (speculative_block_size + 1) ≤ cuda_graph_max_bs`，而上游 SGLang `#59492` 的 `--cuda-graph-max-bs` 参数单位是**并发请求批大小**（传 `16` 即捕获 `16` 路请求 × `8/16` 验证词元图；若在 SGLang CLI 误传 `256` 会直接撑爆显存 OOM）。
-- **免改代码直接运行法**：SGLang 进程实际启动传 `--cuda-graph-max-bs 16`（或 `24`），在下方 Study YAML 的 `cli_params` 中**省略 `cuda_graph_max_bs` 字段**即可 100% 通过静态校验；若 `live_reprobe` 从 `/get_server_info` 自动采回 `cuda_graph_max_bs` 触发告警，可在 `sglang_rules.py` 中对 `speculative_algorithm == "DFLASH"` 将 `spec_multiplier` 置为 `1`（3 行代码即可永久适配）。
+**`InferBench` `sglang_rules.py` 原生 `DFLASH` 批大小槽位规则（已合入主干）**：
+上游 SGLang `#59492` 的 `--cuda-graph-max-bs` 参数单位是**并发请求批大小**（传 `16` 即捕获 `16` 路请求 × `8/16` 验证词元图，而非 `DSPARK` 展平词元槽位；若误传 `256` 会直接撑爆显存 OOM）。当前仓库主干 `inferbench/adapters/engines/sglang_rules.py` 已内置 `REQUEST_BATCH_GRAPH_SPEC_ALGOS = frozenset({"DFLASH"})` 与 `speculative_num_draft_tokens -> speculative_block_size` 自动折算，无论静态校验还是 `live_reprobe` 自动采回 `/get_server_info` 均原生零误报通过。
 
 #### Wave 1 规范 Study 定义 (`wave1_block16_vs_8.yaml`)
 

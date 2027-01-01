@@ -13,11 +13,16 @@ from typing import Any
 from urllib.parse import urlparse
 
 from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver, merge_effective_params, normalize_server_info
+from inferbench.adapters.engines.vllm_rules import (
+    VLLMRuntimeDriver,
+    merge_vllm_effective_params,
+    normalize_vllm_server_info,
+)
 from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
 from inferbench.domain.study import PreflightCheck, StudyArm, compute_projected_arm_fingerprint
 from inferbench.domain.topology import parse_openai_models_payload
 
-_NON_SGLANG_ENGINES = ("vllm", "mindie", "mock", "openai", "trtllm")
+_NON_SGLANG_ENGINES = ("mindie", "mock", "openai", "trtllm")
 
 
 def _sha256(value: Any) -> str:
@@ -37,11 +42,12 @@ def _validate_http_url(url: str) -> str:
 
 
 class OpenAICompatibleRuntimeDriver:
-    """Lightweight fingerprint driver for vLLM / MindIE / Mock / OpenAI-compatible engines."""
+    """Lightweight fingerprint driver for MindIE / Mock / OpenAI-compatible engines."""
 
     def __init__(self, engine: str = "openai", *, timeout_sec: float = 5.0) -> None:
         self.engine = str(engine or "openai").lower()
         self.timeout_sec = float(timeout_sec)
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def probe_fingerprint(self, endpoint: str, *, topology_info: Mapping[str, Any] | None = None) -> dict[str, Any]:
         info: dict[str, Any] = {"_reachable": False, "_engine": self.engine}
@@ -62,7 +68,7 @@ class OpenAICompatibleRuntimeDriver:
         try:
             clean = _validate_http_url(clean)
             req = urllib.request.Request(f"{clean}/v1/models", method="GET")
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with self._opener.open(req, timeout=self.timeout_sec) as resp:  # noqa: S310
                 raw = json.loads(resp.read(256_000).decode("utf-8", errors="replace"))
             valid, models = parse_openai_models_payload(raw)
             info["_reachable"] = bool(valid)
@@ -100,6 +106,7 @@ class ArmPreflight:
         self.routing_probe = routing_probe
         self.runtime_drivers = dict(runtime_drivers or {})
         self.runtime_drivers.setdefault("sglang", SGLangRuntimeDriver())
+        self.runtime_drivers.setdefault("vllm", VLLMRuntimeDriver())
         for eng in _NON_SGLANG_ENGINES:
             self.runtime_drivers.setdefault(eng, OpenAICompatibleRuntimeDriver(eng))
         self.residual_by_node = residual_by_node
@@ -248,9 +255,14 @@ class ArmPreflight:
             return PreflightCheck(
                 "assert_arm", False, "PREFLIGHT_PARAM_DRIFT", "engine endpoint unreachable for fingerprint assert"
             )
-        expected_norm = normalize_server_info(merge_effective_params({}, expected or {}))
-        actual_norm = normalize_server_info(actual)
-        is_sglang = str(engine or "").lower() == "sglang"
+        eng_low = str(engine or "").lower()
+        if eng_low == "vllm":
+            expected_norm = normalize_vllm_server_info(merge_vllm_effective_params({}, expected or {}))
+            actual_norm = normalize_vllm_server_info(actual)
+        else:
+            expected_norm = normalize_server_info(merge_effective_params({}, expected or {}))
+            actual_norm = normalize_server_info(actual)
+        is_sglang = eng_low == "sglang"
         mismatches: list[str] = []
         unobservable: list[str] = []
         for key, want in expected_norm.items():
@@ -342,11 +354,18 @@ class ArmPreflight:
         engine = self._effective_engine(arm_engine, topo_info)
         cli = arm.cli_params if isinstance(arm, StudyArm) else dict(arm.get("cli_params") or {})
         eff = arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {})
-        expected = merge_effective_params(cli, eff)
-        expected_norm = normalize_server_info(expected)
-        actual = self._probe_raw(endpoint, engine, topo_info)
-        reachable = actual.get("_reachable") is True
-        actual_norm = normalize_server_info(actual) if reachable else {}
+        if engine == "vllm":
+            expected = merge_vllm_effective_params(cli, eff)
+            expected_norm = normalize_vllm_server_info(expected)
+            actual = self._probe_raw(endpoint, engine, topo_info)
+            reachable = actual.get("_reachable") is True
+            actual_norm = normalize_vllm_server_info(actual) if reachable else {}
+        else:
+            expected = merge_effective_params(cli, eff)
+            expected_norm = normalize_server_info(expected)
+            actual = self._probe_raw(endpoint, engine, topo_info)
+            reachable = actual.get("_reachable") is True
+            actual_norm = normalize_server_info(actual) if reachable else {}
         param_diff: dict[str, dict[str, Any]] = {}
         unobservable: list[str] = []
         if reachable:
@@ -434,9 +453,12 @@ class ArmPreflight:
         topo_info = self._resolve_topology(service_id)
         arm_engine = arm.engine if isinstance(arm, StudyArm) else str(arm.get("engine", "sglang"))
         engine = self._effective_engine(arm_engine, topo_info)
-        expected = merge_effective_params(
-            arm.cli_params if isinstance(arm, StudyArm) else dict(arm.get("cli_params") or {}),
-            arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {}),
+        arm_cli = arm.cli_params if isinstance(arm, StudyArm) else dict(arm.get("cli_params") or {})
+        arm_eff = arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {})
+        expected = (
+            merge_vllm_effective_params(arm_cli, arm_eff)
+            if engine == "vllm"
+            else merge_effective_params(arm_cli, arm_eff)
         )
         checks: list[PreflightCheck] = []
         if service_id and self.service_idle_checker is not None:

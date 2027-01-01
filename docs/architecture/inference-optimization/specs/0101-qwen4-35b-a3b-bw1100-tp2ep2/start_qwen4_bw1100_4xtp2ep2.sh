@@ -47,7 +47,7 @@ USE_RUST_FE="${USE_RUST_FE:-1}"
 COMPAT_VLLM_028="${COMPAT_VLLM_028:-0}"
 MTP_METHOD="${MTP_METHOD:-mtp}"
 
-mkdir -p "$LOG_DIR" "$CACHE_ROOT"
+mkdir -p "$LOG_DIR"
 
 # Load DTK 26.10 vendor environment & protect dual clang-18/clang-22 toolchain
 if [[ -f /etc/profile.d/vendor.sh ]]; then
@@ -62,17 +62,21 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export VLLM_USE_MODELSCOPE=false
+export VLLM_SERVER_DEV_MODE="${VLLM_SERVER_DEV_MODE:-1}"
 export VLLM_ROCM_USE_AITER=1
 export VLLM_HCU_QSA_BACKEND=boltops
 export VLLM_USE_RUST_FRONTEND="$USE_RUST_FE"
 export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
 export NCCL_IB_DISABLE=1
 
-# Persistent NVMe JIT compile caches (reduces restarts from 11-19 min cold compile to <90s)
+# Persistent NVMe JIT compile caches (falls back to local dir when CACHE_ROOT is unmounted/read-only)
+if ! mkdir -p "${CACHE_ROOT}/vllm" "${CACHE_ROOT}/triton" "${CACHE_ROOT}/inductor" 2>/dev/null; then
+  CACHE_ROOT="${LOG_DIR}/.jit_cache"
+  mkdir -p "${CACHE_ROOT}/vllm" "${CACHE_ROOT}/triton" "${CACHE_ROOT}/inductor"
+fi
 export VLLM_CACHE_ROOT="${CACHE_ROOT}/vllm"
 export TRITON_CACHE_DIR="${CACHE_ROOT}/triton"
 export TORCHINDUCTOR_CACHE_DIR="${CACHE_ROOT}/inductor"
-mkdir -p "$VLLM_CACHE_ROOT" "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR"
 
 declare -a PAIRS=()
 declare -a NUMAS=()
@@ -131,6 +135,13 @@ if [[ "$EFFECTIVE_MTP" -gt 0 ]]; then
   EXTRA_FLAGS+=(--speculative-config "$SPEC_JSON")
 fi
 
+if [[ "$MAX_SEQS" -gt 32 ]]; then
+  DECODE_GRAPH_SIZES="[1,2,4,8,12,16,24,32,${MAX_SEQS}]"
+else
+  DECODE_GRAPH_SIZES="[1,2,4,8,12,16,24,32]"
+fi
+COMPILATION_JSON="{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"decode_cudagraph_capture_request_sizes\":${DECODE_GRAPH_SIZES}}"
+
 cat > "${LOG_DIR}/active_profile.json" <<EOF
 {
   "deploy_mode": "${DEPLOY_MODE}",
@@ -142,6 +153,8 @@ cat > "${LOG_DIR}/active_profile.json" <<EOF
   "stage1_no_mtp": ${STAGE1_NO_MTP},
   "chunk_size": ${CHUNK_SIZE},
   "max_num_seqs": ${MAX_SEQS},
+  "decode_cudagraph_capture_request_sizes": ${DECODE_GRAPH_SIZES},
+  "vllm_server_dev_mode": "${VLLM_SERVER_DEV_MODE}",
   "gpu_memory_utilization": ${GPU_UTIL},
   "router_cache_threshold": ${CACHE_THRESH},
   "text_only": ${TEXT_ONLY},
@@ -187,7 +200,7 @@ for idx in "${!PAIRS[@]}"; do
       --enable-auto-tool-choice \
       --tool-call-parser qwen4 \
       --reasoning-parser qwen4 \
-      --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","decode_cudagraph_capture_request_sizes":[1,2,4,8,12,16,24,32]}' \
+      --compilation-config "$COMPILATION_JSON" \
       "${EXTRA_FLAGS[@]}" \
       > "${LOG_DIR}/vllm_w${idx}_${PORT}.log" 2>&1 &
   echo $! > "${LOG_DIR}/vllm_w${idx}.pid"

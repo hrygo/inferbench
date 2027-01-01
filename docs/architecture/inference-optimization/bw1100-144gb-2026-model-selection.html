@@ -2635,10 +2635,10 @@
               <span class="tier-badge tier-C">严禁开 fp8_e4m3 KV!</span>
             </div>
             <ul class="ev-list">
-              <li class="good"><b>突破 1（DTK 容器无损叠加 <code>sglang#59492</code>）：</b>无需苦等 HCU vLLM 0.36，本机工程包直接在海光 <code>sglang-das 0.5.18-dtk26.04</code> 容器上离线覆盖上游 <code>sglang#59492</code> 源码（保留海光定制 <code>torch/rccl/aiter/triton</code>），一次性打通 <b>52 层 BF16 语言主干 + 50 层 1.8B ViT-G/14 视觉塔 + 2.77B DFlash-2 投机草稿头</b>（总权重 <code>60.60 GiB</code>）。</li>
+              <li class="good"><b>突破 1（DTK 容器无损叠加 <code>sglang#59492</code>）：</b>无需苦等 HCU vLLM 0.36，本机工程包原生适配 <code>sglang0.5.22-ubuntu22.04-dtk2610-py3.12</code> 首选底座（向下兼容 <code>0.5.18-dtk26.04</code>），离线覆盖上游 <code>sglang#59492</code> + 海光 Wave64/RMSNorm P0 补丁，一次性打通 <b>52 层 BF16 语言主干 + 50 层 1.8B ViT-G/14 视觉塔 + 2.77B DFlash-2 投机草稿头</b>（总权重 <code>60.60 GiB</code>）。</li>
               <li class="good"><b>突破 2（锁定 $TP = n_{kv} = 2$ 唯一容量奇点）：</b>主模型 <code>num_key_value_heads = 2</code>（13 层 NoPE 全局层 <code>13 KiB/tok</code> + 39 层 2048 滑窗封顶 <code>78 MiB/序列</code>）。<code>TP=2</code> 恰好每卡 1 个独立 KV Head（零复制），单实例净 <code>SWAKVPool</code> 达 <b><code>181.32 GiB</code></b>（较 <code>TP=1</code> 净容量提升 <b><code>+50.2%</code></b>，<code>HSW</code> 1-hop AllReduce 仅 <code>1.2–3.4ms</code> 换来等并发吞吐 <b><code>+27%~+46%</code></b>）；而 <code>TP=4</code> 因 2× KV 物理复制导致有效容量暴跌 <code>-41%</code> 且撞上 <code>sglang#60165</code> 阻塞。</li>
               <li class="good"><b>突破 3（多模态 <code>0.84</code> 水位与 RadixCache 双重跳过）：</b>锁 <code>--mem-fraction-static 0.84</code> 预留 <code>23.04 GiB/卡</code> 非静态区（吸收 50 层 ViT 4K 多图/600 帧视频 <code>3.50 GiB/卡</code> 瞬态峰值后仍保底 <code>10.94 GiB/卡</code> 防 OOM 余量）。多轮 UI/架构图会话第 2 轮起<b>同时跳过 50 层 ViT 编码与 13 层全局 Prefill</b>（TTFT 提速 <code>3.6×–4.0×</code>），双半机 <code>4×TP=2</code> 整机目标有效吞吐达 <b><code>4,900–5,690 tok/s</code>（<code>610–710 tok/s/卡</code>）</b>。</li>
-              <li class="danger"><b>生死护栏（与常规 BW1100 模型相反！）：</b>① <b>严禁传 <code>--kv-cache-dtype fp8_e4m3</code> 或 <code>nvfp4</code></b>（ROCm <code>aiter</code> 在混合 SWA 上开 FP8 KV 会静默输出错乱，必须锁 <code>auto</code> 原生 BF16，并核验启动日志打印 <code>KV full: 12.8M–13.8M</code> + <code>SWA: 220K–320K</code>）；② 必加 <code>--disable-prefill-cuda-graph --disable-custom-all-reduce</code> 与 <code>NCCL_GRAPH_MIXING_SUPPORT=1</code>；③ 停止符仅允许 <code>200001/200008</code>（<b>禁放 <code>&lt;|eom|&gt;</code></b>）；④ 按场景传 <code>reasoning_effort: medium/high</code>（本机实测默认 <code>xhigh</code> 单题耗时达 <code>17.3–18.8s</code>，降档后 DFlash-2 接受长度从 <code>~2.1</code> 升至 <code>~3.8+</code>）。</li>
+              <li class="danger"><b>生死护栏（与常规 BW1100 模型相反！）：</b>① <b>严禁传 <code>--kv-cache-dtype fp8_e4m3</code> 或 <code>nvfp4</code></b>（ROCm <code>aiter</code> 在混合 SWA 上开 FP8 KV 会静默输出错乱，必须锁 <code>auto</code> 原生 BF16，海光 ROCm/Triton 实机受 <code>sglang#58576</code> 全长草稿 KV 影响打印 <code>1.8M–2.8M tokens</code>，环形草稿池满血态为 <code>12.8M–13.8M</code>）；② 必加 <code>TRITON_HIP_USE_ASYNC_COPY=0</code>、<code>--mm-attention-backend triton_attn</code>、<code>--disable-prefill-cuda-graph --disable-custom-all-reduce</code> 与 <code>NCCL_GRAPH_MIXING_SUPPORT=1</code>；③ 停止符仅允许 <code>200001/200008</code>（<b>禁放 <code>&lt;|eom|&gt;</code></b>）；④ 按场景传 <code>reasoning_effort: medium/high</code>（本机实测默认 <code>xhigh</code> 单题耗时达 <code>17.3–18.8s</code>，降档后 DFlash-2 接受长度从 <code>~2.1</code> 升至 <code>~3.8+</code>）。</li>
             </ul>
           </div>
         </div>
@@ -2827,8 +2827,8 @@ done
                 <tr>
                   <td><b>驱动与容器基线</b></td>
                   <td>
-                    • <b>vLLM 栈</b>：<code>harbor.sourcefind.cn:5443/hcu/admin/base/vllm:0.28.1-ubuntu22.04-dtk2610-py3.12</code>（DTK 26.10 要求宿主机驱动 <code>rock-6.4.2-V2.1.0+</code>）<br/>
-                    • <b>SGLang 栈</b>：<code>sglang-das 0.5.18-dtk26041</code>（挂载 <code>/opt/hyhal</code>、<code>/dev/kfd</code>、<code>/dev/dri</code>，工具路径 <code>/opt/hyhal/bin/hy-smi</code>）
+                    • <b>vLLM 栈</b>：<code>vllm:0.33.0-ubuntu22.04-dtk2610-py3.12</code> / <code>vllm-plugin-das 0.36.0</code>（兼容 <code>0.28.1-dtk2610</code>；要求宿主机驱动 <code>rock-6.4.2-V2.1.0+</code>，必传 <code>/dev/kfd + /dev/mkfd + /dev/dri</code>，只挂 <code>/opt/hyhal</code> 禁挂宿主机 <code>/opt/dtk</code>）<br/>
+                    • <b>SGLang 栈</b>：<code>sglang0.5.22-ubuntu22.04-dtk2610-py3.12-sf_b075</code> 首选（存量驱动兼容 <code>sglang-das 0.5.18-dtk26041</code>，工具路径 <code>/opt/hyhal/bin/hy-smi</code>）
                   </td>
                 </tr>
                 <tr>
@@ -2840,7 +2840,7 @@ done
                 <tr>
                   <td><b>PLE / N-gram 主机卸载</b></td>
                   <td>
-                    跑 <code>Qwen4-35B-A3B</code>（20.5B 表）或 <code>Qwen3.8-Flash-Next</code>（51B 表）卸载主机内存时：开启 <b>2 MiB 透明大页 (THP)</b>、容器加 <code>--ulimit memlock=-1:-1 --ipc=host</code>（<code>/dev/shm ≥ 32–64Gi</code>），并设 <code>sysctl -w kernel.numa_balancing=0</code>。
+                    <code>Qwen4-35B-A3B</code>（20.5B 表）在 144GB 卡上锁定 <code>--engram-config '{"cpu_offload":false}'</code> <b>全量常驻 HBM3</b>（主机 PLE 内存归零）；仅在跑 <code>Qwen3.8-Flash-Next</code>（51B 表）或极端 1M 上下文卸载主机内存时，才开启 <b>2 MiB 透明大页 (THP)</b>、<code>dp_shared_memory:true</code> 与 <code>/dev/shm ≥ 64Gi</code>。
                   </td>
                 </tr>
                 <tr>
@@ -2937,7 +2937,7 @@ docker run -d --name bw1100-sgl-router \
                 <td><b>Qwen3.6-35B-A3B</b></td>
                 <td>35B / 3B 激活 (≤200B)</td>
                 <td>SGLang <code>0.5.18</code> · <code>2×BW1100</code> · <code>Channel-FP8-w8a8</code> / <code>INT8-w8a8</code> + <code>EAGLE (3/1/4)</code> + <code>fp8_e4m3</code> KV</td>
-                <td>不想承担 <code>Qwen4-35B-A3B</code> 20.5B 静态表主机卸载或超长思维链时的成熟零折腾平替。</td>
+                <td>在暂未升级 <code>DTK 26.10</code>（仍驻 <code>SGLang 0.5.18-dtk26.04</code>）或追求极简无 PLE 架构时的成熟双卡平替。</td>
               </tr>
               <tr>
                 <td><b>Qwen3.5-122B-A10B</b></td>
@@ -3315,28 +3315,30 @@ vllm serve hygon/Qwen3.8-27B-Channel-INT8-w8a8 --tensor-parallel-size 1 \\
         },
         highlight: "本机 500 题统一智力基线锚定模型 (91.2%)！针对 66:1 重预填充与 83.4% 前缀命中真实流量，锁定「HCU vLLM 0.33+/0.36 + SlimQuant INT8 W8A8 + 4×(TP2+EP2) + PLE常驻144G HBM + ReplaySSM + Router 0.55」为唯一最佳方案：每卡 1 个 QSA KV 头零复制、单实例净 KV 高达 164–183GiB (1,660万+ tokens)、主机 PLE 内存归零。",
         pitfall: "锁定方案五大护栏：① 严禁配 TP4（实测仅 12.1 tok/s/卡且复制 KV），亦暂不选未合入 PR#816 的 sglang-das 或未开 iommu=pt 前的 Mooncake PD 分离；② 144GB 卡直接设 engram-config cpu_offload:false 让 20.5B PLE 表常驻显存，立消宿主机 cgroup OOM；③ 开启 chunked-prefill (8192) 与 ReplaySSM，MTP 初设 K=1（实测接受长度≥2.8 再升 3）；④ 优选 SlimQuant INT8 W8A8 而非掉点 -2.44pp 的 RTN-FP8；⑤ 非思考请求传 enable_thinking:false（禁同传冲突 reasoning_effort）并切采样 0.7/0.8/20/1.5，工具调用开 strict:true。",
-        deployCmd: `# 锁定最佳投产方案: 单机 8×144GB 对称 4×(TP2+EP2) + SlimQuant W8A8 + PLE常驻HBM + ReplaySSM + Router 0.55
-# 镜像基线: DCU vLLM 0.33.0-ubuntu22.04-dtk2610-py3.12 (或集成 vllm-plugin-das 0.36.0 镜像)
-export VLLM_USE_MODELSCOPE=true VLLM_ROCM_USE_AITER=1 VLLM_HCU_QSA_BACKEND=boltops
+        deployCmd: `# 锁定 v2.0 最佳投产方案: 双半机合流 4×(TP2+EP2) + 多模态常驻 + SlimQuant W8A8 + PLE驻HBM + ReplaySSM + Router 0.55
+# 镜像基线: DCU vLLM 0.33.0-ubuntu22.04-dtk2610-py3.12 (vllm-plugin-das 0.36.0; 工程包 specs/0101-qwen4-35b-a3b-bw1100-tp2ep2)
+unset TRITON_HIP_CLANG_PATH DCU_VISIBLE_DEVICES http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_USE_MODELSCOPE=false VLLM_SERVER_DEV_MODE=1
+export VLLM_ROCM_USE_AITER=1 VLLM_HCU_QSA_BACKEND=boltops VLLM_USE_RUST_FRONTEND=1
 export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True NCCL_IB_DISABLE=1
 
-# 示例拉起 Inst 0 (NUMA 0 卡0,1 -> :8100；其余卡2,3->:8101, NUMA 1 卡4,5->:8102, 卡6,7->:8103)
-HIP_VISIBLE_DEVICES=0,1 numactl --cpunodebind=0 --membind=0 \\
+# 示例拉起 Inst 0 (NUMA 0 卡0,1 -> :8100；其余卡2,3->:8101, NUMA 1 卡4,5->:8200, 卡6,7->:8201)
+HIP_VISIBLE_DEVICES=0,1 CUDA_VISIBLE_DEVICES=0,1 numactl --cpunodebind=0 --membind=0 \\
   vllm serve /models/Qwen4-35B-A3B-channel-w8a8-slimquant \\
     --served-model-name Qwen4-35B-A3B --host 0.0.0.0 --port 8100 \\
     --trust-remote-code --tokenizer-mode qwen4 \\
     --tensor-parallel-size 2 --enable-expert-parallel \\
     --attention-backend FLASH_ATTN --moe-backend aiter \\
     --kv-cache-dtype fp8_e4m3 --attention-config.indexer_kv_dtype fp8 \\
-    --engram-config '{"cpu_offload":false}' \\
+    --engram-config '{"cpu_offload":false}' --mm-processor-cache-gb 4 \\
     --max-model-len 262144 --max-num-seqs 32 \\
     --enable-chunked-prefill --max-num-batched-tokens 8192 \\
     --gpu-memory-utilization 0.88 --enable-prefix-caching --prefix-match-unit 64 \\
     --async-scheduling --use-replayssm \\
     --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \\
     --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","decode_cudagraph_capture_request_sizes":[1,2,4,8,12,16,24,32]}' \\
-    --speculative-config '{"method":"mtp","num_speculative_tokens":1}'
-# 顶层挂载: python3 -m sglang_router.launch_router --policy cache_aware --cache-threshold 0.55 --balance-abs-threshold 3 --balance-rel-threshold 1.5 --port 8000 --worker-urls http://127.0.0.1:8100 http://127.0.0.1:8101 http://127.0.0.1:8102 http://127.0.0.1:8103`
+    --speculative-config '{"method":"mtp","num_speculative_tokens":1,"index_share_for_mtp_iteration":true}'
+# 顶层离线挂载 (防 sglang#29764 120s 阻塞): HF_HUB_OFFLINE=1 python3 -m sglang_router.launch_router --model-path /models/Qwen4-35B-A3B-channel-w8a8-slimquant --tokenizer-path /models/Qwen4-35B-A3B-channel-w8a8-slimquant --policy cache_aware --cache-threshold 0.55 --balance-abs-threshold 3 --balance-rel-threshold 1.5 --port 8000 --worker-urls http://127.0.0.1:8100 http://127.0.0.1:8101 http://127.0.0.1:8200 http://127.0.0.1:8201`
       },
       {
         id: "glm-47-flash",
@@ -3650,7 +3652,7 @@ vllm serve google/gemma-4-26B-A4B-it \\
         bwWeightFormat: "原生 BF16 主模型 (55.5GiB 含ViT) + Muse-Glimmer-1.5-30B-assistant (5.1GiB DFlash-2) = 60.6GiB；NVFP4/fractional_q4 不可用",
         cards144: 2,
         topo144: "半机黄金单元 (1 NUMA · 4×144G = 2×TP=2 + sglang-router cache_aware)；TP=n_kv=2 零KV复制奇点，整机可合流 4×TP=2 (725.3GiB 净KV)",
-        engineStack: "sglang-das 0.5.18-dtk26.04 离线覆盖 sglang#59492 源码包 (保留海光定制 torch/rccl/aiter)",
+        engineStack: "sglang0.5.22-dtk2610-py3.12 首选 (兼容 0.5.18-dtk26.04) + sglang#59492 & Wave64 P0 离线叠加包",
         specDecode: "DFlash-2 (2.77B草稿头, block=8/16, 整机目标 4900–5690 tok/s)",
         license: "Apache 2.0 (零商业限制)",
         strictOpen: true,
@@ -3667,28 +3669,30 @@ vllm serve google/gemma-4-26B-A4B-it \\
           evTab: "muse",
           badge: "本机自研半机 2×TP=2 离线工程包已就绪",
           metrics: ["单TP2净KV: 181.32 GiB (+50.2%)", "多轮图文TTFT: 快 3.6×–4.0×", "整机4×TP2目标: 4.9k–5.7k tok/s", "严禁开 fp8_e4m3 KV (锁BF16)"],
-          summary: "本机 output/muse-glimmer-15-bw1100-tp2 已完成 SGLang 0.5.18 + PR #59492 离线叠加包与 Wave 1–5 双半机 AB 规范：利用 n_kv=2 几何奇点锁定 TP=2（较 TP1 增 50.2% KV 容量、吞吐高 27%–46%，规避 TP4 2×KV 复制与 #60165 阻塞），并确立 --kv-cache-dtype auto (BF16) 与 mem=0.84 五项生死护栏。"
+          summary: "本机 specs/0101-muse-glimmer-15-bw1100-tp2 已完成 DTK 26.10 (0.5.22-py3.12) / 26.04.1 双栈 + PR #59492 & Wave64 P0 离线叠加包与 Wave 1–5 双半机 AB 规范：利用 n_kv=2 几何奇点锁定 TP=2（较 TP1 增 50.2% KV 容量、吞吐高 27%–46%），并确立 --kv-cache-dtype auto (BF16) 与 mem=0.84 五项生死护栏。"
         },
         highlight: "≤100B 级最强多模态代码 Agent（AA 34.0，Apache 2.0）！虽然未进海光官方现成镜像（故仍列 Tier C 需打补丁），但本机已完成 sglang#59492 离线叠加工程包，在双卡 TP=2 (TP=n_kv=2 理论奇点) 上完整跑通 50 层 ViT 图文视频理解 + DFlash-2 投机加速 + 多轮视觉 RadixCache 双重跳过！",
         pitfall: "本机工程包核验五项生死护栏：① 【极重要】严禁开启 --kv-cache-dtype fp8_e4m3 或 nvfp4（ROCm aiter 在混合 SWA 上开 FP8 KV 会静默输出乱码，必须锁 auto 原生 BF16，启动核验 KV full 12.8M–13.8M + SWA 220K–320K）；② 严禁配 TP=4（n_kv=2 会触发 2× KV 复制令容量暴跌 41% 且撞 #60165）且 TP=2 严禁跨 NUMA 绑卡 (3,4)；③ 必加 --mem-fraction-static 0.84（给 50 层 ViT 留 3.5GiB/卡峰值）、--disable-prefill-cuda-graph (#35437)、--disable-custom-all-reduce (#60165) 与 NCCL_GRAPH_MIXING_SUPPORT=1；④ 停止符仅允许 200001/200008（禁放 <|eom|>）；⑤ 按场景传 reasoning_effort: medium/high（默认 xhigh 本机实测单题达 17–19s）。",
-        deployCmd: `# 本机 muse-glimmer-15-bw1100-tp2 工程包验证: 半机黄金单元 (NUMA 0: 卡0,1 & 卡2,3 = 2×TP=2 + Router)
-# 前置: 在海光 sglang-das:0.5.18 容器无损覆盖 sglang#59492 源码包；严禁传 --language-model-only 或 fp8_e4m3!
-export NCCL_GRAPH_MIXING_SUPPORT=1
-unset USE_DCU_CUSTOM_ALLREDUCE
+        deployCmd: `# 本机 specs/0101-muse-glimmer-15-bw1100-tp2 工程包验证: 半机黄金单元 (NUMA 0: 卡0,1 & 卡2,3 = 2×TP=2 + Router)
+# 前置: DTK 26.10 sglang0.5.22-py3.12 (或 0.5.18-dtk26.04) 离线叠加 sglang#59492 + Wave64 P0 补丁；严禁传 fp8_e4m3!
+unset TRITON_HIP_CLANG_PATH USE_DCU_CUSTOM_ALLREDUCE DCU_VISIBLE_DEVICES http_proxy https_proxy
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TRITON_HIP_USE_ASYNC_COPY=0
+export SGLANG_USE_AITER=0 SGLANG_VIT_MAX_PATCHES=16384 PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
+export NCCL_GRAPH_MIXING_SUPPORT=1 NCCL_IB_DISABLE=1
 
-CUDA_VISIBLE_DEVICES=0,1 numactl --cpunodebind=0 --membind=0 \\
+HIP_VISIBLE_DEVICES=0,1 CUDA_VISIBLE_DEVICES=0,1 numactl --cpunodebind=0 --membind=0 \\
   python3 -m sglang.launch_server \\
-    --model-path <MODEL_DIR>/Muse-Glimmer-1.5-30B \\
-    --tp 2 \\
+    --model-path <MODEL_DIR>/Muse-Glimmer-1.5-30B --served-model-name Muse-Glimmer-1.5-30B --tp 2 \\
     --speculative-algorithm DFLASH \\
     --speculative-draft-model-path <MODEL_DIR>/Muse-Glimmer-1.5-30B-assistant \\
-    --speculative-num-draft-tokens 8 \\
+    --speculative-num-draft-tokens 8 --speculative-draft-attention-backend triton \\
+    --attention-backend triton --mm-attention-backend triton_attn \\
     --reasoning-parser muse --tool-call-parser muse \\
-    --context-length 262144 --mem-fraction-static 0.84 \\
+    --context-length 131072 --mem-fraction-static 0.84 \\
     --kv-cache-dtype auto --chunked-prefill-size 8192 \\
     --max-running-requests 16 --cuda-graph-max-bs 16 \\
-    --disable-custom-all-reduce --disable-prefill-cuda-graph --port 8100
-# 同 Socket 卡 2,3 起 :8101 后挂载 sglang_router.launch_router --policy cache_aware --cache-threshold 0.55`
+    --disable-custom-all-reduce --disable-prefill-cuda-graph --enable-metrics --port 8100
+# 同 Socket 卡 2,3 起 :8101 后离线挂载: HF_HUB_OFFLINE=1 python3 -m sglang_router.launch_router --model-path <MODEL_DIR>/Muse-Glimmer-1.5-30B --tokenizer-path <MODEL_DIR>/Muse-Glimmer-1.5-30B-assistant --policy cache_aware --cache-threshold 0.55 --port 30010 --worker-urls http://127.0.0.1:8100 http://127.0.0.1:8101`
       },
       {
         id: "ling-30-flash-vl",
@@ -3821,8 +3825,8 @@ vllm serve MiniMaxAI/MiniMax-M2 \\
         sourceUrl: "https://recipes.vllm.ai/openai/gpt-oss-120b",
         sourceLabel: "vLLM Recipes (仅含 NVIDIA / MI300+ / Intel XPU)",
         highlight: "Apache 2.0 纯开源且社区已有 BF16 反量化权重，但一旦失去原生 MXFP4 单卡优势，在 BW1100 上用 4 张卡跑一个 AA 仅 23.5 分的旧纯文本模型性价比极低。",
-        pitfall: "① 直接在 gfx938 加载官方 openai/gpt-oss-120b (MXFP4) 会撞上 Marlin/TRTLLM FP4 算子缺失或双倍内存重打包开销；② 切勿照抄 MI300X 的 ROCM_AITER_UNIFIED_ATTN（面向 gfx942/950，非 gfx938）；③ 同等 1–4 卡预算在 BW1100 上选 Qwen4-35B-A3B (1卡) 或 Qwen3.8-Flash-Next (4卡) 全面胜出。",
-        deployCmd: `# Tier C BF16 四卡回退参考 (仅作兼容验证，生产性价比远低于 1卡 Qwen4-35B-A3B)
+        pitfall: "① 直接在 gfx938 加载官方 openai/gpt-oss-120b (MXFP4) 会撞上 Marlin/TRTLLM FP4 算子缺失或双倍内存重打包开销；② 切勿照抄 MI300X 的 ROCM_AITER_UNIFIED_ATTN（面向 gfx942/950，非 gfx938）；③ 同等 2–4 卡预算在 BW1100 上选 Qwen4-35B-A3B (2卡 TP2+EP2) 或 Qwen3.8-Flash-Next (4卡) 全面胜出。",
+        deployCmd: `# Tier C BF16 四卡回退参考 (仅作兼容验证，生产性价比远低于 2卡 TP2+EP2 Qwen4-35B-A3B)
 vllm serve unsloth/gpt-oss-120b-BF16 \\
   --tensor-parallel-size 4 \\
   --dtype bfloat16 \\
@@ -4005,13 +4009,13 @@ vllm serve nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 \\
         sourceUrl: "https://recipes.vllm.ai/mistralai/NemoChonk-Nano-95B-A7B-Preview",
         sourceLabel: "vLLM Recipe (明确标注 NVIDIA-only / v0.37+nightly)",
         highlight: "虽然在 AA v5.0.2 拿下 ≤200B 纸面综合第一 (35.6) 与 82.4% 无幻觉率，但它是 Mistral 与 NVIDIA 深度绑定的低比特产物，现阶段在 BW1100 上属于「零落地可能」的典型纸面陷阱。",
-        pitfall: "三大硬阻断：① 官方未发布 BF16 或标准 FP8 权重，仅提供 MXFP4+MXFP8 混合权重；② 官方 vLLM Recipe 明文写明“covers only NVIDIA hardware (no AMD config)”且需 vLLM 0.37.0+nightly（远超 HCU 现行 0.28.1-dtk2610）；③ 含 $1B 营收商业限制。👉 BW1100 替代方案：低幻觉选 Qwen4-35B-A3B (79.6%, 1卡)，大参数工具编排选 Step 3.7 Flash (AA 33.5, Tier A)。",
+        pitfall: "三大硬阻断：① 官方未发布 BF16 或标准 FP8 权重，仅提供 MXFP4+MXFP8 混合权重；② 官方 vLLM Recipe 明文写明“covers only NVIDIA hardware (no AMD config)”且需 vLLM 0.37.0+nightly（远超 HCU 现行 0.28.1-dtk2610）；③ 含 $1B 营收商业限制。👉 BW1100 替代方案：低幻觉选 Qwen4-35B-A3B (79.6%, 2卡 TP2+EP2 黄金单元)，大参数工具编排选 Step 3.7 Flash (AA 33.5, Tier A)。",
         deployCmd: `# ❌ [TIER D 硬阻断诊断] 该模型当前无法在海光 BW1100 (DTK 26.04 / 26.10) 生产部署！
 # 阻断根因 1: mistralai/NemoChonk-Nano-95B-A7B-Preview 仅发布 MXFP4 + MXFP8 混合张量，无 BF16/FP8 权重
 # 阻断根因 2: 强依赖 NVIDIA 专属 vLLM 0.37.0+nightly (GDP mixer + DSA 稀疏注意力算子)，无 ROCm/HCU 分支
 #
 # ✅ BW1100 平替方案 A (追求 AA 33.5 准旗舰智能 + 工具编排): Step 3.7 Flash (hygon/Step-3.7-Flash-FP8-Channel)
-# ✅ BW1100 平替方案 B (追求 79.6% 高抗幻觉 + 单卡直跑): Qwen4-35B-A3B (hygon/Qwen4-35B-A3B-channel-w8a8-slimquant)`
+# ✅ BW1100 平替方案 B (追求 79.6% 高抗幻觉 + 2卡 TP2+EP2 多模态直跑): Qwen4-35B-A3B (hygon/Qwen4-35B-A3B-channel-w8a8-slimquant)`
       },
       {
         id: "inkling-2-mini",

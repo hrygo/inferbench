@@ -22,7 +22,7 @@
 
 | 模型产线 | 目标引擎与镜像基线 | DTK 26.10 依赖度 | 核心量化收益 | 风险与代价 | ROI 评级与排期裁决 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`Qwen4-35B-A3B`** (`SlimQuant W8A8`, `4×(TP2+EP2)`) | `vLLM 0.33.0-dtk2610-py3.12` / `vllm-plugin-das 0.36.0` | **强阻塞**（`AITER` MoE + `BoltOPs` QSA + `ReplaySSM` 必选） | 单卡吞吐从 `11.6–12.1` 跃升至 **`25–50+ tok/s/card`**（`2.1×–4.1×`），滑窗 `TTFT P95` 从 `119s` 压至 **`< 15s`**，PLE 驻 HBM 根治 67 次主机 OOM | 单机维护重启 `1` 次 | **极高（P0 首批在金丝雀机落地）** |
+| **`Qwen4-35B-A3B`** (`v2.0` 多模态 + `SlimQuant W8A8`, `4×(TP2+EP2)`) | `vLLM 0.33.0-dtk2610-py3.12` / `vllm-plugin-das 0.36.0` | **强阻塞**（`AITER` MoE + `BoltOPs` QSA + `ReplaySSM` 必选） | 线上 `66:1` 重预填充单卡有效产出从 `11.6–12.1` 跃升至 **`45–120+ tok/s/card`**（纯解码稳态峰值 **`300–545 tok/s/card`**），滑窗 `TTFT P95` 从 `119s` 压至 **`< 15s`**，PLE 驻 HBM 根治 67 次主机 OOM | 单机维护重启 `1` 次 | **极高（P0 首批在金丝雀机落地）** |
 | **`GLM-5.3`** (`Channel-INT4 W4A8`, `TP8`) | `vLLM 0.28.1-ubuntu22.04-dtk2610-py3.12` | **强阻塞**（`FLASHMLA_SPARSE` 算子要求 `rock >= 6.4.2`） | 权重体积从 FP8 `704 GiB` 砍半至 **`363 GiB`**，腾出 `262K` 上下文 KV 池，原生支持 `glm47` 解析器 | 可直接复用升级后的金丝雀/次批节点 | **高（P1 随模型上线同步执行）** |
 | **`Muse-Glimmer-1.5-30B`** (`+ViT + DFlash-2`, `2×[2×TP2]`) | `sglang0.5.22-ubuntu22.04-dtk2610-py3.12-sf_b075` + `#59492` 补丁包 | **非阻塞**（`PR #272` 双 DTK 套件已兼容 `26.04.1`） | 命中 BW1100 **`+150%` BF16 GEMM** 优化，50 层 ViT-G/14 编码与 `64K–128K` 冷 Prefill 预计提速 **`25%–45%`**，原生 `py3.12` 零回退债务 | 解码期受 `2.4 TB/s` 带宽限制增幅约 `5%–12%` | **中高（P1 搭金丝雀机顺风车执行双栈 A/B 实测）** |
 | **`DeepSeek-V4.1-Flash-1214`** (`INT4-w4a8-engram`, `TP8·DP8·EP8`) | `sglang:0.5.18-ubuntu22.04-dtk26041-py3.10-sf_b075-dpskv4` | **反向锁定 `26.04.1`**（定制 `LightOp` / `Engram Host Table` 绑定 `0.5.18`） | 容器切 `26.10` 当前为 **零/负收益**（早期 `0.5.22` 存在复读乱码问题） | 停机升级宿主机无现网收益 | **低（P3 专属节点暂缓升级，待海光交付 `dtk2610-dpskv41` 镜像后再跟进）** |
@@ -67,7 +67,7 @@
 | **M1. 宿主机驱动包** | `rock-6.4.2-V2.1.0.run`（及官方配套发布说明 / VBIOS 列表） | `~500 MB–1.5 GB` | 光合开发者社区（`download.sourcefind.cn:65024/6/main/latest`）；入网前生成 `SHA256SUMS` |
 | **M2. 内核编译与兜底 RPM** | ① `kernel-devel-4.19.90-52.60.v2207.ky10.x86_64.rpm` 及 `elfutils-libelf-devel` / `libdrm-devel`<br>② 备选 Kylin V10 SP3 `kernel-*-4.19.90-89.11.v2401.ky10.x86_64.rpm` 全套 | `~300–600 MB` | Kylin V10 官方镜像源提取；确保 `rpm -K` 签名完整，供轨道 A/B 现场零等待切换 |
 | **M3. DTK 26.10 基础容器镜像** | ① **SGLang 底座**：`harbor.sourcefind.cn:5443/hcu/admin/base/custom:sglang0.5.22-ubuntu22.04-dtk2610-py3.12-sf_b075-20261203-2255`<br>② **vLLM 底座（Qwen4 / GLM-5.3）**：`harbor.sourcefind.cn:5443/hcu/admin/base/vllm:0.33.0-ubuntu22.04-dtk2610-py3.12`（或 `0.28.1-ubuntu22.04-dtk2610-py3.12` / `vllm-plugin-das 0.36.0` 构建镜像） | `~25–40 GB / 个` | 先在内网执行 `docker images --digests` 核查是否已由厂商预导；缺失项通过 `docker save` + `sha256sum` 分卷摆渡 |
-| **M4. 离线补丁与审计工具包** | ① 最新版 `InferBench`（含 `PR #278` 海光 S0 驱动/`mkfd` 审计探针）<br>② `muse-glimmer-15-bw1100-tp2-kit.tar.gz`（`PR #272`，`293 MiB`，含 `cp312` 离线 wheel 与 Wave64 P0 补丁） | `~350 MB` | 本机已构建完成并附带 `dist/SHA256SUMS` |
+| **M4. 离线补丁与审计工具包** | ① 最新版 `InferBench`（含 `PR #278` 海光 S0 驱动/`mkfd` 审计探针与 `sglang_rules` / `vllm_rules` 双引擎校验驱动）<br>② `qwen4-35b-a3b-bw1100-tp2ep2-kit.tar.gz`（`PR #277`，含多模态 Gate-0、NVMe 编译缓存与 Wave 1–5 Study 套件）<br>③ `muse-glimmer-15-bw1100-tp2-kit.tar.gz`（`PR #272`，`293 MiB`，含 `cp312` 离线 wheel 与 Wave64 P0 补丁） | `~360 MB` | 本机已构建完成并附带各自 `dist/SHA256SUMS` |
 
 ---
 
@@ -247,7 +247,7 @@ PY
    - `tag_leak_count == 0`、`ufffd_count == 0`、`empty_content_count == 0`、`tool_call_structured_gate` `100%` HTTP 200；
    - 统一 500 题智力评测（`intel-question-bank-500`）总分相对 `DTK 26.04.1` 锚点回退不超过 `0.4%`（`Qwen4-35B-A3B` 准确率 `>= 90.0%`）。
 2. **Gate-B（`DTK 26.10` vs `DTK 26.04.1` 净收益定量核验）**：
-   - **针对 `Qwen4-35B-A3B`（`4×(TP2+EP2)`）**：验证单卡有效吞吐达到 **`>= 25–50+ tok/s/card`**（较旧栈提升 `2×` 以上），滑窗 `TTFT P95 < 15.0 s`，热解码 `TPOT P95 <= 35–45 ms`。
+   - **针对 `Qwen4-35B-A3B v2.0`（多模态常驻 `4×(TP2+EP2)`）**：验证 `66:1` 重预填充线上流量单卡有效产出达到 **`>= 45–120+ tok/s/card`**（纯解码稳态压测峰值 **`300–545 tok/s/card`**），滑窗 `TTFT P95 < 15.0 s`（`64K` 热命中 `< 1.5 s`），热解码 `TPOT P95 <= 35–45 ms`。
    - **针对 `Muse-Glimmer-1.5-30B`（同机或跨机双半机同参 A/B）**：固定相同超参（`TP=2, DRAFT_TOKENS=8, CHUNK_SIZE=8192, MEM_FRAC=0.84`），利用 `rock-6.4.2` 向下兼容特性在同一台 `HG-235` 的 Socket 0 跑 `DTK 26.10` 容器、Socket 1 跑 `DTK 26.04.1` 容器（零机器体质偏差！），执行 `InferBench Study`（`replicates: 3`），量化 `64K/128K` 冷 `TTFT`、4K 多图 ViT 编码耗时与 `goodput_tok_s_per_gpu` 的真实提升百分比。
 3. **Gate-C（30 分钟混合高并发压测 `S4` + 24 小时灰度观察）**：
    - 长稳浸泡期间无显存单调泄漏、无 HIP 流死锁、无 `hymgr` 异常重启。

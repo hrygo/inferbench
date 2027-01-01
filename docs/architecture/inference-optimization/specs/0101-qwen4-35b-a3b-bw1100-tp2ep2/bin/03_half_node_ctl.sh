@@ -61,6 +61,7 @@ Commands:
   stop-a              Gracefully stop Half-Node A router and 2x(TP2+EP2) workers
   stop-b              Gracefully stop Half-Node B router and 2x(TP2+EP2) workers
   stop-all            Stop Half-Node A, Half-Node B, and :8000 production merged router
+  flush-cache         POST /reset_prefix_cache + /reset_mm_cache on all 4 vLLM workers (VLLM_SERVER_DEV_MODE=1) & routers
   inspect-kv          Audit worker logs for FP8 KV token capacity (16M-18.6M), AITER, BoltOPs, PLE cpu_offload, and HIP Graph
   status              Show health, active_profile.json, and listening ports for Half-Node A, B, and Merged Pool
 EOF
@@ -138,6 +139,23 @@ case "$CMD" in
       kill "$(cat "${KIT_ROOT}/logs_prod_merge/router.pid")" 2>/dev/null || true
       rm -f "${KIT_ROOT}/logs_prod_merge/router.pid"
     fi
+    ;;
+  flush-cache)
+    for item in "${HALF_A_HOST}:${HALF_A_BASE_PORT}" \
+                "${HALF_A_HOST}:$((HALF_A_BASE_PORT + 1))" \
+                "${HALF_B_HOST}:${HALF_B_BASE_PORT}" \
+                "${HALF_B_HOST}:$((HALF_B_BASE_PORT + 1))"; do
+      for api_path in "/reset_prefix_cache" "/reset_mm_cache"; do
+        echo -n "[flush] ${item}${api_path} -> "
+        curl -fsS --noproxy '*' -X POST "${LOCAL_SCHEME}://${item}${api_path}" || echo "unsupported/unreachable"
+        echo ""
+      done
+    done
+    for r_item in "${HALF_A_HOST}:${HALF_A_ROUTER_PORT}" "${HALF_B_HOST}:${HALF_B_ROUTER_PORT}"; do
+      echo -n "[flush] router ${r_item}/flush_cache -> "
+      curl -fsS --noproxy '*' -X POST "${LOCAL_SCHEME}://${r_item}/flush_cache" || echo "skipped"
+      echo ""
+    done
     ;;
   inspect-kv)
     for tag in A B; do

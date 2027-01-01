@@ -16,8 +16,18 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
+for cand in root.resolve().parents:
+    if (cand / "inferbench" / "__init__.py").is_file():
+        sys.path.insert(0, str(cand))
+        break
+try:
+    from inferbench.domain.policies import scan_text_for_secrets
+except Exception:
+    scan_text_for_secrets = None
+
 # Allow 127.0.0.1, 0.0.0.0, and RFC 5737 TEST-NET-1/2/3; block private LAN literals 10.x / 172.16-31.x / 192.168.x
 lan_ip_re = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b")
+secret_fallback_re = re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----)")
 
 checked = 0
 for p in sorted(root.rglob("*")):
@@ -51,6 +61,12 @@ for p in sorted(root.rglob("*")):
     m = lan_ip_re.search(txt)
     if m:
         raise SystemExit(f"Private LAN IP literal {m.group(0)} found in {rel}")
+    if scan_text_for_secrets is not None:
+        hits = scan_text_for_secrets(txt)
+        if hits:
+            raise SystemExit(f"Secret pattern {hits} detected in {rel}")
+    elif secret_fallback_re.search(txt):
+        raise SystemExit(f"Secret token/private-key pattern detected in {rel}")
     checked += 1
 
 print(f"[pack] Security & encoding audit PASSED across {checked} files.")

@@ -22,6 +22,7 @@ from inferbench.adapters.analysis.comparability_guard import compute_hardware_cl
 from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 from inferbench.adapters.collectors.arm_preflight import ArmPreflight
 from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
+from inferbench.adapters.engines.vllm_rules import VLLMValidationRule
 from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
 from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
@@ -298,7 +299,9 @@ class ControlPlaneService:
         )
         self.study_repo = StudySqliteRepo(self.repo)
         self.study_comparator = MultiArmComparator()
-        self.study_validator = StudyValidator({"sglang": SGLangValidationRule()})
+        self.study_validator = StudyValidator(
+            {"sglang": SGLangValidationRule(), "vllm": VLLMValidationRule()}
+        )
         self.study_runner = study_runner if study_runner is not None else ExperimentStudyRunner(
             self.study_repo, plan=self.plan_experiment, confirm=self.confirm_experiment_async, get_job=self.get_job,
             list_jobs=lambda: self.repo.list_jobs(),

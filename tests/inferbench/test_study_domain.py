@@ -119,6 +119,91 @@ def test_sglang_dflash_uses_request_batch_cuda_graph_and_draft_token_normalizati
     assert "speculative_block_size" not in cleared and "speculative_num_draft_tokens" not in cleared
 
 
+def test_vllm_static_rules_and_runtime_driver_cache_reset():
+    from inferbench.adapters.engines.vllm_rules import (
+        VLLMRuntimeDriver,
+        VLLMValidationRule,
+        merge_vllm_effective_params,
+        normalize_vllm_server_info,
+    )
+    from inferbench.ports.engine_rule_pack import EngineRuntimeDriver, EngineValidationRule
+
+    rule = VLLMValidationRule()
+    assert isinstance(rule, EngineValidationRule)
+    norm = normalize_vllm_server_info(
+        {
+            "tp_size": 2,
+            "speculative_config": '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}',
+            "engram_config": '{"cpu_offload":false}',
+            "compilation_config": '{"decode_cudagraph_capture_request_sizes":[1,2,4,8,16,32]}',
+        }
+    )
+    assert norm["tensor_parallel_size"] == 2
+    assert norm["num_speculative_tokens"] == 3 and norm["index_share_for_mtp_iteration"] is True
+    assert norm["ple_cpu_offload"] is False
+    assert norm["decode_cudagraph_capture_request_sizes"] == [1, 2, 4, 8, 16, 32]
+
+    qwen4_ok = rule.validate_static(
+        {
+            "tensor_parallel_size": 2,
+            "enable_expert_parallel": True,
+            "num_speculative_tokens": 3,
+            "max_num_seqs": 32,
+            "max_num_batched_tokens": 8192,
+            "gpu_memory_utilization": 0.88,
+            "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8, 12, 16, 24, 32],
+        },
+        {"use_replayssm": True, "ple_cpu_offload": False, "num_key_value_heads": 2},
+    )
+    assert qwen4_ok == []
+
+    bad = rule.validate_static(
+        {
+            "tensor_parallel_size": 4,
+            "num_speculative_tokens": 3,
+            "max_num_seqs": 48,
+            "gpu_memory_utilization": 1.2,
+            "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8, 16, 32],
+        },
+        {"use_replayssm": False, "ple_cpu_offload": True, "num_key_value_heads": 2},
+    )
+    codes = {f.code for f in bad}
+    assert {
+        "INVALID_NUMERIC_PARAM",
+        "CUDA_GRAPH_SLOT_EXCEEDED",
+        "VLLM_KV_HEAD_REPLICATION",
+        "VLLM_MTP_WITHOUT_REPLAYSSM",
+        "VLLM_PLE_CPU_OFFLOAD_WARN",
+    } <= codes
+
+    cleared = merge_vllm_effective_params({"num_speculative_tokens": 0}, norm)
+    assert cleared["num_speculative_tokens"] == 0 and "index_share_for_mtp_iteration" not in cleared
+
+    scheme = "http"
+    worker_ep = f"{scheme}://127.0.0.1:8100"
+    router_ep = f"{scheme}://127.0.0.1:30010"
+    called_urls: list[str] = []
+
+    def fake_req(method: str, url: str, payload: object = None):
+        called_urls.append(f"{method} {url}")
+        if url.endswith("/v1/models"):
+            return 200, {"object": "list", "data": [{"id": "Qwen4-35B-A3B"}]}
+        return 200, {}
+
+    drv = VLLMRuntimeDriver(request_fn=fake_req)
+    assert isinstance(drv, EngineRuntimeDriver)
+    fp = drv.probe_fingerprint(worker_ep, topology_info={"cli_params": {"tp_size": 2}})
+    assert fp["_reachable"] is True and fp["tensor_parallel_size"] == 2 and fp["model_id"] == "Qwen4-35B-A3B"
+    flushed = drv.flush_and_verify_cache(worker_ep)
+    assert flushed.passed is True and "/reset_mm_cache" in flushed.detail
+    assert f"POST {worker_ep}/reset_prefix_cache" in called_urls
+    assert f"POST {worker_ep}/reset_mm_cache" in called_urls
+    unsupported = VLLMRuntimeDriver(request_fn=lambda *_: (404, {})).flush_and_verify_cache(router_ep)
+    assert unsupported.passed is True and unsupported.code == "CACHE_CLEANUP_UNSUPPORTED"
+    failed = VLLMRuntimeDriver(request_fn=lambda *_: (500, {})).flush_and_verify_cache(worker_ep)
+    assert failed.passed is False and failed.code == "CACHE_NOT_FLUSHED"
+
+
 def test_pareto_frontier_ties_none_ghost_and_hollow():
     axes = [ParetoAxisSpec("goodput", "maximize"), ParetoAxisSpec("tpot", "minimize")]
     pts = [

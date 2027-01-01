@@ -284,13 +284,28 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         verdict = "FAIL"
 
     by_dim: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "passed": 0})
+    by_difficulty: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "passed": 0})
+    by_grader: dict[str, dict[str, int]] = defaultdict(lambda: {"total": 0, "passed": 0})
     for row in rows:
-        key = str(row.get("dimension") or "unknown")
-        by_dim[key]["total"] += 1
-        by_dim[key]["passed"] += int(bool(row.get("passed")))
+        is_passed = int(bool(row.get("passed")))
+        for bucket, key in (
+            (by_dim, str(row.get("dimension") or "unknown")),
+            (by_difficulty, str(row.get("difficulty") or "unknown")),
+            (by_grader, str(row.get("grader_type") or "unknown")),
+        ):
+            bucket[key]["total"] += 1
+            bucket[key]["passed"] += is_passed
+
+    def with_rates(buckets: dict[str, dict[str, int]]) -> dict[str, dict[str, Any]]:
+        return {
+            k: {**v, "pass_rate": round(v["passed"] / v["total"], 4) if v["total"] else None}
+            for k, v in sorted(buckets.items())
+        }
 
     elapsed = [float(r.get("elapsed_sec") or 0.0) for r in rows]
+    prompt_tokens = [int(r.get("prompt_tokens") or 0) for r in rows]
     completion_tokens = [int(r.get("completion_tokens") or 0) for r in rows]
+    reasoning_tokens = [int(r.get("reasoning_tokens") or 0) for r in rows]
     return {
         "total": total,
         "passed": passed,
@@ -302,14 +317,16 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "empty_content_count": empty_content_count,
         "think_tag_leak_count": think_tag_leak_count,
         "truncated_count": truncated_count,
-        "dimensions": {
-            k: {**v, "pass_rate": round(v["passed"] / v["total"], 4) if v["total"] else None}
-            for k, v in sorted(by_dim.items())
-        },
+        "dimensions": with_rates(by_dim),
+        "difficulty_breakdown": with_rates(by_difficulty),
+        "graders": with_rates(by_grader),
         "metrics": {
             "wall_sec": round(sum(elapsed), 2),
             "latency_sec_p50": round(percentile(elapsed, 50) or 0.0, 2),
             "latency_sec_p95": round(percentile(elapsed, 95) or 0.0, 2),
+            "prompt_tokens_sum": sum(prompt_tokens),
+            "completion_tokens_sum": sum(completion_tokens),
+            "reasoning_tokens_sum": sum(reasoning_tokens),
             "avg_completion_tokens": round(statistics.mean(completion_tokens), 2) if completion_tokens else 0.0,
         },
     }
@@ -326,6 +343,8 @@ def main() -> int:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--enable-thinking", action="store_true", default=True, help="Keep Qwen4 thinking enabled (default True)")
     parser.add_argument("--disable-thinking", action="store_true", help="Explicitly test non-thinking mode")
+    parser.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature (default 0.0 deterministic; overridden by --official-sampling)")
+    parser.add_argument("--official-sampling", action="store_true", help="Use Qwen4 dual-mode sampling (thinking: 1.0/0.95/20; non-thinking: 0.7/0.80/20/presence_penalty=1.5)")
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
@@ -373,7 +392,13 @@ def main() -> int:
             payload = dict(req.payload)
             payload["model"] = args.model
             payload["max_tokens"] = args.max_tokens
-            payload["temperature"] = 0.0
+            if args.official_sampling:
+                if thinking_on:
+                    payload.update({"temperature": 1.0, "top_p": 0.95, "top_k": 20, "presence_penalty": 0.0})
+                else:
+                    payload.update({"temperature": 0.7, "top_p": 0.80, "top_k": 20, "presence_penalty": 1.5})
+            else:
+                payload["temperature"] = args.temperature
             payload["stream"] = True
             payload["stream_options"] = {"include_usage": True}
             payload["seed"] = args.seed
@@ -386,17 +411,24 @@ def main() -> int:
             with scorer_lock:
                 scored = scorer.score_intel_records([record], source_sha256=digest, suffix=f"{args.model}:{case_id}")
             usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+            details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
             row = {
                 "case_id": case_id,
                 "dimension": str(extra.get("dimension") or ""),
+                "category": str(extra.get("category") or ""),
+                "difficulty": str(extra.get("difficulty") or ""),
+                "grader_type": str(extra.get("grader_type") or ""),
                 "passed": int(scored.get("passed_count") or 0),
                 "http_ok": int(scored.get("http_ok_count") or 0),
                 "empty_content": int(scored.get("empty_content_count") or 0),
                 "think_tag_leak": int(scored.get("think_tag_leak_count") or 0),
                 "truncated": int(scored.get("truncated_count") or 0),
                 "http_status": int(result.get("status") or 0),
+                "finish_reason": str(result.get("finish_reason") or ""),
                 "elapsed_sec": round(elapsed, 3),
+                "prompt_tokens": int(usage.get("prompt_tokens") or 0),
                 "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "reasoning_tokens": int(details.get("reasoning_tokens") or 0),
             }
             append_checkpoint(checkpoint_path, row, ckpt_lock)
             return row
@@ -447,7 +479,17 @@ def main() -> int:
         "models": {args.slug: summary},
     }
     (out_dir / "summary.json").write_text(json.dumps(report_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[{args.slug}] saved {out_dir / 'summary.json'} (pass_rate={cur_rate:.4f}, gate_ok={gate_ok})", flush=True)
+    eff_temp = (1.0 if thinking_on else 0.7) if args.official_sampling else args.temperature
+    md_lines = [
+        f"# BW1100 HCU vLLM 500 题智力防降智门禁报告 (`{args.slug}`)",
+        "",
+        f"- 端点：`{base_url}` | 模型：`{args.model}` | `enable_thinking={thinking_on}` | `temperature={eff_temp}` | `max_tokens={args.max_tokens}`",
+        f"- 完成题数：`{summary['total']}/{QUESTION_COUNT}` | 通过：`{summary['passed']}` (`{cur_rate * 100:.1f}%`) | 判定：`{summary['verdict']}`",
+        f"- 标签泄漏：`{summary['think_tag_leak_count']}` | 空回答：`{summary['empty_content_count']}` | 截断：`{summary['truncated_count']}`",
+        f"- 防退化门禁：`Δ = {delta * 100:+.2f}%` (底线 `{QWEN4_P0_FLOOR_PASS_RATE * 100:.1f}%`) -> **{'PASS' if gate_ok else 'FAIL'}**",
+    ]
+    (out_dir / "report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    print(f"[{args.slug}] saved {out_dir / 'summary.json'} and {out_dir / 'report.md'} (pass_rate={cur_rate:.4f}, gate_ok={gate_ok})", flush=True)
     return 0 if gate_ok else 1
 
 

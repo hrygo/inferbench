@@ -18,7 +18,10 @@ from inferbench.domain.study import (
 )
 from inferbench.domain.wave_rules import validate_parent_refs, validate_spawn_rules
 
-LINKED_PARAM_PAIRS: tuple[frozenset[str], ...] = (frozenset({"max_running_requests", "cuda_graph_max_bs"}),)
+LINKED_PARAM_PAIRS: tuple[frozenset[str], ...] = (
+    frozenset({"max_running_requests", "cuda_graph_max_bs"}),
+    frozenset({"max_num_seqs", "decode_cudagraph_capture_request_sizes"}),
+)
 
 
 @dataclass
