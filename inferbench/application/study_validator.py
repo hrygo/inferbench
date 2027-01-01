@@ -93,15 +93,72 @@ class StudyValidator:
         strict: bool,
         known_service_ids: set[str] | frozenset[str] | None,
     ) -> None:
+        from inferbench.application.atom_catalog import _validate_override_fields
         from inferbench.domain.atom_registry import ATOM_DECLARATIONS
+        from inferbench.domain.execution_policy import ExecutionPolicy
 
         emit = self._err if strict else self._warn
-        for atom_id in study.suite_spec.atoms or ():
-            key = str(atom_id or "").strip()
+        suite_atoms = [str(a or "").strip() for a in (study.suite_spec.atoms or ())]
+        suite_atom_set = {a for a in suite_atoms if a}
+        for key in suite_atoms:
             if key == "env_probe":
                 emit(out, "INVALID_SUITE_ATOM", "env_probe is a preflight diagnostic and cannot be a Study workload atom")
             elif key and key != "cache_cleanup" and key not in ATOM_DECLARATIONS:
                 emit(out, "UNKNOWN_SUITE_ATOM", f"unknown benchmark atom: {key}")
+        raw_overrides = getattr(study.suite_spec, "atom_overrides", None) or {}
+        if raw_overrides:
+            for ov_key, ov_val in raw_overrides.items():
+                base_aid = str(ov_key).split(".", 1)[0]
+                if base_aid not in suite_atom_set:
+                    self._err(out, "UNKNOWN_OVERRIDE_ATOM", f"atom_overrides target {ov_key!r} is not in suite_spec.atoms")
+                    continue
+                if isinstance(ov_val, Mapping):
+                    ov_warnings: list[str] = []
+                    try:
+                        _validate_override_fields(str(ov_key), ov_val, strict=True, warnings_out=ov_warnings)
+                    except ValueError as exc:
+                        self._err(out, "INVALID_ATOM_OVERRIDE", str(exc))
+                    for msg in ov_warnings:
+                        self._warn(out, "ATOM_OVERRIDE_WARN", msg)
+        raw_ep = getattr(study.suite_spec, "execution_policy", None) or {}
+        if raw_ep:
+            try:
+                ExecutionPolicy.from_mapping(dict(raw_ep), strict=True)
+            except ValueError as exc:
+                self._err(out, "INVALID_EXECUTION_POLICY", str(exc))
+        scoring_pol = getattr(study, "scoring_policy", None)
+        if scoring_pol is not None:
+            for sw_atom in scoring_pol.stage_weights:
+                if sw_atom not in suite_atom_set:
+                    self._warn(
+                        out,
+                        "SCORING_WEIGHT_UNKNOWN_ATOM",
+                        f"scoring_policy.stage_weights references atom {sw_atom!r} not in suite_spec.atoms",
+                    )
+            ctx_ov = raw_overrides.get("context_length_ladder") if isinstance(raw_overrides, Mapping) else None
+            has_long_ctx = False
+            if isinstance(ctx_ov, Mapping):
+                stages_ov = ctx_ov.get("stages")
+                if isinstance(stages_ov, (list, tuple)):
+                    has_long_ctx = any(
+                        isinstance(st, Mapping) and int(st.get("prompt_tokens") or 0) >= 65536
+                        for st in stages_ov
+                    )
+                ctx_lens = ctx_ov.get("context_lengths")
+                if not has_long_ctx and isinstance(ctx_lens, (list, tuple)):
+                    has_long_ctx = any(int(v or 0) >= 65536 for v in ctx_lens)
+            ttft_dim = next((d for d in scoring_pol.dimensions if d.metric == "ttft_p95_ms"), None)
+            ttft_green = (
+                ttft_dim.slo_band.green
+                if (ttft_dim is not None and ttft_dim.slo_band is not None and ttft_dim.slo_band.enforcement != "diagnostic")
+                else scoring_pol.goodput_slo_ttft_p95_ms
+            )
+            if has_long_ctx and ttft_green is not None and float(ttft_green) <= 2000.0:
+                self._warn(
+                    out,
+                    "SLO_TTFT_TIGHT_FOR_LONG_CTX",
+                    "context_length_ladder includes >=64K prompt_tokens while scoring_policy TTFT green <= 2000ms",
+                )
         # Require non-empty and known service_id on bound/strict specs.
         seen_by_service: dict[str, list[StudyArm]] = {}
         for arm in arms:

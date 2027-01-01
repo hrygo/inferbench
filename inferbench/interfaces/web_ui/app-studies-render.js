@@ -23,6 +23,8 @@
     INCOMPARABLE: "不可比", PENDING: "待判定",
     SINGLE_WINNER: "单一胜出", DUAL_POOL_COMPLEMENTARY: "双池互补",
     INCONCLUSIVE: "结论未决",
+    CLEAR_WINNER: "明确胜出", TRADEOFF_WINNER: "权衡胜出",
+    EXPLORATORY_LEAD: "探索性领先", EQUIVALENT: "性能持平", NO_VIABLE_CANDIDATE: "无合格候选",
   };
   const GATE_KIND_LABELS = {
     arm_switch: "同服务切臂核验", wave_approval: "波次审批门禁",
@@ -36,6 +38,7 @@
     paired_replicate_bootstrap: "跨轮 Bootstrap 95% CI",
     replicate_bootstrap_95: "Bootstrap 95% CI", replicate_minmax_2: "双次极差区间",
     single_run_point: "单次点估计",
+    HIGH: "高置信", MEDIUM: "中置信", EXPLORATORY: "探索性 (n=1)", UNTRUSTED: "不可采信",
   };
   const WAIVER_OPTIONS = [
     ["COMPARABILITY_SUITE_MISMATCH", "评测集不一致豁免 (COMPARABILITY_SUITE_MISMATCH)"],
@@ -441,6 +444,10 @@
 
   function renderStudyL1BannerHtml(card, study, opts) {
     if (!card || !(card.rows || []).length) return "";
+    const scApi = globalScope.InferBenchStudyScoring;
+    if (scApi && scApi.isV2Card(card) && ((scApi.getActiveSimCard && scApi.getActiveSimCard() && !((opts || {}).readonlyMirror)) || (card.scoring_policy && card.scoring_policy.mode === "weighted_utility"))) {
+      return scApi.renderScorecardV2HeroHtml(card, study, opts);
+    }
     const rows = card.rows || [];
     const baseId = card.baseline_arm_id || (rows[0] && rows[0].arm_id);
     const base = rows.find((r) => r.arm_id === baseId) || rows[0];
@@ -501,7 +508,12 @@
 
   function renderStudyScorecardHtml(card, opts) {
     if (!card) return '<p class="study-muted">点击“重新计算记分卡”汇总各方案臂的吞吐、延迟与门禁结论。</p>';
-    const rowsList = card.rows || [];
+    const scApi = globalScope.InferBenchStudyScoring;
+    const activeCard = (!((opts || {}).readonlyMirror) && scApi && scApi.getActiveSimCard && scApi.getActiveSimCard()) || card;
+    if (scApi && scApi.isV2Card(activeCard) && activeCard.scoring_policy && activeCard.scoring_policy.mode === "weighted_utility") {
+      return scApi.renderScorecardV2TableHtml(card, opts);
+    }
+    const rowsList = activeCard.rows || [];
     const effGp = (r) => {
       const m = r.metrics || {};
       if (m.goodput_tok_s_per_gpu != null && Number.isFinite(Number(m.goodput_tok_s_per_gpu))) return [Number(m.goodput_tok_s_per_gpu), ""];
@@ -509,8 +521,8 @@
       return [NaN, ""];
     };
     const maxGp = Math.max(0, ...rowsList.map((r) => { const [v] = effGp(r); return Number.isFinite(v) ? v : 0; }));
-    const breakdown = Array.isArray(card.per_atom_breakdown) ? card.per_atom_breakdown : [];
-    const baseRow = rowsList.find((r) => r.arm_id === card.baseline_arm_id) || rowsList[0];
+    const breakdown = Array.isArray(activeCard.per_atom_breakdown) ? activeCard.per_atom_breakdown : [];
+    const baseRow = rowsList.find((r) => r.arm_id === activeCard.baseline_arm_id) || rowsList[0];
     const [baseGp] = baseRow ? effGp(baseRow) : [NaN];
     const rowsHtml = rowsList.map((row) => {
       const m = row.metrics || {};
@@ -560,13 +572,13 @@
         '<td>' + gpHtml + '</td><td class="study-num">' + studyEsc(ttft) + '</td><td class="study-num">' + studyEsc(tpotTxt) + '</td>' +
         '<td class="study-num">' + studyEsc(deltaTxt) + '</td><td><span class="study-ci-pill" title="' + studyEsc(ciTip) + '">' + studyEsc(ciTxt) + '</span></td><td>' + studyEsc(gateTxt) + '</td></tr>' + detRow;
     }).join("");
-    const baseLabel = (baseRow && (baseRow.label || baseRow.arm_id)) || card.baseline_arm_id || "—";
-    const statTied = card.verdict_detail && Array.isArray(card.verdict_detail.stat_tied) ? card.verdict_detail.stat_tied : [];
-    const finalVLabel = (card.final_verdict === "INCONCLUSIVE" && statTied.length)
+    const baseLabel = (baseRow && (baseRow.label || baseRow.arm_id)) || activeCard.baseline_arm_id || "—";
+    const statTied = activeCard.verdict_detail && Array.isArray(activeCard.verdict_detail.stat_tied) ? activeCard.verdict_detail.stat_tied : [];
+    const finalVLabel = (activeCard.final_verdict === "INCONCLUSIVE" && statTied.length)
       ? "性能持平（无统计显著差异）"
-      : (STUDY_VERDICT_LABELS[card.final_verdict || "PENDING"] || card.final_verdict);
-    const ciLabel = STUDY_CI_LABELS[card.ci_status || "not_available"] || card.ci_status;
-    const rawWarns = Array.isArray(card.comparability) ? card.comparability : (Array.isArray(card.warnings) ? card.warnings : ((card.verdict_detail && Array.isArray(card.verdict_detail.warnings)) ? card.verdict_detail.warnings : []));
+      : (STUDY_VERDICT_LABELS[activeCard.final_verdict || "PENDING"] || activeCard.final_verdict);
+    const ciLabel = STUDY_CI_LABELS[activeCard.ci_status || "not_available"] || activeCard.ci_status;
+    const rawWarns = Array.isArray(activeCard.comparability) ? activeCard.comparability : (Array.isArray(activeCard.warnings) ? activeCard.warnings : ((activeCard.verdict_detail && Array.isArray(activeCard.verdict_detail.warnings)) ? activeCard.verdict_detail.warnings : []));
     const coldWarns = rawWarns.filter((w) => w && String(w.code || "") === "COLD_STATE_UNVERIFIED_EXCLUDED");
     const armLabelMap = {};
     rowsList.forEach((r) => { if (r && r.arm_id) armLabelMap[r.arm_id] = r.label || r.arm_id; });
@@ -589,6 +601,31 @@
     return head.map(row).join("") + (rest.length ? ('<details class="ui-disclosure-more"><summary>展开其余 ' + rest.length + ' 条历史事件</summary>' + rest.map(row).join("") + '</details>') : "");
   }
 
+  function renderStudyContractSummaryHtml(study) {
+    if (!study || typeof study !== "object") return "";
+    const suite = study.suite_spec && typeof study.suite_spec === "object" ? study.suite_spec : {};
+    const ov = suite.atom_overrides && typeof suite.atom_overrides === "object" ? suite.atom_overrides : {};
+    const ovKeys = Object.keys(ov);
+    const sp = study.scoring_policy && typeof study.scoring_policy === "object" ? study.scoring_policy : null;
+    const spHas = Boolean(sp && (sp.preset_id || sp.mode || (sp.weights && Object.keys(sp.weights).length) || (sp.slo_targets && Object.keys(sp.slo_targets).length) || sp.ttft_p95_green_ms || sp.tpot_p95_green_ms));
+    const nonDefaultRun = (suite.intensity && suite.intensity !== "standard") || (suite.engine && suite.engine !== "auto") || (suite.load_mode && suite.load_mode !== "remote") || (suite.scoring_metric_basis && suite.scoring_metric_basis !== "full_span");
+    if (!ovKeys.length && !nonDefaultRun && !spHas) return "";
+    const parts = [];
+    if (suite.intensity && suite.intensity !== "standard") parts.push('<span class="study-contract-chip">强度 <code>' + studyEsc(suite.intensity) + '</code></span>');
+    if (suite.engine && suite.engine !== "auto") parts.push('<span class="study-contract-chip">引擎 <code>' + studyEsc(suite.engine) + '</code></span>');
+    if (suite.load_mode && suite.load_mode !== "remote") parts.push('<span class="study-contract-chip">发压 <code>' + studyEsc(suite.load_mode) + '</code></span>');
+    if (suite.scoring_metric_basis && suite.scoring_metric_basis !== "full_span") parts.push('<span class="study-contract-chip">口径 <code>' + studyEsc(suite.scoring_metric_basis) + '</code></span>');
+    if (ovKeys.length) parts.push('<span class="study-contract-chip is-accent">负载调优 <strong>' + ovKeys.length + ' 项</strong> <small>(' + studyEsc(ovKeys.slice(0, 3).join(", ")) + (ovKeys.length > 3 ? "…" : "") + ')</small></span>');
+    if (spHas) {
+      const pLbl = sp.preset_id ? String(sp.preset_id) : "custom";
+      const modeLbl = sp.mode === "strict_pareto" ? "帕累托" : (sp.guardrail_violation_mode === "soft_penalty" ? "软扣分" : "效用打分");
+      const shaRaw = study.scoring_policy_sha256 || sp.policy_sha256 || "";
+      const sha = shaRaw ? String(shaRaw).slice(0, 10) + "…" : "";
+      parts.push('<span class="study-contract-chip is-ok">打分策略 <code>' + studyEsc(pLbl) + '</code> · ' + studyEsc(modeLbl) + (sha ? (' · <code translate="no">' + studyEsc(sha) + '</code>') : '') + '</span>');
+    }
+    return '<span class="study-contract-lbl">配置契约摘要</span><div class="study-contract-chips">' + parts.join("") + '</div>';
+  }
+
   function getStudyGuidance(study) {
     const st = String(study.status || "DRAFT").toUpperCase();
     if (st === "WAITING_GATE") {
@@ -604,7 +641,7 @@
     studyEsc, studyStatusMeta, studyField, studyStepperStates,
     renderStudyListHtml, renderStudyStepperHtml, renderStudyCtaBarHtml, renderStudyPausedBannerHtml,
     renderPreflightChecksHtml, renderStudyGateHtml, renderStudyTracksHtml, renderStudyL1BannerHtml,
-    renderStudyScorecardHtml, renderStudyEventsHtml, getStudyGuidance,
+    renderStudyScorecardHtml, renderStudyEventsHtml, renderStudyContractSummaryHtml, getStudyGuidance,
     renderStudyLiveMissionHtml, formatStudyElapsed, formatTrackName,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

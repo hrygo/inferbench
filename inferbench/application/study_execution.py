@@ -114,17 +114,22 @@ class ExperimentStudyRunner:
         return False
 
     def _build_compose_kwargs(self, study: Any, arm: StudyArm) -> dict[str, Any]:
+        from inferbench.domain.study_suite_overrides import thaw_json_value
+
         suite = study.suite_spec
         subset = arm.role == ArmRole.QUALITY_ANCHOR and bool(arm.lightweight_atoms)
         atom_ids = list(arm.lightweight_atoms) if subset else list(suite.atoms)
         has_cold = self._suite_has_cold_stage(atom_ids)
         invariants = dict(study.common_invariants or {})
-        load_mode = str(invariants.get("load_mode") or "remote")
-        exec_policy: dict[str, Any] = {
-            "ignore_eos": bool(suite.ignore_eos_perf),
-            "warmup_requests": int(suite.warmup_requests),
-            "seed": int(suite.prompt_seed),
-        }
+        suite_load_mode = str(getattr(suite, "load_mode", "remote") or "remote")
+        load_mode = suite_load_mode if suite_load_mode != "remote" else str(invariants.get("load_mode") or "remote")
+        engine = str(getattr(suite, "engine", "auto") or "auto")
+        intensity = str(getattr(suite, "intensity", "standard") or "standard")
+        suite_ep = thaw_json_value(getattr(suite, "execution_policy", None) or {})
+        exec_policy: dict[str, Any] = dict(suite_ep) if isinstance(suite_ep, Mapping) else {}
+        exec_policy.setdefault("ignore_eos", bool(suite.ignore_eos_perf))
+        exec_policy.setdefault("warmup_requests", int(suite.warmup_requests))
+        exec_policy.setdefault("seed", int(suite.prompt_seed))
         _SUITE_CONTROLLED_KEYS = frozenset(
             {
                 "steady_state_window_mode",
@@ -140,14 +145,14 @@ class ExperimentStudyRunner:
         )
         for k, v in invariants.items():
             sk = str(k)
-            if sk in _SUITE_CONTROLLED_KEYS:
+            if sk in _SUITE_CONTROLLED_KEYS or sk in exec_policy:
                 continue
             if (
                 sk in {"enable_soak_checkpoint", "chars_per_token_override"}
                 or sk.startswith(("cache_cleanup_", "open_loop_"))
             ):
                 exec_policy[sk] = v
-        if "cache_cleanup_enabled" in invariants:
+        if "cache_cleanup_enabled" in invariants and "cache_cleanup_mode" not in suite_ep:
             raw_cc = invariants.get("cache_cleanup_enabled")
             cc_enabled = raw_cc if isinstance(raw_cc, bool) else str(raw_cc).strip().lower() in ("1", "true", "yes", "on")
             if cc_enabled:
@@ -182,27 +187,39 @@ class ExperimentStudyRunner:
         if growth_mode != "fixed_budget":
             exec_policy["context_growth_mode"] = growth_mode
         overrides: dict[str, dict[str, Any]] = {}
+        atom_id_set = set(atom_ids)
+        raw_atom_ov = thaw_json_value(getattr(suite, "atom_overrides", None) or {})
+        if isinstance(raw_atom_ov, Mapping):
+            for ov_key, ov_val in raw_atom_ov.items():
+                base_aid = str(ov_key).split(".", 1)[0]
+                if base_aid in atom_id_set and isinstance(ov_val, Mapping):
+                    overrides[str(ov_key)] = dict(ov_val)
         from inferbench.domain.atom_registry import ATOM_DECLARATIONS
 
         for aid in atom_ids:
-            ov: dict[str, Any] = {}
-            if aid in suite.max_tokens_by_atom:
-                ov["max_tokens"] = int(suite.max_tokens_by_atom[aid])
-            if aid in suite.rounds_by_atom:
-                decl = ATOM_DECLARATIONS.get(aid)
-                is_multiturn = decl is not None and ("multiturn" in aid or "session" in aid or "conversation" in str(getattr(decl, "profile", "")))
-                if is_multiturn:
-                    ov.setdefault("extra_params", {})["turns_per_user"] = int(suite.rounds_by_atom[aid])
-                else:
-                    ov["num_requests"] = int(suite.rounds_by_atom[aid])
+            ov = dict(overrides.get(aid) or {})
+            has_custom_stages = isinstance(ov.get("stages"), list) and bool(ov.get("stages"))
+            if not has_custom_stages:
+                if aid in suite.max_tokens_by_atom and "max_tokens" not in ov:
+                    ov["max_tokens"] = int(suite.max_tokens_by_atom[aid])
+                if aid in suite.rounds_by_atom:
+                    decl = ATOM_DECLARATIONS.get(aid)
+                    is_multiturn = decl is not None and ("multiturn" in aid or "session" in aid or "conversation" in str(getattr(decl, "profile", "")))
+                    if is_multiturn:
+                        ep_map = dict(ov.get("extra_params") or {})
+                        ep_map.setdefault("turns_per_user", int(suite.rounds_by_atom[aid]))
+                        ov["extra_params"] = ep_map
+                    elif "num_requests" not in ov:
+                        ov["num_requests"] = int(suite.rounds_by_atom[aid])
             if ov:
                 overrides[aid] = ov
         return {
             "node_id": "",
             "service_id": arm.service_id,
             "atom_ids": atom_ids,
-            "engine": "auto",
+            "engine": engine,
             "load_mode": load_mode,
+            "intensity": intensity,
             "execution_policy": exec_policy,
             "overrides": overrides or None,
             "name": f"{study.name} / {arm.label}",

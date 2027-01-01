@@ -21,7 +21,8 @@ def test_every_study_contract_tool_is_http_only():
     )
     assert "api" not in top_choices
     study_tools = [t for t in contract["tools"] if t["path"].startswith("/v1/studies")]
-    assert len(study_tools) == 21
+    assert len(study_tools) == 22
+    assert any(t["path"] == "/v1/scoring-presets" for t in contract["tools"])
     for tool in study_tools:
         assert "cli_subcommand" not in tool, tool["name"]
 

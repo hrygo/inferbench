@@ -12,8 +12,16 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from inferbench.domain.execution_policy import ExecutionPolicy
+from inferbench.domain.models import LoadGenEngine, LoadMode
 from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.routing_policy import DPRoutingPolicy
+from inferbench.domain.scoring_policy import ScoringPolicy
+from inferbench.domain.study_suite_overrides import (
+    canonicalize_atom_overrides,
+    freeze_json_value,
+    thaw_json_value,
+)
 
 
 def utc_now() -> str:
@@ -188,6 +196,12 @@ class StudySuiteSpec:
     prompt_length_calibration: str = "off"
     context_growth_mode: str = "fixed_budget"
     scoring_metric_basis: str = "full_span"
+    recipe_id: str = ""
+    atom_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    intensity: str = "standard"
+    engine: str = "auto"
+    load_mode: str = "remote"
+    execution_policy: dict[str, Any] = field(default_factory=dict)
     def __post_init__(self) -> None:
         if self.replicates < 1:
             raise ValueError("replicates must be >= 1")
@@ -224,6 +238,28 @@ class StudySuiteSpec:
             raise ValueError(
                 f"scoring_metric_basis must be 'full_span' or 'steady_state', got {self.scoring_metric_basis!r}"
             )
+        recipe_val = str(self.recipe_id or "").strip()
+        intensity_val = str(self.intensity or "standard").strip().lower()
+        if intensity_val not in ("single_stream", "quick", "standard", "heavy"):
+            raise ValueError(f"intensity must be one of single_stream/quick/standard/heavy, got {self.intensity!r}")
+        engine_val = str(self.engine or "auto").strip().lower()
+        if engine_val != "auto":
+            LoadGenEngine(engine_val)
+        load_mode_val = LoadMode(str(self.load_mode or "remote").strip().lower()).value
+        clean_overrides = canonicalize_atom_overrides(self.atom_overrides)
+        raw_ep = dict(self.execution_policy or {}) if isinstance(self.execution_policy, Mapping) else None
+        if self.execution_policy and raw_ep is None:
+            raise ValueError("execution_policy must be a mapping")
+        clean_ep: dict[str, Any] = {}
+        if raw_ep:
+            validated_ep = ExecutionPolicy.from_mapping(raw_ep, strict=True).to_dict()
+            for key in sorted(raw_ep):
+                if key == "retracted_abort_delta" and "retracted_delta_abort_max" in validated_ep:
+                    clean_ep["retracted_delta_abort_max"] = validated_ep["retracted_delta_abort_max"]
+                elif key == "cache_cleanup_enabled" and "cache_cleanup_mode" in validated_ep:
+                    clean_ep["cache_cleanup_mode"] = validated_ep["cache_cleanup_mode"]
+                elif key in validated_ep:
+                    clean_ep[key] = validated_ep[key]
         object.__setattr__(self, "atoms", tuple(self.atoms))
         object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
         object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
@@ -233,6 +269,12 @@ class StudySuiteSpec:
         object.__setattr__(self, "prompt_length_calibration", cal_mode)
         object.__setattr__(self, "context_growth_mode", growth_mode)
         object.__setattr__(self, "scoring_metric_basis", metric_basis)
+        object.__setattr__(self, "recipe_id", recipe_val)
+        object.__setattr__(self, "atom_overrides", freeze_json_value(clean_overrides))
+        object.__setattr__(self, "intensity", intensity_val)
+        object.__setattr__(self, "engine", engine_val)
+        object.__setattr__(self, "load_mode", load_mode_val)
+        object.__setattr__(self, "execution_policy", freeze_json_value(clean_ep))
     def checksum_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "atoms": list(self.atoms),
@@ -260,6 +302,16 @@ class StudySuiteSpec:
             payload["context_growth_mode"] = self.context_growth_mode
         if self.scoring_metric_basis != "full_span":
             payload["scoring_metric_basis"] = self.scoring_metric_basis
+        if self.atom_overrides:
+            payload["atom_overrides"] = thaw_json_value(self.atom_overrides)
+        if self.intensity != "standard":
+            payload["intensity"] = self.intensity
+        if self.engine != "auto":
+            payload["engine"] = self.engine
+        if self.load_mode != "remote":
+            payload["load_mode"] = self.load_mode
+        if self.execution_policy:
+            payload["execution_policy"] = thaw_json_value(self.execution_policy)
         return payload
     @property
     def suite_checksum(self) -> str:
@@ -267,7 +319,14 @@ class StudySuiteSpec:
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
     def subset_checksum(self, atoms: list[str]) -> str:
         payload = self.checksum_payload()
+        allowed = {str(a) for a in atoms}
         payload["atoms"] = list(atoms)
+        if "atom_overrides" in payload:
+            filtered = {k: v for k, v in payload["atom_overrides"].items() if k.split(".", 1)[0] in allowed}
+            if filtered:
+                payload["atom_overrides"] = filtered
+            else:
+                payload.pop("atom_overrides", None)
         blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
     def to_dict(self) -> dict[str, Any]:
@@ -296,6 +355,18 @@ class StudySuiteSpec:
             out["context_growth_mode"] = self.context_growth_mode
         if self.scoring_metric_basis != "full_span":
             out["scoring_metric_basis"] = self.scoring_metric_basis
+        if self.recipe_id:
+            out["recipe_id"] = self.recipe_id
+        if self.atom_overrides:
+            out["atom_overrides"] = thaw_json_value(self.atom_overrides)
+        if self.intensity != "standard":
+            out["intensity"] = self.intensity
+        if self.engine != "auto":
+            out["engine"] = self.engine
+        if self.load_mode != "remote":
+            out["load_mode"] = self.load_mode
+        if self.execution_policy:
+            out["execution_policy"] = thaw_json_value(self.execution_policy)
         return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
@@ -318,6 +389,12 @@ class StudySuiteSpec:
             prompt_length_calibration=str(src.get("prompt_length_calibration", "off") or "off"),
             context_growth_mode=str(src.get("context_growth_mode", "fixed_budget") or "fixed_budget"),
             scoring_metric_basis=str(src.get("scoring_metric_basis", "full_span") or "full_span"),
+            recipe_id=str(src.get("recipe_id") or ""),
+            atom_overrides=src.get("atom_overrides") or {},
+            intensity=str(src.get("intensity") or "standard"),
+            engine=str(src.get("engine") or "auto"),
+            load_mode=str(src.get("load_mode") or "remote"),
+            execution_policy=src.get("execution_policy") or {},
         )
         declared = src.get("suite_checksum")
         if declared is not None and str(declared) != spec.suite_checksum:
@@ -389,6 +466,7 @@ class Study:
     common_invariants: dict[str, Any] = field(default_factory=dict)
     suite_spec: StudySuiteSpec = field(default_factory=StudySuiteSpec)
     guardrail_policy: GuardrailPolicy = field(default_factory=GuardrailPolicy)
+    scoring_policy: ScoringPolicy | None = None
     comparability_policy: ComparabilityPolicy = field(default_factory=ComparabilityPolicy)
     pareto_axes: list[ParetoAxisSpec] = field(default_factory=list)
     final_verdict_type: StudyFinalVerdict = StudyFinalVerdict.PENDING
@@ -408,12 +486,16 @@ class Study:
     @property
     def suite_checksum(self) -> str:
         return self.suite_spec.suite_checksum
+    @property
+    def scoring_policy_sha256(self) -> str | None:
+        return self.scoring_policy.policy_sha256 if self.scoring_policy is not None else None
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for f in fields(self):
             v = getattr(self, f.name)
             out[f.name] = _j(v)
         out["suite_checksum"] = self.suite_checksum
+        out["scoring_policy_sha256"] = self.scoring_policy_sha256
         return out
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Study:
@@ -433,6 +515,7 @@ class Study:
             common_invariants=dict(d.get("common_invariants") or {}),
             suite_spec=StudySuiteSpec.from_dict(d.get("suite_spec")),
             guardrail_policy=GuardrailPolicy.from_dict(d.get("guardrail_policy")),
+            scoring_policy=ScoringPolicy.from_dict(d["scoring_policy"]) if d.get("scoring_policy") else None,
             comparability_policy=ComparabilityPolicy(**{k: v for k, v in dict(d.get("comparability_policy") or {}).items() if k in {f.name for f in fields(ComparabilityPolicy)}}),
             pareto_axes=[ParetoAxisSpec.from_dict(x) for x in (d.get("pareto_axes") or [])],
             final_verdict_type=StudyFinalVerdict(str(d.get("final_verdict_type", "PENDING"))),
@@ -590,12 +673,18 @@ class StudyScorecard:
     ci_status: str = "not_available"
     verdict_detail: dict[str, Any] = field(default_factory=dict)
     per_atom_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    scoring_policy: dict[str, Any] | None = None
+    scoring_summary: dict[str, Any] = field(default_factory=dict)
+    is_simulation: bool = False
     def to_dict(self) -> dict[str, Any]:
         return {
             "study_id": self.study_id, "baseline_arm_id": self.baseline_arm_id, "rows": list(self.rows),
             "comparability": list(self.comparability), "pareto_views": list(self.pareto_views),
             "final_verdict": self.final_verdict, "ci_status": self.ci_status, "verdict_detail": dict(self.verdict_detail),
             "per_atom_breakdown": list(self.per_atom_breakdown),
+            "scoring_policy": dict(self.scoring_policy) if self.scoring_policy is not None else None,
+            "scoring_summary": dict(self.scoring_summary),
+            "is_simulation": bool(self.is_simulation),
         }
     def __getitem__(self, key: str) -> Any:
         return self.to_dict()[key]

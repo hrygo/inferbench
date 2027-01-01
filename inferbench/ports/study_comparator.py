@@ -20,6 +20,8 @@ class StudyComparatorPort(Protocol):
         runs: Mapping[str, Any] | None = None,
         request_traces: Mapping[str, Any] | None = None,
         traces: Mapping[str, Any] | None = None,
+        scoring_policy: Any = None,
+        is_simulation: bool = False,
     ) -> StudyScorecard: ...
 
     def resolve_arm_summaries(
