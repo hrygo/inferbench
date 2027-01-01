@@ -251,6 +251,11 @@ def default_driver_version_probe(accelerator: str, runner: CommandRunnerPort | N
         res = runner.run(("npu-smi", "info"), timeout_sec=10.0)
         m = re.search(r"Version:\s*([0-9]+(?:\.[0-9]+)*)", res.stdout or "") if res.ok else None
         return m.group(1) if m else ""
+    if acc in ("hygon", "dcu", "hcu"):
+        from inferbench.adapters.collectors.hygon_driver_probe import probe_hygon_driver_summary
+
+        summary = probe_hygon_driver_summary(runner, timeout_sec=10.0, cache_ttl_sec=0.0)
+        return str(summary.get("driver_version") or summary.get("driver_core_version") or "")
     return ""
 
 

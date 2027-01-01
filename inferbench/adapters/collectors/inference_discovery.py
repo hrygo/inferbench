@@ -40,6 +40,7 @@ from inferbench.adapters.collectors.env_topology import (
     probe_k8s_and_containers,
 )
 from inferbench.adapters.collectors.host_psutil import DEFAULT_WATCH_PORTS, _resolve_watch_ports, redact_cmdline
+from inferbench.adapters.collectors.hygon_driver_probe import probe_hygon_driver_summary
 from inferbench.adapters.collectors.k8s_workloads import K8sApiGetFn, discover_k8s_inference_workloads
 from inferbench.domain.topology import (
     TOPOLOGY_SCHEMA_VERSION,
@@ -1215,10 +1216,16 @@ def collect_node_topology(
     conforming = [inst for inst in probed if is_conforming_topology_instance(inst)]
     collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
+    snap_ext: dict[str, Any] = {}
+    if vendor.strip().lower() == "hygon":
+        host_drv = probe_hygon_driver_summary(runner, fs_root=fs_root)
+        if host_drv:
+            snap_ext["host_driver"] = host_drv
     draft = NodeTopologySnapshot(
         schema_version=TOPOLOGY_SCHEMA_VERSION, node_id=node_id, hostname=eff_host, host_ip=host_ip,
         collected_at=collected_at, probe_duration_ms=dur_ms, fingerprint="", hardware=fabric,
         k8s=k8s_ctx, containers=containers, services=tuple(conforming), warnings=tuple(warnings),
+        ext=snap_ext,
     )
     fp = inference_topology_fingerprint(draft)
     return NodeTopologySnapshot(**{**draft.__dict__, "fingerprint": fp})
