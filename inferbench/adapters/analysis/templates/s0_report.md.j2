@@ -24,3 +24,16 @@
 {% else %}
 - 无额外风险提示。
 {% endif %}
+{% if kernel_events and (kernel_events.oom_count or kernel_events.kfd_driver_count) %}
+
+## 内核 OOM / KFD 日志摘录
+
+- **OOM / Killed process 命中行数**: `{{ kernel_events.oom_count }}`
+- **KFD / 驱动事件命中行数**: `{{ kernel_events.kfd_driver_count }}`
+{% for sample in kernel_events.oom_samples -%}
+- [OOM] `{{ sample }}`
+{% endfor %}
+{% for sample in kernel_events.kfd_samples -%}
+- [KFD] `{{ sample }}`
+{% endfor %}
+{% endif %}

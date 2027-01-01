@@ -29,10 +29,13 @@ _ENV_COMM_PREFIXES = (
     "CUDA_",
 )
 _KERNEL_HW_ERROR_RE = re.compile(
-    r"\b(?:ecc|mce|ras|xid|sxid|hccs|roce|npu|dcu|oom|out of memory|killed process|"
+    r"\b(?:ecc|mce|ras|xid|sxid|hccs|roce|npu|dcu|kfd|amdgpu|hycu|hydcu|ttm|"
+    r"oom|out of memory|oom-killer|memory cgroup|killed process|"
+    r"evict(?:ing|ed)?|vm fault|page fault|gpu reset|ring(?:\s+\S+)?\s+timeout|"
     r"aer|pcie bus error|thermal|throttl|hardware error|corrected error|uncorrectable)\b",
     re.IGNORECASE,
 )
+_DMESG_FALLBACK_ARGV: tuple[str, ...] = ("dmesg", "--level=err,crit,alert,emerg")
 _MAX_KERNEL_ERROR_LINES = 200
 
 
@@ -100,7 +103,7 @@ def build_readonly_preflight_tar(
         "env_comm.txt": ("env",),
         "chronyc.txt": ("chronyc", "tracking"),
         "timedatectl.txt": ("timedatectl", "status"),
-        "kernel_hw_errors.txt": ("dmesg", "--level=err,crit,alert,emerg"),
+        "kernel_hw_errors.txt": ("dmesg", "-T", "--level=warn,err,crit,alert,emerg"),
         "net_stats.txt": ("ip", "-s", "link"),
         "rdma_link.txt": ("rdma", "link"),
     }
@@ -118,6 +121,10 @@ def build_readonly_preflight_tar(
     with tarfile.open(archive_path, "w:gz") as tar:
         for fname, argv in commands.items():
             res = runner.run(argv, timeout_sec=timeout_sec)
+            if fname == "kernel_hw_errors.txt" and not res.ok:
+                fallback_res = runner.run(_DMESG_FALLBACK_ARGV, timeout_sec=timeout_sec)
+                if fallback_res.ok:
+                    res = fallback_res
             raw_out = res.stdout or ""
             if fname == "env_comm.txt":
                 raw_out = _filter_comm_env(raw_out)

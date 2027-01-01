@@ -29,69 +29,153 @@ def _sql_nonneg_json_int(path: str) -> str:
 
 def _sql_coalesce_nonneg_json_int(*paths: str) -> str:
     checks = ", ".join(_sql_nonneg_json_int(p) for p in paths)
-    return f"CASE WHEN json_type(je.value) = 'object' THEN COALESCE({checks}) ELSE NULL END"
+    return f"COALESCE({checks})"
 
 
 _INST_RET_EXPR = _sql_coalesce_nonneg_json_int("$.retracted_total", "$.engine_retracted_total")
 _INST_PROMPT_EXPR = _sql_coalesce_nonneg_json_int("$.prompt_tokens_total", "$.engine_prompt_tokens_total")
 _INST_GEN_EXPR = _sql_coalesce_nonneg_json_int("$.generation_tokens_total", "$.engine_generation_tokens_total")
 
+
+def _sql_has_instances_expr(col: str = "per_instance_json") -> str:
+    return (
+        f"CASE WHEN {col} IS NULL OR {col} IN ('', '[]', 'null') THEN 0 "
+        f"WHEN substr(ltrim({col}, ' ' || char(9, 10, 13)), 1, 1) = '[' "
+        f"AND json_valid({col}) THEN CASE WHEN json_array_length({col}) > 0 THEN 1 ELSE 0 END "
+        f"ELSE 0 END"
+    )
+
+
+_HAS_INSTANCES_EXPR = _sql_has_instances_expr("per_instance_json")
+_HAS_INSTANCES_B_EXPR = _sql_has_instances_expr("b.per_instance_json")
+
 # Deterministic primary-key range scan over WITHOUT ROWID node_telemetry_raw(node_id, ts_ns).
 # Known node_ids come exclusively from tiny 1-page lookup tables (telemetry_known_nodes +
 # node_runtime_snapshot), so node_telemetry_raw is NEVER full-scanned on any SQLite version.
+# Splitting gauge/hardware aggregation (hw_agg) from narrow, pre-filtered scalar counter CTEs
+# (PARTITION BY node_id ORDER BY ts_ns) lets SQLite stream directly from PRIMARY KEY order with
+# zero TEMP B-TREE FOR ORDER BY sorts on the scalar path.
 # Cumulative engine counters (retracted, prompt_tokens, generation_tokens) are diffed per
 # scraped endpoint identity (metrics_url / instance_id from per_instance_json) with non-negative
 # counter-reset clamping so a single missed/recovered endpoint scrape or container restart
 # never pollutes 1m/15m Rollup deltas or throughput rates.
-_ALIGNED_STEPS_CTE_SQL = f"""
+_COMBINED_ROLLUP_CTE_SQL = f"""
 WITH target_nodes(node_id) AS (
     SELECT node_id FROM telemetry_known_nodes
     UNION
     SELECT node_id FROM node_runtime_snapshot
 ),
-base_raw AS (
+hw_agg AS (
     SELECT
-        node_id, ts_ns, (ts_ns / ?) * ? AS bucket_ts_ns,
-        hbm_peak_pct, hbm_used_gib, card_util_avg_pct, card_util_imbalance_pct,
-        card_temp_max_c, card_power_total_w, host_ram_pct, cpu_util_pct,
-        engine_kv_cache_usage_pct, engine_cache_hit_rate, engine_queue_depth,
-        engine_running_requests, engine_retracted_total, engine_prompt_tokens_total,
-        engine_generation_tokens_total, collector_status, per_instance_json,
-        CASE WHEN per_instance_json IS NOT NULL
-              AND per_instance_json NOT IN ('', '[]', 'null')
-              AND json_valid(per_instance_json)
-              AND json_type(per_instance_json) = 'array'
-             THEN 1 ELSE 0 END AS has_instances
+        node_id,
+        (ts_ns / ?1) * ?2 AS bucket_ts_ns,
+        COUNT(*) AS sample_count,
+        AVG(hbm_peak_pct) AS hbm_peak_pct_avg,
+        MAX(hbm_peak_pct) AS hbm_peak_pct_max,
+        MIN(hbm_peak_pct) AS hbm_peak_pct_min,
+        AVG(hbm_used_gib) AS hbm_used_gib_avg,
+        MAX(hbm_used_gib) AS hbm_used_gib_max,
+        AVG(card_util_avg_pct) AS card_util_avg_pct_avg,
+        MAX(card_util_avg_pct) AS card_util_avg_pct_max,
+        MAX(card_util_imbalance_pct) AS card_util_imbalance_pct_max,
+        MAX(card_temp_max_c) AS card_temp_max_c_max,
+        AVG(card_power_total_w) AS card_power_total_w_avg,
+        MAX(card_power_total_w) AS card_power_total_w_max,
+        AVG(host_ram_pct) AS host_ram_pct_avg,
+        MAX(host_ram_pct) AS host_ram_pct_max,
+        AVG(cpu_util_pct) AS cpu_util_pct_avg,
+        MAX(cpu_util_pct) AS cpu_util_pct_max,
+        AVG(engine_kv_cache_usage_pct) AS engine_kv_cache_usage_pct_avg,
+        MAX(engine_kv_cache_usage_pct) AS engine_kv_cache_usage_pct_max,
+        AVG(engine_cache_hit_rate) AS engine_cache_hit_rate_avg,
+        MAX(engine_queue_depth) AS engine_queue_depth_max,
+        AVG(engine_running_requests) AS engine_running_requests_avg,
+        MAX(engine_running_requests) AS engine_running_requests_max,
+        SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END) AS error_samples
     FROM node_telemetry_raw
     WHERE node_id IN (SELECT node_id FROM target_nodes)
-      AND ts_ns >= ?
+      AND ts_ns >= ?3
+    GROUP BY node_id, bucket_ts_ns
 ),
-scalar_stepped AS (
+scalar_ret_step AS (
     SELECT
-        b.node_id, b.ts_ns, b.bucket_ts_ns, b.has_instances,
-        b.hbm_peak_pct, b.hbm_used_gib, b.card_util_avg_pct, b.card_util_imbalance_pct,
-        b.card_temp_max_c, b.card_power_total_w, b.host_ram_pct, b.cpu_util_pct,
-        b.engine_kv_cache_usage_pct, b.engine_cache_hit_rate, b.engine_queue_depth,
-        b.engine_running_requests, b.engine_retracted_total, b.engine_prompt_tokens_total,
-        b.engine_generation_tokens_total, b.collector_status,
-        LAG(b.engine_retracted_total) OVER w_ret AS prev_ret,
-        LAG(b.bucket_ts_ns) OVER w_ret AS prev_ret_bucket_ts_ns,
-        LAG(b.engine_prompt_tokens_total) OVER w_prompt AS prev_prompt,
-        LAG(b.bucket_ts_ns) OVER w_prompt AS prev_prompt_bucket_ts_ns,
-        LAG(b.engine_generation_tokens_total) OVER w_gen AS prev_gen_tok,
-        LAG(b.ts_ns) OVER w_gen AS prev_gen_ts_ns,
-        LAG(b.bucket_ts_ns) OVER w_gen AS prev_gen_bucket_ts_ns
-    FROM base_raw AS b
-    WINDOW
-        w_ret AS (PARTITION BY b.node_id, b.has_instances, (b.engine_retracted_total IS NOT NULL) ORDER BY b.ts_ns),
-        w_prompt AS (PARTITION BY b.node_id, b.has_instances, (b.engine_prompt_tokens_total IS NOT NULL) ORDER BY b.ts_ns),
-        w_gen AS (PARTITION BY b.node_id, b.has_instances, (b.engine_generation_tokens_total IS NOT NULL) ORDER BY b.ts_ns)
+        node_id,
+        (ts_ns / ?1) * ?2 AS bucket_ts_ns,
+        engine_retracted_total AS val,
+        LAG(engine_retracted_total) OVER w AS prev_val,
+        (LAG(ts_ns) OVER w / ?1) * ?2 AS prev_bucket
+    FROM node_telemetry_raw
+    WHERE node_id IN (SELECT node_id FROM target_nodes)
+      AND ts_ns >= ?3
+      AND engine_retracted_total IS NOT NULL
+      AND ({_HAS_INSTANCES_EXPR}) = 0
+    WINDOW w AS (PARTITION BY node_id ORDER BY ts_ns)
+),
+scalar_ret_agg AS (
+    SELECT
+        node_id, bucket_ts_ns,
+        SUM(CASE WHEN val >= prev_val THEN val - prev_val ELSE 0 END) AS ret_delta
+    FROM scalar_ret_step
+    WHERE prev_val IS NOT NULL AND prev_bucket = bucket_ts_ns
+    GROUP BY node_id, bucket_ts_ns
+),
+scalar_prompt_step AS (
+    SELECT
+        node_id,
+        (ts_ns / ?1) * ?2 AS bucket_ts_ns,
+        engine_prompt_tokens_total AS val,
+        LAG(engine_prompt_tokens_total) OVER w AS prev_val,
+        (LAG(ts_ns) OVER w / ?1) * ?2 AS prev_bucket
+    FROM node_telemetry_raw
+    WHERE node_id IN (SELECT node_id FROM target_nodes)
+      AND ts_ns >= ?3
+      AND engine_prompt_tokens_total IS NOT NULL
+      AND ({_HAS_INSTANCES_EXPR}) = 0
+    WINDOW w AS (PARTITION BY node_id ORDER BY ts_ns)
+),
+scalar_prompt_agg AS (
+    SELECT
+        node_id, bucket_ts_ns,
+        COUNT(*) AS prompt_cnt,
+        SUM(MAX(val - prev_val, 0)) AS prompt_delta
+    FROM scalar_prompt_step
+    WHERE prev_val IS NOT NULL AND prev_bucket = bucket_ts_ns
+    GROUP BY node_id, bucket_ts_ns
+),
+scalar_gen_step AS (
+    SELECT
+        node_id,
+        ts_ns,
+        (ts_ns / ?1) * ?2 AS bucket_ts_ns,
+        engine_generation_tokens_total AS val,
+        LAG(engine_generation_tokens_total) OVER w AS prev_val,
+        LAG(ts_ns) OVER w AS prev_ts_ns
+    FROM node_telemetry_raw
+    WHERE node_id IN (SELECT node_id FROM target_nodes)
+      AND ts_ns >= ?3
+      AND engine_generation_tokens_total IS NOT NULL
+      AND ({_HAS_INSTANCES_EXPR}) = 0
+    WINDOW w AS (PARTITION BY node_id ORDER BY ts_ns)
+),
+scalar_gen_agg AS (
+    SELECT
+        node_id, bucket_ts_ns,
+        COUNT(*) AS gen_cnt,
+        SUM(MAX(val - prev_val, 0)) AS gen_delta,
+        MIN(prev_ts_ns) AS min_prev_gen_ts_ns,
+        MAX(ts_ns) AS max_curr_gen_ts_ns,
+        MAX(CASE WHEN val >= prev_val AND ts_ns > prev_ts_ns
+                 THEN ROUND(((val - prev_val) * 1e9) / (ts_ns - prev_ts_ns), 3)
+                 ELSE NULL END) AS max_step_tok_s
+    FROM scalar_gen_step
+    WHERE prev_val IS NOT NULL AND (prev_ts_ns / ?1) * ?2 = bucket_ts_ns
+    GROUP BY node_id, bucket_ts_ns
 ),
 inst_raw AS (
     SELECT
         b.node_id,
         b.ts_ns,
-        b.bucket_ts_ns,
+        (b.ts_ns / ?1) * ?2 AS bucket_ts_ns,
         COALESCE(
             NULLIF(TRIM(CAST(json_extract(je.value, '$.instance_id') AS TEXT)), ''),
             NULLIF(TRIM(CAST(json_extract(je.value, '$.metrics_url') AS TEXT)), ''),
@@ -102,8 +186,11 @@ inst_raw AS (
         {_INST_RET_EXPR} AS inst_ret,
         {_INST_PROMPT_EXPR} AS inst_prompt,
         {_INST_GEN_EXPR} AS inst_gen
-    FROM base_raw AS b, json_each(b.per_instance_json) AS je
-    WHERE b.has_instances = 1
+    FROM node_telemetry_raw AS b, json_each(b.per_instance_json) AS je
+    WHERE b.node_id IN (SELECT node_id FROM target_nodes)
+      AND b.ts_ns >= ?3
+      AND ({_HAS_INSTANCES_B_EXPR}) = 1
+      AND je.type = 'object'
 ),
 inst_points AS (
     SELECT
@@ -193,64 +280,42 @@ inst_per_ts AS (
     FROM inst_stepped
     GROUP BY node_id, ts_ns, bucket_ts_ns
 ),
-unified_steps AS (
+inst_agg AS (
     SELECT
-        s.node_id, s.ts_ns, s.bucket_ts_ns,
-        s.hbm_peak_pct, s.hbm_used_gib, s.card_util_avg_pct, s.card_util_imbalance_pct,
-        s.card_temp_max_c, s.card_power_total_w, s.host_ram_pct, s.cpu_util_pct,
-        s.engine_kv_cache_usage_pct, s.engine_cache_hit_rate, s.engine_queue_depth,
-        s.engine_running_requests, s.collector_status,
-        CASE WHEN s.has_instances = 1
-             THEN CASE WHEN ip.step_gen_delta IS NOT NULL THEN ip.step_prev_gen_ts_ns ELSE NULL END
-             ELSE CASE WHEN s.engine_generation_tokens_total IS NOT NULL
-                        AND s.prev_gen_tok IS NOT NULL
-                        AND s.prev_gen_bucket_ts_ns = s.bucket_ts_ns
-                       THEN s.prev_gen_ts_ns ELSE NULL END
-        END AS eff_prev_gen_ts_ns,
-        CASE WHEN s.has_instances = 1
-             THEN CASE WHEN ip.step_gen_delta IS NOT NULL THEN s.ts_ns ELSE NULL END
-             ELSE CASE WHEN s.engine_generation_tokens_total IS NOT NULL
-                        AND s.prev_gen_tok IS NOT NULL
-                        AND s.prev_gen_bucket_ts_ns = s.bucket_ts_ns
-                       THEN s.ts_ns ELSE NULL END
-        END AS eff_curr_gen_ts_ns,
-        CASE WHEN s.has_instances = 1
-             THEN COALESCE(ip.step_ret_delta, 0)
-             ELSE CASE WHEN s.engine_retracted_total IS NOT NULL
-                        AND s.prev_ret IS NOT NULL
-                        AND s.prev_ret_bucket_ts_ns = s.bucket_ts_ns
-                        AND s.engine_retracted_total >= s.prev_ret
-                       THEN s.engine_retracted_total - s.prev_ret ELSE 0 END
-        END AS eff_ret_delta,
-        CASE WHEN s.has_instances = 1
-             THEN ip.step_prompt_delta
-             ELSE CASE WHEN s.engine_prompt_tokens_total IS NOT NULL
-                        AND s.prev_prompt IS NOT NULL
-                        AND s.prev_prompt_bucket_ts_ns = s.bucket_ts_ns
-                       THEN MAX(s.engine_prompt_tokens_total - s.prev_prompt, 0)
-                       ELSE NULL END
-        END AS eff_prompt_delta,
-        CASE WHEN s.has_instances = 1
-             THEN ip.step_gen_delta
-             ELSE CASE WHEN s.engine_generation_tokens_total IS NOT NULL
-                        AND s.prev_gen_tok IS NOT NULL
-                        AND s.prev_gen_bucket_ts_ns = s.bucket_ts_ns
-                       THEN MAX(s.engine_generation_tokens_total - s.prev_gen_tok, 0)
-                       ELSE NULL END
-        END AS eff_gen_delta,
-        CASE WHEN s.has_instances = 1
-             THEN ip.step_output_tok_s
-             ELSE CASE WHEN s.engine_generation_tokens_total IS NOT NULL
-                        AND s.prev_gen_tok IS NOT NULL
-                        AND s.prev_gen_bucket_ts_ns = s.bucket_ts_ns
-                        AND s.engine_generation_tokens_total >= s.prev_gen_tok
-                        AND s.ts_ns > s.prev_gen_ts_ns
-                       THEN ROUND(((s.engine_generation_tokens_total - s.prev_gen_tok) * 1e9) / (s.ts_ns - s.prev_gen_ts_ns), 3)
-                       ELSE NULL END
-        END AS eff_step_tok_s
-    FROM scalar_stepped AS s
-    LEFT JOIN inst_per_ts AS ip
-      ON ip.node_id = s.node_id AND ip.ts_ns = s.ts_ns AND ip.bucket_ts_ns = s.bucket_ts_ns
+        node_id, bucket_ts_ns,
+        SUM(COALESCE(step_ret_delta, 0)) AS ret_delta,
+        COUNT(step_prompt_delta) AS prompt_cnt,
+        SUM(step_prompt_delta) AS prompt_delta,
+        COUNT(step_gen_delta) AS gen_cnt,
+        SUM(step_gen_delta) AS gen_delta,
+        MIN(CASE WHEN step_gen_delta IS NOT NULL THEN step_prev_gen_ts_ns END) AS min_prev_gen_ts_ns,
+        MAX(CASE WHEN step_gen_delta IS NOT NULL THEN ts_ns END) AS max_curr_gen_ts_ns,
+        MAX(step_output_tok_s) AS max_step_tok_s
+    FROM inst_per_ts
+    GROUP BY node_id, bucket_ts_ns
+),
+combined_agg AS (
+    SELECT
+        h.*,
+        MAX(COALESCE(sr.ret_delta, 0) + COALESCE(ia.ret_delta, 0), 0) AS eff_ret_delta,
+        (COALESCE(sp.prompt_cnt, 0) + COALESCE(ia.prompt_cnt, 0)) AS eff_prompt_cnt,
+        MAX(COALESCE(sp.prompt_delta, 0) + COALESCE(ia.prompt_delta, 0), 0) AS eff_prompt_delta,
+        (COALESCE(sg.gen_cnt, 0) + COALESCE(ia.gen_cnt, 0)) AS eff_gen_cnt,
+        MAX(COALESCE(sg.gen_delta, 0) + COALESCE(ia.gen_delta, 0), 0) AS eff_gen_delta,
+        CASE WHEN sg.min_prev_gen_ts_ns IS NULL THEN ia.min_prev_gen_ts_ns
+             WHEN ia.min_prev_gen_ts_ns IS NULL THEN sg.min_prev_gen_ts_ns
+             ELSE MIN(sg.min_prev_gen_ts_ns, ia.min_prev_gen_ts_ns) END AS min_prev_gen_ts_ns,
+        CASE WHEN sg.max_curr_gen_ts_ns IS NULL THEN ia.max_curr_gen_ts_ns
+             WHEN ia.max_curr_gen_ts_ns IS NULL THEN sg.max_curr_gen_ts_ns
+             ELSE MAX(sg.max_curr_gen_ts_ns, ia.max_curr_gen_ts_ns) END AS max_curr_gen_ts_ns,
+        CASE WHEN sg.max_step_tok_s IS NULL THEN ia.max_step_tok_s
+             WHEN ia.max_step_tok_s IS NULL THEN sg.max_step_tok_s
+             ELSE MAX(sg.max_step_tok_s, ia.max_step_tok_s) END AS max_step_tok_s
+    FROM hw_agg AS h
+    LEFT JOIN scalar_ret_agg AS sr ON sr.node_id = h.node_id AND sr.bucket_ts_ns = h.bucket_ts_ns
+    LEFT JOIN scalar_prompt_agg AS sp ON sp.node_id = h.node_id AND sp.bucket_ts_ns = h.bucket_ts_ns
+    LEFT JOIN scalar_gen_agg AS sg ON sg.node_id = h.node_id AND sg.bucket_ts_ns = h.bucket_ts_ns
+    LEFT JOIN inst_agg AS ia ON ia.node_id = h.node_id AND ia.bucket_ts_ns = h.bucket_ts_ns
 )
 """
 
@@ -288,7 +353,7 @@ WHERE excluded.sample_count >= node_telemetry_rollup.sample_count
 """
 
 ROLLUP_1M_SQL = (
-    _ALIGNED_STEPS_CTE_SQL
+    _COMBINED_ROLLUP_CTE_SQL
     + """
 INSERT INTO node_telemetry_rollup (
     granularity, node_id, bucket_ts_ns, sample_count,
@@ -307,42 +372,38 @@ INSERT INTO node_telemetry_rollup (
     engine_output_tok_s_max, error_samples
 )
 SELECT
-    '1m', node_id, bucket_ts_ns, COUNT(*) AS sample_count,
-    AVG(hbm_peak_pct), MAX(hbm_peak_pct), MIN(hbm_peak_pct),
-    AVG(hbm_used_gib), MAX(hbm_used_gib),
-    AVG(card_util_avg_pct), MAX(card_util_avg_pct),
-    MAX(card_util_imbalance_pct), MAX(card_temp_max_c),
-    AVG(card_power_total_w), MAX(card_power_total_w),
-    AVG(host_ram_pct), MAX(host_ram_pct),
-    AVG(cpu_util_pct), MAX(cpu_util_pct),
-    AVG(engine_kv_cache_usage_pct), MAX(engine_kv_cache_usage_pct),
-    AVG(engine_cache_hit_rate), MAX(engine_queue_depth),
-    AVG(engine_running_requests), MAX(engine_running_requests),
-    MAX(COALESCE(SUM(eff_ret_delta), 0), 0),
-    CASE WHEN COUNT(eff_prompt_delta) >= 1
-         THEN MAX(COALESCE(SUM(eff_prompt_delta), 0), 0)
+    '1m', node_id, bucket_ts_ns, sample_count,
+    hbm_peak_pct_avg, hbm_peak_pct_max, hbm_peak_pct_min,
+    hbm_used_gib_avg, hbm_used_gib_max,
+    card_util_avg_pct_avg, card_util_avg_pct_max,
+    card_util_imbalance_pct_max, card_temp_max_c_max,
+    card_power_total_w_avg, card_power_total_w_max,
+    host_ram_pct_avg, host_ram_pct_max,
+    cpu_util_pct_avg, cpu_util_pct_max,
+    engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max,
+    engine_cache_hit_rate_avg, engine_queue_depth_max,
+    engine_running_requests_avg, engine_running_requests_max,
+    eff_ret_delta,
+    CASE WHEN eff_prompt_cnt >= 1 THEN eff_prompt_delta ELSE NULL END,
+    CASE WHEN eff_gen_cnt >= 1 THEN eff_gen_delta ELSE NULL END,
+    CASE WHEN eff_gen_cnt >= 1 AND max_curr_gen_ts_ns > min_prev_gen_ts_ns
+         THEN ROUND((eff_gen_delta * 1e9) / (max_curr_gen_ts_ns - min_prev_gen_ts_ns), 3)
          ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1
-         THEN MAX(COALESCE(SUM(eff_gen_delta), 0), 0)
-         ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1 AND MAX(eff_curr_gen_ts_ns) > MIN(eff_prev_gen_ts_ns)
-         THEN ROUND((MAX(COALESCE(SUM(eff_gen_delta), 0), 0) * 1e9) / (MAX(eff_curr_gen_ts_ns) - MIN(eff_prev_gen_ts_ns)), 3)
-         ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1 AND MAX(eff_curr_gen_ts_ns) > MIN(eff_prev_gen_ts_ns)
+    CASE WHEN eff_gen_cnt >= 1 AND max_curr_gen_ts_ns > min_prev_gen_ts_ns
          THEN MAX(
-             COALESCE(MAX(eff_step_tok_s), 0.0),
-             ROUND((MAX(COALESCE(SUM(eff_gen_delta), 0), 0) * 1e9) / (MAX(eff_curr_gen_ts_ns) - MIN(eff_prev_gen_ts_ns)), 3)
+             COALESCE(max_step_tok_s, 0.0),
+             ROUND((eff_gen_delta * 1e9) / (max_curr_gen_ts_ns - min_prev_gen_ts_ns), 3)
          )
          ELSE NULL END,
-    SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END)
-FROM unified_steps
-GROUP BY node_id, bucket_ts_ns
+    error_samples
+FROM combined_agg
+WHERE 1
 """
     + _ROLLUP_UPSERT_TAIL_SQL
 )
 
 ROLLUP_15M_SQL = (
-    _ALIGNED_STEPS_CTE_SQL
+    _COMBINED_ROLLUP_CTE_SQL
     + """
 INSERT INTO node_telemetry_rollup (
     granularity, node_id, bucket_ts_ns, sample_count,
@@ -361,54 +422,50 @@ INSERT INTO node_telemetry_rollup (
     engine_output_tok_s_max, error_samples
 )
 SELECT
-    '15m', unified_steps.node_id, unified_steps.bucket_ts_ns, COUNT(*) AS sample_count,
-    AVG(hbm_peak_pct), MAX(hbm_peak_pct), MIN(hbm_peak_pct),
-    AVG(hbm_used_gib), MAX(hbm_used_gib),
-    AVG(card_util_avg_pct), MAX(card_util_avg_pct),
-    MAX(card_util_imbalance_pct), MAX(card_temp_max_c),
-    AVG(card_power_total_w), MAX(card_power_total_w),
-    AVG(host_ram_pct), MAX(host_ram_pct),
-    AVG(cpu_util_pct), MAX(cpu_util_pct),
-    AVG(engine_kv_cache_usage_pct), MAX(engine_kv_cache_usage_pct),
-    AVG(engine_cache_hit_rate), MAX(engine_queue_depth),
-    AVG(engine_running_requests), MAX(engine_running_requests),
-    MAX(COALESCE(SUM(eff_ret_delta), 0), 0),
-    CASE WHEN COUNT(eff_prompt_delta) >= 1
-         THEN MAX(COALESCE(SUM(eff_prompt_delta), 0), 0)
+    '15m', combined_agg.node_id, combined_agg.bucket_ts_ns, sample_count,
+    hbm_peak_pct_avg, hbm_peak_pct_max, hbm_peak_pct_min,
+    hbm_used_gib_avg, hbm_used_gib_max,
+    card_util_avg_pct_avg, card_util_avg_pct_max,
+    card_util_imbalance_pct_max, card_temp_max_c_max,
+    card_power_total_w_avg, card_power_total_w_max,
+    host_ram_pct_avg, host_ram_pct_max,
+    cpu_util_pct_avg, cpu_util_pct_max,
+    engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max,
+    engine_cache_hit_rate_avg, engine_queue_depth_max,
+    engine_running_requests_avg, engine_running_requests_max,
+    eff_ret_delta,
+    CASE WHEN eff_prompt_cnt >= 1 THEN eff_prompt_delta ELSE NULL END,
+    CASE WHEN eff_gen_cnt >= 1 THEN eff_gen_delta ELSE NULL END,
+    CASE WHEN eff_gen_cnt >= 1 AND max_curr_gen_ts_ns > min_prev_gen_ts_ns
+         THEN ROUND((eff_gen_delta * 1e9) / (max_curr_gen_ts_ns - min_prev_gen_ts_ns), 3)
          ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1
-         THEN MAX(COALESCE(SUM(eff_gen_delta), 0), 0)
-         ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1 AND MAX(eff_curr_gen_ts_ns) > MIN(eff_prev_gen_ts_ns)
-         THEN ROUND((MAX(COALESCE(SUM(eff_gen_delta), 0), 0) * 1e9) / (MAX(eff_curr_gen_ts_ns) - MIN(eff_prev_gen_ts_ns)), 3)
-         ELSE NULL END,
-    CASE WHEN COUNT(eff_gen_delta) >= 1 AND MAX(eff_curr_gen_ts_ns) > MIN(eff_prev_gen_ts_ns)
+    CASE WHEN eff_gen_cnt >= 1 AND max_curr_gen_ts_ns > min_prev_gen_ts_ns
          THEN MAX(
              COALESCE(
                  (SELECT MAX(r1m.engine_output_tok_s_max)
                   FROM node_telemetry_rollup AS r1m
                   WHERE r1m.granularity = '1m'
-                    AND r1m.node_id = unified_steps.node_id
-                    AND r1m.bucket_ts_ns >= unified_steps.bucket_ts_ns
-                    AND r1m.bucket_ts_ns < (unified_steps.bucket_ts_ns + ?)),
+                    AND r1m.node_id = combined_agg.node_id
+                    AND r1m.bucket_ts_ns >= combined_agg.bucket_ts_ns
+                    AND r1m.bucket_ts_ns < (combined_agg.bucket_ts_ns + ?4)),
                  0.0
              ),
              MAX(
-                 COALESCE(MAX(eff_step_tok_s), 0.0),
-                 ROUND((MAX(COALESCE(SUM(eff_gen_delta), 0), 0) * 1e9) / (MAX(eff_curr_gen_ts_ns) - MIN(eff_prev_gen_ts_ns)), 3)
+                 COALESCE(max_step_tok_s, 0.0),
+                 ROUND((eff_gen_delta * 1e9) / (max_curr_gen_ts_ns - min_prev_gen_ts_ns), 3)
              )
          )
          ELSE (
              SELECT MAX(r1m.engine_output_tok_s_max)
              FROM node_telemetry_rollup AS r1m
              WHERE r1m.granularity = '1m'
-               AND r1m.node_id = unified_steps.node_id
-               AND r1m.bucket_ts_ns >= unified_steps.bucket_ts_ns
-               AND r1m.bucket_ts_ns < (unified_steps.bucket_ts_ns + ?)
+               AND r1m.node_id = combined_agg.node_id
+               AND r1m.bucket_ts_ns >= combined_agg.bucket_ts_ns
+               AND r1m.bucket_ts_ns < (combined_agg.bucket_ts_ns + ?5)
          ) END,
-    SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END)
-FROM unified_steps
-GROUP BY unified_steps.node_id, unified_steps.bucket_ts_ns
+    error_samples
+FROM combined_agg
+WHERE 1
 """
     + _ROLLUP_UPSERT_TAIL_SQL
 )

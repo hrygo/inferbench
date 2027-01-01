@@ -86,13 +86,15 @@ canonical installer 安装时先校验完整 payload 与内嵌种子库（`agent
 ## 5. 存量原地升级详细机制与命令
 
 - **配置继承优先级**：CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值。未显式传入的端口、Token、`state-dir`、`agent-packages-dir`、`advertised-control-url`（保留原 `http`/`https` scheme）、`node-id`、`host-ip`、`vendor`、`agent-port`、`work-dir`、`is-control-host`、`node-roles`、`install-root`、`env-dir`、`service-manager` 均继承既有实例；管理员自定义的其它 `INFERBENCH_*` 键原样保留。未指定 `--mode` 时按既有 `control.env` / `agent.env` 自动推导；存量纯 `agent` 升级可省略 `--control-url` 与 token。
-- **控制面五步安全切换**：① 双目录 `df` 预检 + `GET /v1/system/upgrade-readiness` 在途门禁（有在途实验/升级批次/部署/导出或探测失败默认退出码 3；确认可中断才追加 `--force-restart-running`）；② 置 `ROLLBACK_ARMED=1` 并停旧控制面（验证原始 PID 已退出或为 zombie 且 systemd unit 非 active）；③ 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`（`0700`，`umask 077`）静态快照 `inferbench.db`/`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`；④ 原子切换 `current` 并启动新控制面；⑤ 60s 版本看门狗（HTTP 200、`status=="ok"`、`version==inferbench_version`）通过后清除回滚武装并写入/延迟写入 Agent 种子库。
+- **控制面五步安全切换**：① 双目录 `df` 预检 + `GET /v1/system/upgrade-readiness` 在途门禁（检查在途实验、活跃 Study `active_studies`、未完成 Study 回滚日志 `incomplete_study_rollbacks`、升级批次、部署与导出；有阻塞项或探测失败默认退出码 3；确认可中断才追加 `--force-restart-running`）；② 置 `ROLLBACK_ARMED=1` 并停旧控制面（验证原始 PID 已退出或为 zombie 且 systemd unit 非 active）；③ 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`（`0700`，`umask 077`）静态快照 `inferbench.db`/`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`；④ 原子切换 `current` 并启动新控制面；⑤ 60s 版本看门狗（HTTP 200、`status=="ok"`、`version==inferbench_version`）通过后清除回滚武装并写入/延迟写入 Agent 种子库。
 - **自动回滚**：按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段恢复 SQLite 与全部配置快照、清理 `-wal`/`-shm`、必要时切回旧 `current`、`systemctl reset-failed` 防 `start-limit-hit` 后重启旧服务。`EXIT` trap 不再删除备份目录；旧 release 清理（默认保留最新 2 个版本）始终豁免 `current` 与 `PREV_TARGET`。
 - **All-in-One handoff**：`install-inferbench.sh` 在 `<state-dir>/backups/` 写 `0600` handoff 文件，调用 `install-control.sh --defer-finalize --handoff-file <path>` 暂缓种子库写入与轮转；`bootstrap-agent.sh --co-located-with-control` 复用已切换的 `current`；本机 Agent `online` 验收通过后 `install-control.sh --finalize-handoff <path>` 收尾；任一失败或中断由 `install-control.sh --rollback-handoff <path>` 恢复旧控制面、旧 Agent 与快照。
 
 ```bash
 # 远程 HTTP（零 CLI 等价）原地升级
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+curl -sS -X DELETE -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/system/installer-packages/inferbench-installer-x86_64-<old>.tar.gz"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
 curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \

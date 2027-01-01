@@ -41,9 +41,45 @@ def build_system_router(
         )
         return JSONResponse(status_code=exc.status_code, content=envelope.to_dict())
 
+    def _reject_if_offline() -> Any | None:
+        if str(getattr(service, "runtime_mode", "online") or "online").lower() == "offline":
+            envelope = ErrorEnvelope(
+                layer=ErrorLayer.CONTROL_PLANE,
+                code="OFFLINE_MODE_UNSUPPORTED",
+                message="Platform upgrade and installer management are disabled in offline analysis mode",
+                retryable=False,
+            )
+            return JSONResponse(status_code=409, content=envelope.to_dict())
+        return None
+
+    def _resolve_actor_name(request: Request, x_actor: str | None) -> str:
+        principal = getattr(getattr(request, "state", None), "principal", None)
+        p_name = str(getattr(principal, "name", "") or "").strip() if principal is not None else ""
+        if p_name:
+            return p_name
+        return str(x_actor or "").strip() or "human"
+
     @router.get("/v1/system/installer-packages", dependencies=admin_deps)
-    def list_installer_packages() -> dict[str, Any]:
+    def list_installer_packages() -> Any:
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
         return service.list_installer_packages()
+
+    @router.delete("/v1/system/installer-packages/{filename}", dependencies=admin_deps)
+    def delete_installer_package(
+        filename: str,
+        request: Request,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> Any:
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
+        actor_name = _resolve_actor_name(request, x_actor)
+        try:
+            return service.delete_installer_package(filename, actor_name=actor_name)
+        except Exception as exc:
+            return _error_response(exc)
 
     @router.post("/v1/system/installer-packages/upload", dependencies=admin_deps)
     async def upload_installer_package(
@@ -53,8 +89,11 @@ def build_system_router(
         x_actor: str | None = Header(default=None, alias="X-Actor"),
         content_length: str | None = Header(default=None, alias="Content-Length"),
     ) -> Any:
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
         target_name = (filename or x_filename or "").strip()
-        actor_name = str(x_actor or "").strip() or "human"
+        actor_name = _resolve_actor_name(request, x_actor)
         declared_size: int | None = None
         if content_length is not None and str(content_length).strip().isdigit():
             declared_size = int(str(content_length).strip())
@@ -64,6 +103,7 @@ def build_system_router(
                 request.stream(),
                 actor_name=actor_name,
                 content_length=declared_size,
+                is_disconnected_fn=request.is_disconnected,
             )
         except Exception as exc:
             return _error_response(exc)
@@ -71,9 +111,13 @@ def build_system_router(
     @router.post("/v1/system/platform-upgrade", dependencies=admin_deps)
     def start_platform_upgrade(
         body: dict[str, Any],
+        request: Request,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> Any:
-        actor_name = str(x_actor or "").strip() or "human"
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
+        actor_name = _resolve_actor_name(request, x_actor)
         try:
             result = service.start_platform_upgrade(body, actor_name=actor_name)
         except Exception as exc:
@@ -82,13 +126,19 @@ def build_system_router(
 
     @router.post("/v1/system/platform-upgrade/finalize", dependencies=cluster_deps)
     def finalize_platform_upgrade(body: dict[str, Any]) -> Any:
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
         try:
             return service.finalize_platform_upgrade(body)
         except Exception as exc:
             return _error_response(exc)
 
     @router.get("/v1/system/platform-upgrade/status", dependencies=admin_deps)
-    def platform_upgrade_status() -> dict[str, Any]:
+    def platform_upgrade_status() -> Any:
+        blocked = _reject_if_offline()
+        if blocked is not None:
+            return blocked
         return service.get_platform_upgrade_status()
 
     return router

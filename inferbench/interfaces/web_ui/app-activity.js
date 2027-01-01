@@ -32,6 +32,7 @@ const EVENT_TYPE_META = {
   export_created: { label: "快照导出", cat: "export" },
   snapshot_imported: { label: "快照导入", cat: "export" },
   installer_package_uploaded: { label: "更新包上传", cat: "system" },
+  installer_package_deleted: { label: "删除平台更新包", cat: "system" },
   agent_package_uploaded: { label: "Agent 包上传", cat: "node" },
   platform_upgrade_started: { label: "平台升级启动", cat: "system" },
   platform_upgrade_finalized: { label: "平台升级完成", cat: "system" },
@@ -125,7 +126,8 @@ function pushActivityEvent(raw) {
   }
   const meta = classifyEvent(parsed);
   const item = {
-    id: (parsed && parsed.seq) || (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),
+    id: (parsed && parsed.seq !== undefined) ? ((parsed.boot_id ? parsed.boot_id + ":" : "") + parsed.seq) : (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),
+    bootId: parsed && parsed.boot_id ? String(parsed.boot_id) : "",
     seq: parsed && parsed.seq,
     ts: (parsed && parsed.ts) || new Date().toISOString(),
     type: String((parsed && parsed.type) || "event"),
@@ -142,7 +144,7 @@ function pushActivityEvent(raw) {
     status: parsed && parsed.status ? String(parsed.status) : "",
     raw: typeof raw === "string" ? raw : JSON.stringify(parsed, null, 2)
   };
-  if (item.seq !== undefined && activityItems.some((x) => x.seq === item.seq)) return parsed;
+  if (item.seq !== undefined && activityItems.some((x) => x.seq === item.seq && (x.bootId || "") === (item.bootId || ""))) return parsed;
   activityItems.unshift(item);
   if (activityItems.length > MAX_ACTIVITY_ITEMS) activityItems.length = MAX_ACTIVITY_ITEMS;
   if (ui.eventsLog) ui.eventsLog.textContent = (item.raw + "\n" + ui.eventsLog.textContent).slice(0, 8000);
@@ -213,7 +215,7 @@ function _renderActivityJumps(it, liveExpIds, liveNodeIds) {
     if (it.rolloutId) {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-rollout="' + esc(it.rolloutId) + '">查看 OTA 进度</button>');
     }
-    if (it.upgradeId || it.type === "installer_package_uploaded") {
+    if (it.upgradeId || it.type === "installer_package_uploaded" || it.type === "installer_package_deleted") {
       jumps.push('<button class="ev-jump-btn" type="button" data-ev-platform-upgrade="1">查看平台升级</button>');
     }
   }

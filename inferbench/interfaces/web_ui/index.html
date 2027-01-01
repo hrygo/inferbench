@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261229r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261230r1" />
+  <link rel="stylesheet" href="./styles.css?v=20261231r2" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1092,6 +1092,9 @@
           </button>
         </div>
       </header>
+
+      <!-- Global non-blocking platform upgrade / reload banner -->
+      <div id="pu-global-banner" class="pu-global-banner" role="status" aria-live="polite" hidden></div>
 
       <!-- View 1: Overview Command Center -->
       <section id="view-overview" class="app-view" data-view-panel="overview">
@@ -3755,8 +3758,8 @@
     </div>
   </dialog>
 
-  <!-- Dialog: Platform All-in-One In-Place Upgrade -->
-  <dialog id="platform-upgrade-dialog" class="action-dialog modal--lg upgrade-dialog pu-dialog" aria-labelledby="platform-upgrade-title">
+  <!-- Dialog: Unified Platform & Cluster Update Center -->
+  <dialog id="platform-upgrade-dialog" class="action-dialog modal--lg upgrade-dialog pu-dialog" closedby="any" aria-labelledby="platform-upgrade-title">
     <div class="modal-shell">
       <header class="modal-header">
         <div class="modal-head-main">
@@ -3764,131 +3767,152 @@
             <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-upgrade"></use></svg>
           </span>
           <div class="modal-head-copy">
-            <h2 id="platform-upgrade-title">平台一键更新（All-in-One）</h2>
-            <p class="modal-head-sub" id="pu-host-summary">上传 All-in-One 更新包到控制面并一键完成控制面与节点 Agent 升级</p>
+            <h2 id="platform-upgrade-title">平台与集群更新中心</h2>
+            <p class="modal-head-sub" id="pu-host-summary">统一管理控制面 All-in-One 原地升级与节点 Agent 批量 OTA</p>
           </div>
         </div>
         <button class="dialog-close-btn" id="btn-pu-close" type="button" aria-label="关闭窗口">
           <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
       </header>
-      <div class="modal-body modal-body--form pu-modal-body">
-        <ol id="pu-stepper" class="pu-stepper" aria-label="一键更新步骤"></ol>
-
-        <section class="deploy-panel pu-panel">
-          <div class="deploy-panel-head">
-            <span class="deploy-panel-title">1. 上传或选择更新包</span>
-            <button class="btn btn--ghost btn--small" id="btn-pu-refresh" type="button">
-              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
-              <span class="btn-label">刷新列表</span>
-            </button>
-          </div>
-
-          <div id="pu-upload-dropzone" class="pu-dropzone" role="region" aria-label="上传 All-in-One 更新包">
-            <span class="pu-dropzone-icon" aria-hidden="true">
-              <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-upload-pkg"></use></svg>
-            </span>
-            <div class="pu-dropzone-copy">
-              <strong>拖拽或选择 All-in-One 更新包（.tar.gz）</strong>
-              <span id="pu-upload-arch-hint" class="muted">支持 inferbench-installer-{x86_64|aarch64}-{version}.tar.gz，上传后自动校验 SHA-256 与清单</span>
-            </div>
-            <div class="pu-dropzone-actions">
-              <button class="btn btn--primary btn--small" id="btn-pu-upload" type="button">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload-pkg"></use></svg>
-                <span class="btn-label">上传 All-in-One 包</span>
-              </button>
-              <input id="pu-installer-file" type="file" accept=".tar.gz,.gz" hidden />
-            </div>
-          </div>
-
-          <div id="pu-upload-notice" class="pu-upload-notice" role="status" hidden></div>
-
-          <div id="pu-upload-progress-wrap" class="pu-progress-wrap" hidden>
-            <div class="pu-progress-row">
-              <progress id="pu-upload-progress-bar" class="pu-progress" max="100" value="0" aria-labelledby="pu-upload-progress-text"></progress>
-              <button class="btn btn--ghost btn--small" id="btn-pu-upload-cancel" type="button" hidden>取消上传</button>
-            </div>
-            <div id="pu-upload-progress-text" class="muted pu-progress-text" role="status" aria-live="polite"></div>
-          </div>
-
-          <div id="pu-packages-list"></div>
-        </section>
-
-        <section class="deploy-panel pu-panel">
-          <div class="deploy-panel-head">
-            <span class="deploy-panel-title">2. 环境就绪预检</span>
-            <span id="pu-readiness-badge" class="badge">检测中</span>
-          </div>
-          <div id="pu-readiness-panel"></div>
-        </section>
-
-        <section class="deploy-panel pu-panel">
-          <div class="deploy-panel-head">
-            <span class="deploy-panel-title">3. 一键更新策略</span>
-          </div>
-          <div class="pu-primary-opt">
-            <label class="node-checkbox pu-primary-checkbox">
-              <input id="pu-opt-auto-agents" type="checkbox" checked />
-              <span>控制面升级成功后自动触发 Agent 批量 OTA 升级</span>
-            </label>
-            <p id="pu-agent-impact-hint" class="muted pu-opt-hint">控制面重启完成并通过健康验收后，自动按策略滚动升级过期节点 Agent。</p>
-          </div>
-          <details id="pu-advanced-options" class="pu-advanced-details">
-            <summary class="pu-advanced-summary">
-              <span>高级升级策略</span>
-              <span id="pu-advanced-summary" class="muted pu-advanced-meta">金丝雀先行 · 并发 2 · 排空等待</span>
-            </summary>
-            <div class="modal-grid-6 pu-advanced-grid">
-              <div class="form-field col-2">
-                <label class="node-checkbox">
-                  <input id="pu-opt-canary" type="checkbox" checked />
-                  <span>金丝雀首节点先行</span>
-                </label>
-              </div>
-              <div class="form-field col-2">
-                <label for="pu-opt-concurrency">最大并发数</label>
-                <input id="pu-opt-concurrency" type="number" min="1" max="8" value="2" />
-              </div>
-              <div class="form-field col-2">
-                <label for="pu-opt-busy-policy">节点忙碌策略</label>
-                <select id="pu-opt-busy-policy">
-                  <option value="drain_wait" selected>排空等待（待当前任务完成）</option>
-                  <option value="skip">跳过忙碌节点</option>
-                </select>
-              </div>
-              <div class="form-field col-6">
-                <label class="node-checkbox">
-                  <input id="pu-opt-downgrade" type="checkbox" />
-                  <span>允许降级至更旧版本（不推荐）</span>
-                </label>
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <section class="deploy-panel pu-panel">
-          <div class="deploy-panel-head">
-            <span class="deploy-panel-title">4. 执行状态与结果</span>
-            <div class="pu-status-head-right">
-              <span id="pu-status-elapsed" class="muted pu-status-elapsed" hidden></span>
-              <span id="pu-status-phase" class="badge">空闲</span>
-            </div>
-          </div>
-          <p id="pu-status-message" class="pu-status-msg">尚未执行平台升级</p>
-          <p id="pu-status-meta" class="muted pu-status-meta"></p>
-          <div id="pu-ota-embed" class="pu-ota-embed" hidden></div>
-          <div id="pu-complete-banner" class="pu-complete-banner" hidden></div>
-          <p id="pu-status-error" class="form-error pu-status-error" role="alert" hidden></p>
-          <div class="pu-status-actions">
-            <button class="btn btn--secondary btn--small" id="btn-pu-copy-log" type="button" hidden>
-              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-              <span class="btn-label">复制诊断日志</span>
-            </button>
-            <button class="btn btn--secondary btn--small" id="btn-pu-open-rollout" type="button" hidden>查看关联 Agent OTA 进度</button>
-          </div>
-        </section>
+      <div class="pu-tabs" role="tablist" aria-label="更新中心视图">
+        <button class="pu-tab is-active" id="pu-tab-control" type="button" role="tab" aria-selected="true" aria-controls="pu-pane-control" tabindex="0" data-pu-tab-btn="control">
+          <span>控制面 / All-in-One 升级</span>
+          <span class="pu-tab-badge" id="pu-tab-badge-control" hidden></span>
+        </button>
+        <button class="pu-tab" id="pu-tab-agents" type="button" role="tab" aria-selected="false" aria-controls="pu-pane-agents" tabindex="-1" data-pu-tab-btn="agents">
+          <span>节点 Agent 版本与 OTA</span>
+          <span class="pu-tab-badge" id="pu-tab-badge-agents" hidden></span>
+        </button>
       </div>
-      <footer class="modal-footer">
+      <div class="modal-body modal-body--form pu-modal-body">
+        <div id="pu-pane-control" class="pu-pane" role="tabpanel" aria-labelledby="pu-tab-control">
+          <ol id="pu-stepper" class="pu-stepper" aria-label="一键更新步骤"></ol>
+
+          <section class="deploy-panel pu-panel" id="pu-panel-pkg">
+            <div class="deploy-panel-head">
+              <span class="deploy-panel-title">1. 上传或选择更新包</span>
+              <button class="btn btn--ghost btn--small" id="btn-pu-refresh" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+                <span class="btn-label">刷新列表</span>
+              </button>
+            </div>
+
+            <div id="pu-upload-dropzone" class="pu-dropzone" role="region" aria-label="上传 All-in-One 更新包">
+              <span class="pu-dropzone-icon" aria-hidden="true">
+                <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-upload-pkg"></use></svg>
+              </span>
+              <div class="pu-dropzone-copy">
+                <strong>拖拽或选择 All-in-One 更新包（.tar.gz）</strong>
+                <span id="pu-upload-arch-hint" class="muted">支持 inferbench-installer-{x86_64|aarch64}-{version}.tar.gz，上传后自动校验 SHA-256 与清单</span>
+              </div>
+              <div class="pu-dropzone-actions">
+                <button class="btn btn--primary btn--small" id="btn-pu-upload" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload-pkg"></use></svg>
+                  <span class="btn-label">上传 All-in-One 包</span>
+                </button>
+                <input id="pu-installer-file" type="file" accept=".tar.gz,.gz" hidden />
+              </div>
+            </div>
+
+            <div id="pu-upload-notice" class="pu-upload-notice" role="status" hidden></div>
+
+            <div id="pu-upload-progress-wrap" class="pu-progress-wrap" hidden>
+              <div class="pu-progress-row">
+                <progress id="pu-upload-progress-bar" class="pu-progress" max="100" value="0" aria-labelledby="pu-upload-progress-text"></progress>
+                <button class="btn btn--ghost btn--small" id="btn-pu-upload-cancel" type="button" hidden>取消上传</button>
+              </div>
+              <div id="pu-upload-progress-text" class="muted pu-progress-text" role="status" aria-live="polite"></div>
+            </div>
+
+            <div id="pu-packages-list"></div>
+          </section>
+
+          <section class="deploy-panel pu-panel" id="pu-panel-readiness">
+            <div class="deploy-panel-head">
+              <span class="deploy-panel-title">2. 环境就绪预检</span>
+              <span id="pu-readiness-badge" class="badge">检测中</span>
+            </div>
+            <div id="pu-readiness-panel"></div>
+          </section>
+
+          <section class="deploy-panel pu-panel" id="pu-panel-strategy">
+            <div class="deploy-panel-head">
+              <span class="deploy-panel-title">3. 一键更新策略</span>
+            </div>
+            <div class="pu-primary-opt">
+              <label class="node-checkbox pu-primary-checkbox">
+                <input id="pu-opt-auto-agents" type="checkbox" checked />
+                <span>控制面升级成功后自动触发 Agent 批量 OTA 升级</span>
+              </label>
+              <p id="pu-agent-impact-hint" class="muted pu-opt-hint">控制面重启完成并通过健康验收后，自动按策略滚动升级过期节点 Agent。</p>
+            </div>
+            <details id="pu-advanced-options" class="pu-advanced-details">
+              <summary class="pu-advanced-summary">
+                <span>高级升级策略</span>
+                <span id="pu-advanced-summary" class="muted pu-advanced-meta">金丝雀先行 · 并发 2 · 排空等待</span>
+              </summary>
+              <div class="modal-grid-6 pu-advanced-grid">
+                <div class="form-field col-2">
+                  <label class="node-checkbox">
+                    <input id="pu-opt-canary" type="checkbox" checked />
+                    <span>金丝雀首节点先行</span>
+                  </label>
+                </div>
+                <div class="form-field col-2">
+                  <label for="pu-opt-concurrency">最大并发数</label>
+                  <input id="pu-opt-concurrency" type="number" min="1" max="8" value="2" />
+                </div>
+                <div class="form-field col-2">
+                  <label for="pu-opt-busy-policy">节点忙碌策略</label>
+                  <select id="pu-opt-busy-policy">
+                    <option value="drain_wait" selected>排空等待（待当前任务完成）</option>
+                    <option value="skip">跳过忙碌节点</option>
+                  </select>
+                </div>
+                <div class="form-field col-6">
+                  <label class="node-checkbox">
+                    <input id="pu-opt-downgrade" type="checkbox" />
+                    <span>允许降级至更旧版本（不推荐）</span>
+                  </label>
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <section class="deploy-panel pu-panel" id="pu-panel-status">
+            <div class="deploy-panel-head">
+              <span class="deploy-panel-title" id="pu-status-panel-title">4. 执行状态与结果</span>
+              <div class="pu-status-head-right">
+                <button class="btn btn--ghost btn--small" id="btn-pu-toggle-config" type="button" hidden>展开配置</button>
+                <span id="pu-status-elapsed" class="muted pu-status-elapsed" hidden></span>
+                <span id="pu-status-phase" class="badge">空闲</span>
+              </div>
+            </div>
+            <div id="pu-phase-timeline"></div>
+            <p id="pu-status-message" class="pu-status-msg">尚未执行平台升级</p>
+            <p id="pu-status-meta" class="muted pu-status-meta"></p>
+            <details id="pu-live-log-details" class="pu-live-log-details" hidden>
+              <summary class="pu-live-log-summary">实时脱敏执行日志</summary>
+              <pre id="pu-live-log-pre" class="pu-live-log-pre"></pre>
+            </details>
+            <div id="pu-ota-embed" class="pu-ota-embed" hidden></div>
+            <div id="pu-complete-banner" class="pu-complete-banner" hidden></div>
+            <p id="pu-status-error" class="form-error pu-status-error" role="alert" hidden></p>
+            <div class="pu-status-actions">
+              <button class="btn btn--secondary btn--small" id="btn-pu-copy-log" type="button" hidden>
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                <span class="btn-label">复制诊断日志</span>
+              </button>
+              <button class="btn btn--secondary btn--small" id="btn-pu-open-rollout" type="button" hidden>查看关联 Agent OTA 进度</button>
+            </div>
+          </section>
+        </div>
+
+        <div id="pu-pane-agents" class="pu-pane" role="tabpanel" aria-labelledby="pu-tab-agents" hidden></div>
+      </div>
+      <div id="pu-confirm-bar" class="pu-confirm-bar" role="region" aria-label="确认平台原地升级影响" hidden></div>
+      <footer class="modal-footer" id="pu-footer-control">
         <span id="pu-footer-summary" class="pu-footer-summary muted">请选择或上传更新包</span>
         <div class="modal-footer-actions">
           <button class="btn btn--ghost btn--small" id="btn-pu-cancel-footer" type="button">关闭</button>
@@ -3924,19 +3948,21 @@
   <script src="./app-offline-nodes.js?v=20261229r12"></script>
   <script src="./app-offline-services.js?v=20261229r12"></script>
   <script src="./app-offline-studies.js?v=20261229r15"></script>
-  <script src="./app-offline-topology.js?v=20261229r12"></script>
-  <script src="./app-upgrade.js?v=20261230r1"></script>
-  <script src="./app-platform-upgrade-render.js?v=20261230r1"></script>
-  <script src="./app-platform-upgrade.js?v=20261230r1"></script>
+  <script src="./app-topology-swimlane.js?v=20261231r3"></script>
+  <script src="./app-offline-topology.js?v=20261231r3"></script>
+  <script src="./app-upgrade.js?v=20261231r1"></script>
+  <script src="./app-platform-upgrade-render.js?v=20261231r1"></script>
+  <script src="./app-platform-upgrade-center.js?v=20261231r1"></script>
+  <script src="./app-platform-upgrade.js?v=20261231r1"></script>
   <script src="./app-node-cards.js?v=20261229r12"></script>
   <script src="./app-nodes.js?v=20261225r1"></script>
   <script src="./app-services-helpers.js?v=20261231r1"></script>
   <script src="./app-services.js?v=20261229r15"></script>
-  <script src="./app-topology-helpers.js?v=20261229r12"></script>
-  <script src="./app-topology.js?v=20261229r12"></script>
-  <script src="./app-activity.js?v=20261230r1"></script>
+  <script src="./app-topology-helpers.js?v=20261231r3"></script>
+  <script src="./app-topology.js?v=20261231r3"></script>
+  <script src="./app-activity.js?v=20261231r1"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261229r13"></script>
+  <script src="./app-workspace.js?v=20261231r1"></script>
   <script src="./app-studies-helpers.js?v=20261231r1"></script>
   <script src="./app-studies-render.js?v=20261229r15"></script>
   <script src="./app-studies-charts.js?v=20261229r12"></script>
