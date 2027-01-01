@@ -1,0 +1,101 @@
+# Kubernetes Full-Node Production Pool Deployment Template (8x Hygon BW1100 144GiB = 4x(TP2+EP2) + Unified Router :8000)
+# Delivers 654.9-731.3 GiB net FP8 KV cache (~66M-74M tokens across 4 workers) with Host PLE RAM = 0 GiB.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qwen4-35b-a3b-bw1100-full-4xtp2ep2
+  labels:
+    app: qwen4-35b-a3b
+    topology: 4xtp2ep2
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: qwen4-35b-a3b
+      topology: 4xtp2ep2
+  template:
+    metadata:
+      labels:
+        app: qwen4-35b-a3b
+        topology: 4xtp2ep2
+    spec:
+      containers:
+        - name: vllm-qwen4-full-node
+          image: hygon-vllm:0.33.0-ubuntu22.04-dtk2610-py3.12
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              cd /workspace/qwen4_kit
+              export DEPLOY_MODE=full_node BASE_PORT=8100 ROUTER_PORT=8000
+              export MODEL_DIR=/models/Qwen4-35B-A3B-channel-w8a8-slimquant
+              export CACHE_ROOT=/cache/qwen4_dtk2610
+              ./start_qwen4_bw1100_4xtp2ep2.sh
+              tail -F logs_full_node/router_8000.log logs_full_node/vllm_w*.log
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+          ports:
+            - name: router-http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "64"
+              memory: "256Gi"
+              dcu-bw1100: "8"
+            limits:
+              cpu: "128"
+              memory: "384Gi"
+              dcu-bw1100: "8"
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: 8000
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: hyhal
+              mountPath: /opt/hyhal
+              readOnly: true
+            - name: model-weights
+              mountPath: /models/Qwen4-35B-A3B-channel-w8a8-slimquant
+              readOnly: true
+            - name: compile-cache
+              mountPath: /cache/qwen4_dtk2610
+            - name: qwen4-kit
+              mountPath: /workspace/qwen4_kit
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Gi
+        - name: hyhal
+          hostPath:
+            path: /opt/hyhal
+            type: Directory
+        - name: model-weights
+          hostPath:
+            path: /data/models/Qwen4-35B-A3B-channel-w8a8-slimquant
+            type: Directory
+        - name: compile-cache
+          hostPath:
+            path: /data/nvme_cache/qwen4_dtk2610
+            type: DirectoryOrCreate
+        - name: qwen4-kit
+          hostPath:
+            path: /data/qwen4-35b-a3b-bw1100-tp2ep2
+            type: Directory
