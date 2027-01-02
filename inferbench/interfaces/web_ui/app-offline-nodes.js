@@ -22,6 +22,22 @@ function _selectOfflineNodeRowDom(nodeId) {
   });
 }
 
+function _resolveOfflineNodeRowMetrics(n) {
+  const rt = n && n.runtime_summary && typeof n.runtime_summary === "object" ? n.runtime_summary : {};
+  const cards = Array.isArray(n && n.cards) ? n.cards : (rt.sample && Array.isArray(rt.sample.cards) ? rt.sample.cards : []);
+  let hbm = rt.hbm_peak_pct !== undefined ? rt.hbm_peak_pct : (rt.hbm_pct !== undefined ? rt.hbm_pct : n && n.hbm_peak_pct);
+  let util = rt.card_util_avg_pct !== undefined ? rt.card_util_avg_pct : (rt.util_avg_pct !== undefined ? rt.util_avg_pct : n && n.card_util_avg_pct);
+  if ((hbm === undefined || hbm === null) && cards.length) {
+    const hv = cards.map((c) => _offNum(c && c.hbm_pct)).filter(Number.isFinite);
+    if (hv.length) hbm = Math.max.apply(null, hv);
+  }
+  if ((util === undefined || util === null) && cards.length) {
+    const uv = cards.map((c) => _offNum(c && c.util_pct)).filter(Number.isFinite);
+    if (uv.length) util = uv.reduce((a, b) => a + b, 0) / uv.length;
+  }
+  return { hbm, util };
+}
+
 function _offTempPill(tempC) {
   const n = _offNum(tempC);
   if (!Number.isFinite(n)) return '<span class="off-temp-pill is-neutral">—</span>';
@@ -66,8 +82,7 @@ async function loadOfflineNodesView() {
     if (listEl) {
       listEl.innerHTML = nodes.map((n) => {
         const active = n.node_id === _offNodeActiveId;
-        const hbm = n.runtime_summary && n.runtime_summary.hbm_peak_pct;
-        const util = n.runtime_summary && n.runtime_summary.card_util_avg_pct;
+        const { hbm, util } = _resolveOfflineNodeRowMetrics(n);
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-node-row="' + _offEsc(n.node_id) + '">' +
           '<td><span class="off-code-chip" title="' + _offEsc(n.node_id) + '">' + _offEsc(n.node_id) + '</span></td>' +
           '<td><span class="off-mono-text off-cell-nowrap" title="' + _offEsc(n.host_ip || "—") + '">' + _offEsc(n.host_ip || "—") + '</span></td>' +
@@ -144,6 +159,8 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
         '</span><button class="btn btn--secondary btn--small" type="button" data-off-zoom-reset="1">退出切片 · 返回全窗口</button></div>'
       : "";
 
+    const declaredCards = Number(rt.card_count || (obs.node && obs.node.card_count) || 0);
+    const cardsMetaTxt = cards.length > 0 ? (cards.length + " 张加速卡") : (declaredCards > 0 ? ("声明 " + declaredCards + " 张 · 未采集单卡明细") : "未采集单卡明细");
     const cardHtml = cards.length
       ? '<div class="off-card-grid">' + cards.map((c) => {
           const hp = _offNum(c && c.hbm_pct);
@@ -156,7 +173,7 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
             '</div>' +
           '</div>';
         }).join("") + '</div>'
-      : '<div class="off-chart-empty">无末态单卡矩阵</div>';
+      : '<div class="off-chart-empty">' + _offEsc(declaredCards > 0 ? ("该节点声明 " + declaredCards + " 张加速卡，当前快照未含末态单卡明细") : "无末态单卡矩阵") + '</div>';
 
     const winChips = windows.length
       ? '<div class="off-chip-bar">' + windows.map((w) => {
@@ -192,7 +209,7 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
         '<div class="off-kpi-card' + kpiCls(hbmT) + '"><span>末态 HBM 峰值</span><b class="' + valCls(hbmT) + '">' + _offEsc(hbmPeak) + '</b></div>' +
         '<div class="off-kpi-card"><span>末态卡利用率均值</span><b>' + _offEsc(utilAvg) + '</b></div>' +
         '<div class="off-kpi-card' + kpiCls(kvT) + '"><span>窗口 KV Cache 峰值</span><b class="' + valCls(kvT) + '">' + _offEsc(kvPeak) + '</b></div>' +
-        '<div class="off-kpi-card' + kpiCls(evT) + '"><span>加速卡 / 告警事件</span><b class="' + valCls(evT) + '">' + _offEsc(cards.length) + ' / ' + _offEsc(events.length) + '</b></div>' +
+        '<div class="off-kpi-card' + kpiCls(evT) + '"><span>加速卡 / 告警事件</span><b class="' + valCls(evT) + '">' + _offEsc((cards.length || declaredCards || 0) + ' / ' + events.length) + '</b></div>' +
       '</div>' +
       zoomBanner +
       '<div class="off-panel-card">' +
@@ -202,7 +219,7 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
       '</div>' +
       '<div class="off-two-col">' +
         '<div class="off-panel-card">' +
-          '<div class="off-panel-card-head"><h4>末态单卡矩阵</h4><span class="off-panel-meta">' + _offEsc(cards.length) + ' 张加速卡</span></div>' +
+          '<div class="off-panel-card-head"><h4>末态单卡矩阵</h4><span class="off-panel-meta">' + _offEsc(cardsMetaTxt) + '</span></div>' +
           cardHtml +
         '</div>' +
         '<div class="off-panel-card">' +

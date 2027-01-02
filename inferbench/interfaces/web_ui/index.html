@@ -3100,6 +3100,7 @@
 
       <!-- View 9: Unified Offline Analysis & Mirror Export/Import -->
       <section id="view-offline" class="app-view" data-view-panel="offline" hidden>
+        <div id="offline-airgap-banner" class="off-airgap-banner" hidden role="status"></div>
         <div class="offline-workspace-bar">
           <div class="offline-subtabs" role="tablist" aria-label="离线分析子工作区">
             <button class="offline-subtab is-active" type="button" role="tab" aria-selected="true" data-offline-tab="export">
@@ -3112,8 +3113,12 @@
             </button>
             <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="history">
               <svg class="ui-icon ui-icon--xs" aria-hidden="true"><use href="#ic-chart"></use></svg>
-              <span>批次历史与只读分析</span>
+              <span>批次只读诊断</span>
               <span id="offline-tab-batch-count" class="offline-tab-badge" hidden>0</span>
+            </button>
+            <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="compare">
+              <svg class="ui-icon ui-icon--xs" aria-hidden="true"><use href="#ic-sliders"></use></svg>
+              <span>双快照对比</span>
             </button>
           </div>
         </div>
@@ -3373,8 +3378,11 @@
                 <p>切换活跃切片以联动下方只读分析视图，或清理不再需要的历史批次。</p>
               </div>
             </div>
+            <div id="offline-batches-summary" class="off-batches-summary"></div>
             <div id="offline-batches-list" class="offline-batches-list"></div>
           </div>
+
+          <div id="offline-diag-summary-slot" class="off-diag-slot" hidden></div>
 
           <!-- Unified Readonly Analysis Shell -->
           <div class="offline-analysis-shell">
@@ -4962,6 +4970,7 @@
   <script src="./app-runs-helpers.js?v=20261229r15"></script>
   <script src="./app-runs-ledger.js?v=20270102w3"></script>
   <script src="./app-runs.js?v=20261229r15"></script>
+  <script src="./app-offline-visuals.js?v=20270102w4"></script>
   <script src="./app-offline.js?v=20261229r13"></script>
   <script src="./app-offline-metrics.js?v=20261229r13"></script>
   <script src="./app-offline-readonly.js?v=20261229r14"></script>

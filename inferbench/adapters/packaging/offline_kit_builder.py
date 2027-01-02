@@ -110,6 +110,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app-runs-helpers.js",
     "inferbench/interfaces/web_ui/app-runs-ledger.js",
     "inferbench/interfaces/web_ui/app-runs.js",
+    "inferbench/interfaces/web_ui/app-offline-visuals.js",
     "inferbench/interfaces/web_ui/app-offline.js",
     "inferbench/interfaces/web_ui/app-offline-metrics.js",
     "inferbench/interfaces/web_ui/app-offline-readonly.js",
