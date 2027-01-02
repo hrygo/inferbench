@@ -1,0 +1,8 @@
+interface:
+  display_name: "InferBench 矢量演示稿生成器"
+  short_description: "生成 InferBench 16:9 纯矢量 HTML 演示稿，支持双方案对比与脱敏导出矢量 PDF 和 4K PNG"
+  brand_color: "#003584"
+  default_prompt: "使用 $inferbench-ppt-deck 基于当前 InferBench 架构文档或评测数据生成 16:9 纯矢量 HTML 演示稿，并经 11 项脱敏与排版门禁后输出至 output/。"
+
+policy:
+  allow_implicit_invocation: true
