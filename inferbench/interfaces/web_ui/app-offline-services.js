@@ -74,12 +74,17 @@ async function loadOfflineServicesView() {
         const active = s.service_id === _offSvcActiveId;
         const svcName = s.display_name || s.service_id;
         const modelsStr = (s.models || []).join(", ") || "—";
+        const epHint = (Array.isArray(s.entry_urls) && s.entry_urls[0])
+          ? String(s.entry_urls[0]).replace(/^https?:\/\//, "")
+          : (Array.isArray(s.members) && s.members[0] && s.members[0].node_id ? String(s.members[0].node_id) : "");
+        const hbmVal = snap.hbm_peak_pct !== undefined ? snap.hbm_peak_pct : (snap.hbm_pct !== undefined ? snap.hbm_pct : s.hbm_peak_pct);
+        const kvVal = snap.engine_kv_cache_usage_pct !== undefined ? snap.engine_kv_cache_usage_pct : (snap.kv_cache_pct_peak !== undefined ? snap.kv_cache_pct_peak : s.kv_cache_pct_peak);
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-svc-row="' + _offEsc(s.service_id) + '">' +
-          '<td><strong class="off-cell-clamp" title="' + _offEsc(svcName) + '">' + _offEsc(svcName) + '</strong></td>' +
+          '<td><div class="off-cell-stack"><strong class="off-cell-clamp" title="' + _offEsc(svcName) + '">' + _offEsc(svcName) + '</strong><span class="off-cell-clamp" title="' + _offEsc(s.service_id + (epHint ? " · " + epHint : "")) + '">' + _offEsc(s.service_id) + (epHint ? (' · <code class="off-inline-host">' + _offEsc(epHint) + '</code>') : '') + '</span></div></td>' +
           '<td><span class="off-mono-text off-cell-clamp" title="' + _offEsc(modelsStr) + '">' + _offEsc(modelsStr) + '</span></td>' +
           '<td><span class="off-code-chip">' + _offEsc(s.architecture || "—") + ' · DP=' + _offEsc(s.effective_dp_size || 1) + '</span></td>' +
-          '<td>' + _offPercentBar(snap.hbm_peak_pct) + '</td>' +
-          '<td>' + _offPercentBar(snap.engine_kv_cache_usage_pct) + '</td>' +
+          '<td>' + _offPercentBar(hbmVal) + '</td>' +
+          '<td>' + _offPercentBar(kvVal) + '</td>' +
           '<td>' + _offStatusPill(s.status || "unknown") + '</td></tr>';
       }).join("");
     }

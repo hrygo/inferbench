@@ -38,9 +38,11 @@ async function loadOfflineStudiesView() {
   if (seq !== _offStudiesViewSeq) return;
   const listEl = $("offline-studies-list");
   const detailEl = $("offline-study-detail");
+  const wrapEl = listEl && listEl.closest ? listEl.closest(".off-two-col") : null;
   if (!sid) {
     if (listEl) listEl.innerHTML = '<div class="offline-empty-state"><span>请先在「导入镜像」上传或从本机最近导出暂存导入快照。</span></div>';
-    if (detailEl) detailEl.innerHTML = "";
+    if (detailEl) { detailEl.innerHTML = ""; detailEl.hidden = true; }
+    if (wrapEl) wrapEl.classList.add("is-empty-single");
     return;
   }
   try {
@@ -50,9 +52,12 @@ async function loadOfflineStudiesView() {
     const r = typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender : null;
     if (!studies.length) {
       if (listEl) listEl.innerHTML = '<div class="offline-empty-state">当前离线镜像批次不包含 A/B/N 对照实验记录。</div>';
-      if (detailEl) detailEl.innerHTML = "";
+      if (detailEl) { detailEl.innerHTML = ""; detailEl.hidden = true; }
+      if (wrapEl) wrapEl.classList.add("is-empty-single");
       return;
     }
+    if (detailEl) detailEl.hidden = false;
+    if (wrapEl) wrapEl.classList.remove("is-empty-single");
     if (!_offStudyActiveId || !studies.some((s) => s.study_id === _offStudyActiveId)) {
       _offStudyActiveId = String(studies[0].study_id);
     }
@@ -98,7 +103,11 @@ async function loadRecentLocalExportsForStage() {
     const res = await fetchJson("/v1/mirrors?kind=export&limit=10");
     const items = (Array.isArray(res.exports) ? res.exports : (Array.isArray(res.items) ? res.items : []))
       .filter((x) => String(x.status || "") === "completed");
-    if (!items.length) { box.innerHTML = '<p class="study-muted">暂无可一键暂存的本机导出包。</p>'; return; }
+    if (!items.length) {
+      const goBtn = (typeof isOfflineRuntime === "function" && isOfflineRuntime()) ? "" : ' <button type="button" class="btn btn--secondary btn--small" data-goto-export="1">前往导出镜像</button>';
+      box.innerHTML = '<div class="off-recent-empty"><span class="study-muted">暂无可一键暂存的本机导出包。</span>' + goBtn + '</div>';
+      return;
+    }
     box.innerHTML = items.slice(0, 6).map((ex) => {
       const eid = String(ex.export_id || "");
       const lbl = ex.bundle_label || ex.filename || eid;
@@ -158,6 +167,7 @@ function wireOfflineStudiesUi() {
       if (qid) void stageMirrorFromExportId(qid);
       return;
     }
+    if (el.closest("[data-goto-export]")) { if (typeof setOfflineTab === "function") setOfflineTab("export"); return; }
     if (el.closest('[data-offline-tab="import"]')) { void loadRecentLocalExportsForStage(); }
   });
   const refreshBtn = $("btn-refresh");

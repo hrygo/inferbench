@@ -51,12 +51,7 @@ function syncLedgerSelectionUi() {
   const countEl = $("runs-batch-count");
   const selectAll = $("exp-select-all");
   const tbody = ui.ledgerBody || ui.expsTbody || $("exps-tbody");
-  if (state.selectedExperiments && state.selectedExperiments instanceof Set) {
-    const valid = new Set(state.experiments.map((e) => String(e.experiment_id || "")));
-    Array.from(state.selectedExperiments).forEach((id) => {
-      if (!valid.has(id)) state.selectedExperiments.delete(id);
-    });
-  }
+  if (state.selectedExperiments instanceof Set) { const v = new Set(state.experiments.map((e) => String(e.experiment_id || ""))); state.selectedExperiments.forEach((id) => { if (!v.has(id)) state.selectedExperiments.delete(id); }); }
   const n = state.selectedExperiments ? state.selectedExperiments.size : 0;
   if (bar) bar.hidden = n === 0;
   if (countEl) countEl.textContent = String(n);
@@ -147,6 +142,12 @@ function renderMirrorBanner() {
     }
   }
   syncOfflineBatchCounts();
+  const airEl = $("offline-airgap-banner");
+  const isOff = isOfflineRuntime();
+  if (airEl && typeof renderAirGappedBannerHtml === "function") { const ah = renderAirGappedBannerHtml(isOff, active); airEl.innerHTML = ah; airEl.hidden = !ah; }
+  ["btn-offline-export-now", "btn-offline-export-preview"].forEach((id) => { const b = $(id); if (b) { b.disabled = isOff; b.title = isOff ? "纯离线只读模式不支持导出在线集群" : ""; } });
+  const expTab = (typeof document !== "undefined" && typeof document.querySelector === "function") ? document.querySelector('[data-offline-tab="export"]') : null;
+  if (expTab) expTab.classList.toggle("is-offline-locked", isOff);
 }
 async function activateMirrorBatchById(batchId) {
   if (!batchId) return;
@@ -164,24 +165,26 @@ async function activateMirrorBatchById(batchId) {
     if (offlineState.tab === "import") setOfflineTab("history");
   } catch (err) { showToast("切换批次失败：" + friendlyError(err), "error"); }
 }
+function syncOfflineDiagSlot() {
+  const el = $("offline-diag-summary-slot");
+  if (!el || typeof renderOfflineDiagHeroHtml !== "function") return;
+  const active = getActiveMirrorBatch();
+  el.hidden = offlineState.tab !== "history";
+  if (!el.hidden) el.innerHTML = renderOfflineDiagHeroHtml(active, offlineState.metrics.items, null, null);
+}
 function setOfflineTab(tabName) {
-  const valid = ["export", "import", "history"];
+  const valid = ["export", "import", "history", "compare"];
   const next = valid.includes(tabName) ? tabName : (isOfflineRuntime() ? (getActiveMirrorBatch() ? "history" : "import") : "export");
   offlineState.tab = next;
-  document.querySelectorAll("[data-offline-tab]").forEach((btn) => {
-    const active = btn.getAttribute("data-offline-tab") === next;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-  });
-  document.querySelectorAll("[data-offline-pane]").forEach((pane) => {
-    pane.hidden = pane.getAttribute("data-offline-pane") !== next;
-  });
-  if (next === "export") {
-    renderOfflineExportPickers();
-    updateConventionCapsules();
-  } else if (next === "history") {
+  document.querySelectorAll("[data-offline-tab]").forEach((b) => { const a = b.getAttribute("data-offline-tab") === next; b.classList.toggle("is-active", a); b.setAttribute("aria-selected", a ? "true" : "false"); });
+  document.querySelectorAll("[data-offline-pane]").forEach((p) => { const k = p.getAttribute("data-offline-pane"); p.hidden = next === "compare" ? k !== "history" : k !== next; });
+  const dt = document.querySelector(".offline-detail-tabs"); if (dt) dt.hidden = next === "compare";
+  if (next === "export") { renderOfflineExportPickers(); updateConventionCapsules(); }
+  else if (next === "history" || next === "compare") {
     void loadOfflineHistory();
-    if (typeof refreshOfflineReadonlyContext === "function") void refreshOfflineReadonlyContext();
+    if (typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab(next === "compare" ? "compare" : "metrics");
+    if (next === "history" && typeof refreshOfflineReadonlyContext === "function") void refreshOfflineReadonlyContext();
+    syncOfflineDiagSlot();
   }
 }
 function applyOfflineRouteParams(params) {
@@ -429,8 +432,9 @@ async function runMirrorExportNow() {
     if (typeof renderOfflineExportDone === "function") renderOfflineExportDone(statusEl, rec, exportId);
     else { if (statusEl) statusEl.textContent = "导出完成：" + (rec.filename || exportId); void loadOfflineHistory(); }
   } catch (err) {
-    if (statusEl) statusEl.textContent = "导出失败：" + friendlyError(err);
-    showToast("镜像导出失败：" + friendlyError(err), "error");
+    const msg = /409|OFFLINE_MODE_UNSUPPORTED/i.test(String(err && (err.status || err.message || err))) ? "纯离线只读模式下已锁定写操作 (409)" : friendlyError(err);
+    if (statusEl) statusEl.textContent = "导出失败：" + msg;
+    showToast("镜像导出失败：" + msg, "error");
   } finally {
     offlineState.exportBusy = false;
     if (btn) btn.disabled = false;
@@ -595,6 +599,7 @@ async function loadOfflineHistory(preferredBatchId) {
       Object.assign(offlineState.metrics, { batchId: targetBatch, page: 1, expanded: {}, seriesCache: {} });
       await loadInstanceMetrics();
     } else if (typeof renderMetricsCoverageBanner === "function") { renderMetricsCoverageBanner(); }
+    syncOfflineDiagSlot();
   } catch (err) {
     const listEl = $("offline-batches-list");
     if (listEl) listEl.innerHTML = '<p class="empty-note">加载批次历史失败：' + esc(friendlyError(err)) + '</p>';
@@ -612,7 +617,7 @@ async function loadInstanceMetrics() {
     const data = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(m.batchId) + "/metrics/instances?" + qs.toString());
     if (reqSeq !== offlineState.metricsReqSeq) return;
     m.loading = false; m.items = Array.isArray(data.items) ? data.items : [];
-    m.total = Number(data.total || m.items.length || 0); renderInstanceMetricsTable();
+    m.total = Number(data.total || m.items.length || 0); renderInstanceMetricsTable(); syncOfflineDiagSlot();
   } catch (err) {
     if (reqSeq !== offlineState.metricsReqSeq) return;
     m.loading = false;

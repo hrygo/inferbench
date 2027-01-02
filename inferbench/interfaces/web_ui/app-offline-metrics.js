@@ -290,7 +290,7 @@ function renderInstanceMetricsTable() {
         content = '<div class="offline-series-grid">' +
           _buildSparklineCard(series.points, "output_tok_s", "输出吞吐", " tok/s", "var(--accent)") +
           _buildSparklineCard(series.points, tfSpec.field, tfSpec.label, " ms", "var(--warn-solid)") +
-          _buildSparklineCard(series.points, tpSpec.field, tpSpec.label, " ms", "#6366f1") +
+          _buildSparklineCard(series.points, tpSpec.field, tpSpec.label, " ms", "#0284C7") +
           _buildSparklineCard(series.points, "engine_kv_cache_usage_pct", "KV Cache", "%", "var(--success-solid)") +
         '</div>';
       }
@@ -300,12 +300,13 @@ function renderInstanceMetricsTable() {
     const svcText = String(row.service_id || "—");
     const nodeText = String(row.node_id || "—");
     const roleText = String(row.role || "unified");
+    const hostMeta = [row.host_ip || "", row.listen_port || row.port ? (":" + (row.listen_port || row.port)) : ""].filter(Boolean).join("");
     const ttftPicked = _pickRowLatency(row, "ttft_p95_ms", "engine_ttft_win_p95_ms", "engine_ttft_win_avg_ms");
     const tpotPicked = _pickRowLatency(row, "tpot_p95_ms", "engine_tpot_win_p95_ms", "engine_tpot_win_avg_ms");
     return '<tr class="' + (isExp ? "is-expanded" : "") + '">' +
-      '<td><button class="btn btn--ghost btn--small off-expand-btn" type="button" aria-expanded="' + (isExp ? "true" : "false") + '" data-expand-instance="' + esc(key) + '" data-inst-id="' + esc(row.instance_id || "") + '" data-svc-id="' + esc(row.service_id || "") + '" data-node-id="' + esc(row.node_id || "") + '" data-role="' + esc(row.role || "") + '">' +
-        (isExp ? "收起" : "曲线") + '</button></td>' +
-      '<td><div class="off-cell-stack"><strong class="off-cell-clamp" title="' + esc(instText) + '">' + esc(instText) + '</strong><span class="off-cell-clamp" title="' + esc(svcText) + '">' + esc(svcText) + '</span></div></td>' +
+      '<td><button class="btn btn--secondary btn--small off-expand-btn" type="button" aria-expanded="' + (isExp ? "true" : "false") + '" data-expand-instance="' + esc(key) + '" data-inst-id="' + esc(row.instance_id || "") + '" data-svc-id="' + esc(row.service_id || "") + '" data-node-id="' + esc(row.node_id || "") + '" data-role="' + esc(row.role || "") + '">' +
+        (isExp ? "收起曲线" : "展开曲线") + '</button></td>' +
+      '<td><div class="off-cell-stack"><strong class="off-cell-clamp" title="' + esc(instText) + '">' + esc(instText) + '</strong><span class="off-cell-clamp" title="' + esc(svcText + (hostMeta ? " · " + hostMeta : "")) + '">' + esc(svcText) + (hostMeta ? ' · <code class="off-inline-host">' + esc(hostMeta) + '</code>' : "") + '</span></div></td>' +
       '<td><div class="off-chip-inline"><span class="off-code-chip" title="' + esc(nodeText) + '">' + esc(nodeText) + '</span><span class="off-status-pill off-status-pill--neutral">' + esc(roleText) + '</span></div></td>' +
       '<td>' + _buildThroughputCell(row.output_tok_s_avg, maxTokS) + '</td>' +
       '<td>' + _buildPickedLatencyCell(ttftPicked, 200, 800) + '</td>' +

@@ -504,18 +504,24 @@ function _renderMirrorDiffHtml(data) {
     const svcMetrics = Array.isArray(svcs.metrics) ? svcs.metrics : [];
     const clusterDiff = Boolean(leftMeta.source_cluster && rightMeta.source_cluster && leftMeta.source_cluster !== rightMeta.source_cluster);
     if (clusterDiff || (nodeMetrics.length === 0 && svcMetrics.length === 0)) {
-      const reason = clusterDiff
-        ? ("来源集群不一致（基准 " + leftMeta.source_cluster + " vs 对比 " + rightMeta.source_cluster + "），跨集群遥测仅适合做规模参考。")
-        : "两个快照之间没有共同节点或服务交集，无法直接做同对象指标差值计算。";
-      parts.push(
-        '<div class="ib-compat-assistant" role="status">' +
-          '<strong>可比性配对提示</strong>' +
-          '<p>' + _offEsc(reason) + '</p>' +
-          '<div class="ib-compat-assistant-actions">' +
-            '<span class="off-code-chip">仅保留拓扑与增删改规模对比</span>' +
-          '</div>' +
-        '</div>'
-      );
+      if (typeof renderSmartCompatAssistantHtml === "function") {
+        parts.push(renderSmartCompatAssistantHtml(data, state.offline && state.offline.snapshots));
+      } else {
+        const reason = clusterDiff
+          ? ("来源集群不一致（基准 " + leftMeta.source_cluster + " vs 对比 " + rightMeta.source_cluster + "），跨集群遥测仅适合做规模参考。")
+          : "两个快照之间没有共同节点或服务交集，无法直接做同对象指标差值计算。";
+        parts.push(
+          '<div class="ib-compat-assistant" role="status">' +
+            '<strong>可比性配对提示</strong>' +
+            '<p>' + _offEsc(reason) + '</p>' +
+            '<div class="ib-compat-assistant-actions"><span class="off-code-chip">仅保留拓扑与增删改规模对比</span></div>' +
+          '</div>'
+        );
+      }
+    }
+    if (typeof renderMirrorCompareWaterfallSvg === "function") {
+      const wfHtml = renderMirrorCompareWaterfallSvg(data);
+      if (wfHtml) parts.push(wfHtml);
     }
 
     const topoCards = [
@@ -636,6 +642,14 @@ function wireOfflineReadonlyUi() {
     if (!target) return;
     const tab = target.closest("[data-offline-detail-tab]");
     if (tab) { showOfflineReadonlyTab(tab.getAttribute("data-offline-detail-tab") || "metrics"); return; }
+    const pairBtn = target.closest("[data-compat-pair-left]");
+    if (pairBtn) {
+      const lEl = $("offline-compare-left"), rEl = $("offline-compare-right");
+      if (lEl) lEl.value = pairBtn.getAttribute("data-compat-pair-left") || "";
+      if (rEl) rEl.value = pairBtn.getAttribute("data-compat-pair-right") || "";
+      void runOfflineCompare();
+      return;
+    }
     if (target.closest("#btn-offline-compare-run")) { void runOfflineCompare(); }
   });
   view.addEventListener("mousemove", (ev) => {
@@ -655,6 +669,10 @@ function wireOfflineReadonlyUi() {
 }
 
 function renderOfflineBatchesList() {
+  const sumEl = $("offline-batches-summary");
+  if (sumEl && typeof renderBatchStorageSummaryHtml === "function") {
+    sumEl.innerHTML = renderBatchStorageSummaryHtml(offlineState.batches, offlineState.staged);
+  }
   const listEl = $("offline-batches-list");
   if (!listEl) return;
   const active = getActiveMirrorBatch();
@@ -708,6 +726,9 @@ async function deleteMirrorBatchById(batchId) {
     await Promise.all([loadOfflineHistory(nextActiveId || undefined), typeof refreshOfflineReadonlyContext === "function" ? refreshOfflineReadonlyContext() : null]);
     if (typeof refreshAll === "function") void refreshAll();
   } catch (err) {
-    showToast("删除批次失败：" + friendlyError(err), "error");
+    const msg = /409|OFFLINE_MODE_UNSUPPORTED/i.test(String(err && (err.status || err.message || err)))
+      ? "纯离线只读模式下已锁定写操作 (409)"
+      : friendlyError(err);
+    showToast("删除批次失败：" + msg, "error");
   }
 }
