@@ -2,6 +2,43 @@
 // Fleet node-card rendering, in-place patching and highlight behavior.
 
 let expandedNodeCards = new Set();
+let nodeVendorFilter = "all";
+
+function _isNodeInAlert(node) {
+  if (String((node && node.status) || "").toLowerCase() !== "online") return true;
+  if (typeof ibEvaluateNodeHealth === "function") {
+    const nh = ibEvaluateNodeHealth(node);
+    return Boolean(nh && (nh.level === "danger" || nh.level === "warn"));
+  }
+  const ts = node && node.telemetry_summary;
+  return Boolean(ts && (Number(ts.alert_count || 0) > 0 || ["warn", "critical", "danger"].includes(String(ts.health_level || "").toLowerCase())));
+}
+
+function setNodeVendorFilter(vendor) {
+  nodeVendorFilter = String(vendor || "all").toLowerCase() || "all";
+}
+
+function applyNodesRouteParams(params) {
+  const p = params && typeof params === "object" ? params : {};
+  if (p.filter && ["all", "online", "alert", "offline"].includes(String(p.filter))) {
+    state.nodeFilter = String(p.filter);
+  }
+  if (p.vendor && ["all", "hygon", "ascend", "other"].includes(String(p.vendor))) {
+    nodeVendorFilter = String(p.vendor);
+  }
+}
+
+function wireNodeCardFilters() {
+  const bar = typeof $ === "function" ? $("node-vendor-filters") : null;
+  if (!bar || (bar.dataset && bar.dataset.wired === "1")) return;
+  if (bar.dataset) bar.dataset.wired = "1";
+  bar.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-node-vendor]") : null;
+    if (!btn) return;
+    nodeVendorFilter = btn.getAttribute("data-node-vendor") || "all";
+    renderFleet();
+  });
+}
 
 function syncNodeCardSelectionInPlace(selectedNodeId) {
   const sel = selectedNodeId === undefined || selectedNodeId === null ? "" : String(selectedNodeId);
@@ -12,7 +49,10 @@ function syncNodeCardSelectionInPlace(selectedNodeId) {
     const isSel = Boolean(sel) && nid === sel && isOnline;
     card.classList.toggle("is-selected", isSel);
     const useBtn = card.querySelector("[data-use-node]");
-    if (useBtn) useBtn.textContent = isSel ? "已选编排" : "用于编排";
+    if (useBtn) {
+      useBtn.textContent = isSel ? "已选编排" : "用于编排";
+      useBtn.classList.toggle("is-selected-btn", isSel);
+    }
     // Keep cached HTML key aligned with the new state so next renderFleet() does not replaceWith()
     if (card.dataset.renderedHtml) {
       const node = state.nodes.find((n) => String(n.node_id) === nid);
@@ -134,12 +174,13 @@ function renderNodeCard(node) {
     '<div class="node-meta-row">' +
       '<button class="node-copy-addr" type="button" data-copy-addr="' + esc(endPoint) + '" title="点击复制地址"><span>' + esc(endPoint) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") + '</button>' +
       '<span class="node-meta-right">' +
-        '<span class="node-meta-val ' + skewCls + '" title="时钟漂移">' + esc(formatSkew(node.clock_skew_ms)) + '</span>' +
+        '<span class="node-meta-val ' + skewCls + '" title="相对控制面时钟偏差">时钟偏差 ' + esc(formatSkew(node.clock_skew_ms)) + '</span>' +
         '<span class="node-meta-sep" aria-hidden="true">·</span>' +
         '<span class="node-meta-val ' + hbCls + '" title="最后心跳：' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</span>' +
       '</span>' +
     '</div>' +
     renderNodeCompactMetrics(node) +
+    (typeof renderNodeHbmHeatmapSvg === "function" ? renderNodeHbmHeatmapSvg(node, { compact: false }) : "") +
     ((lockBadges || upgradeBadges) ? '<div class="node-inline-tags">' + lockBadges + upgradeBadges + '</div>' : "") +
     '<details class="node-more" data-node-more="' + esc(nid) + '"' + (isOpen ? " open" : "") + '>' +
       '<summary class="node-more-summary">' +
@@ -166,22 +207,24 @@ function renderNodeCard(node) {
     '</details>' +
     '<div class="node-actions">' +
       (typeof renderUpgradeNodeActions === "function" ? renderUpgradeNodeActions(node) : "") +
-      '<button class="btn btn--primary btn--small" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
-      '<button class="btn btn--secondary btn--small" type="button" data-observe-node="' + esc(nid) + '">' + iconSvg("ic-chart", "ui-icon--xs") + '<span class="btn-label">实时观测</span></button>' +
+      '<button class="btn btn--secondary btn--small' + (selected ? " is-selected-btn" : "") + '" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
+      '<button class="btn btn--ghost btn--small" type="button" data-observe-node="' + esc(nid) + '">' + iconSvg("ic-chart", "ui-icon--xs") + '<span class="btn-label">实时观测</span></button>' +
     '</div>' +
   '</article>';
 }
 
 function renderFleet() {
   if (!ui.nodesTbody || !ui.fleetSummary) return;
+  wireNodeCardFilters();
   const nodes = state.nodes;
   const onlineCount = nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
+  const alertCount = nodes.filter(_isNodeInAlert).length;
   const offlineCount = Math.max(0, nodes.length - onlineCount);
   const totalCards = nodes.reduce((s, n) => s + (Number.isFinite(Number(n.card_count)) ? Number(n.card_count) : 0), 0);
   ui.fleetSummary.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 在线 · " + totalCards + " 卡") : "尚无节点注册";
 
   if (ui.nodeFilters) {
-    const counts = { all: nodes.length, online: onlineCount, offline: offlineCount };
+    const counts = { all: nodes.length, online: onlineCount, alert: alertCount, offline: offlineCount };
     ui.nodeFilters.querySelectorAll("button[data-node-filter]").forEach((btn) => {
       const k = btn.getAttribute("data-node-filter");
       const sp = btn.querySelector("[data-node-count]");
@@ -189,11 +232,33 @@ function renderFleet() {
       btn.setAttribute("aria-pressed", k === state.nodeFilter ? "true" : "false");
     });
   }
+  const vendorBar = typeof $ === "function" ? $("node-vendor-filters") : null;
+  if (vendorBar) {
+    const vCounts = { all: nodes.length, hygon: 0, ascend: 0, other: 0 };
+    nodes.forEach((n) => {
+      const v = String((n && n.vendor) || "").toLowerCase();
+      if (v === "hygon") vCounts.hygon += 1;
+      else if (v === "ascend") vCounts.ascend += 1;
+      else vCounts.other += 1;
+    });
+    vendorBar.querySelectorAll("button[data-node-vendor]").forEach((btn) => {
+      const k = btn.getAttribute("data-node-vendor");
+      const sp = btn.querySelector("[data-node-vendor-count]");
+      if (sp) sp.textContent = String(vCounts[k] || 0);
+      if (k === "other") btn.hidden = vCounts.other === 0;
+      btn.setAttribute("aria-pressed", k === nodeVendorFilter ? "true" : "false");
+    });
+  }
 
   const filtered = nodes.filter((n) => {
     const st = String(n.status || "").toLowerCase();
-    if (state.nodeFilter === "online") return st === "online";
-    if (state.nodeFilter === "offline") return st !== "online";
+    if (state.nodeFilter === "online" && st !== "online") return false;
+    if (state.nodeFilter === "offline" && st === "online") return false;
+    if (state.nodeFilter === "alert" && !_isNodeInAlert(n)) return false;
+    const v = String(n.vendor || "").toLowerCase();
+    if (nodeVendorFilter === "hygon" && v !== "hygon") return false;
+    if (nodeVendorFilter === "ascend" && v !== "ascend") return false;
+    if (nodeVendorFilter === "other" && (v === "hygon" || v === "ascend")) return false;
     return true;
   });
   ui.nodeEmpty.hidden = filtered.length > 0;
@@ -207,7 +272,7 @@ function renderFleet() {
         : (admin
           ? '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>'
           : '<span class="field-hint">请联系管理员部署算力节点。</span>');
-      const rf = $("btn-reset-node-filter"); if (rf) rf.addEventListener("click", () => { state.nodeFilter = "all"; renderFleet(); });
+      const rf = $("btn-reset-node-filter"); if (rf) rf.addEventListener("click", () => { state.nodeFilter = "all"; nodeVendorFilter = "all"; renderFleet(); });
       const es = $("btn-empty-add-ssh"); if (es) es.addEventListener("click", () => openAddNodeDialog(null, "ssh"));
       const eb = $("btn-empty-add-bs"); if (eb) eb.addEventListener("click", () => openAddNodeDialog(null, "bootstrap"));
     }

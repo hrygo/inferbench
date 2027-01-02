@@ -92,6 +92,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app.js",
     "inferbench/interfaces/web_ui/app-core.js",
     "inferbench/interfaces/web_ui/app-command-palette.js",
+    "inferbench/interfaces/web_ui/app-fleet-visuals.js",
     "inferbench/interfaces/web_ui/app-activity.js",
     "inferbench/interfaces/web_ui/app-blueprint.js",
     "inferbench/interfaces/web_ui/app-compose-helpers.js",

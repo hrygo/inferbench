@@ -76,6 +76,7 @@ function initWorkspaceUi() {
   ui.overviewRecent = $("overview-recent");
   ui.overviewFleet = $("overview-fleet");
   ui.overviewFleetNote = $("overview-fleet-note");
+  ui.overviewCommandGrid = $("overview-command-grid");
   ui.metricNodes = $("metric-nodes");
   ui.metricNodesSub = $("metric-nodes-sub");
   ui.metricExperiments = $("metric-experiments");
@@ -394,50 +395,52 @@ function renderOverview() {
     ui.navNodesBadge.textContent = onlineCount + "/" + nodes.length;
   }
 
+  const draftCell = document.querySelector(".readout-cell--draft");
+  if (draftCell) draftCell.classList.toggle("is-zero-neutral", counts.draft === 0);
+  const runCell = document.querySelector(".readout-cell--running");
+  if (runCell) runCell.classList.toggle("is-zero-neutral", counts.running === 0);
+
+  if (ui.overviewCommandGrid) {
+    if (isOfflineMode) {
+      ui.overviewCommandGrid.hidden = true;
+      ui.overviewCommandGrid.innerHTML = "";
+    } else if (typeof renderOverviewDualPlatformPanel === "function") {
+      const svcs = typeof SVC_STATE !== "undefined" && SVC_STATE && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+      const topoSum = typeof topoData !== "undefined" && topoData && topoData.summary ? topoData.summary : null;
+      ui.overviewCommandGrid.innerHTML = renderOverviewDualPlatformPanel(nodes, exps, svcs, state.overviewTelemetry || null, topoSum);
+      ui.overviewCommandGrid.hidden = false;
+    }
+  }
+
   const recent = sortExperiments(exps).slice(0, 5);
-  ui.overviewRecent.innerHTML = recent.length ? recent.map((exp) => {
-    const id = String(exp.experiment_id || "");
-    const st = String(exp.status || "UNKNOWN");
-    const stUpper = st.toUpperCase();
-    const quickBtn = stUpper === "DRAFT" && canCtrl(exp)
-      ? '<button class="btn btn--accent btn--small" type="button" data-overview-confirm="' + esc(id) + '">启动</button>' : '<span></span>';
-    return '<div class="overview-run" data-status="' + esc(stUpper) + '">' +
-      '<button class="overview-run-main" type="button" data-overview-detail="' + esc(id) + '">' +
-        '<span class="overview-run-name" title="' + esc(exp.name || "未命名实验") + '">' + esc(exp.name || "未命名实验") + '</span>' +
-        '<span class="overview-run-id" title="' + esc(id) + '">' + esc(id) + '</span>' +
-      '</button>' +
-      expBadge(st) +
-      '<span class="overview-run-time">' + esc(formatDateTime(exp.created_at)) + '</span>' +
-      quickBtn +
-      '<span class="overview-run-chevron" aria-hidden="true">' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</span>' +
-    '</div>';
-  }).join("") : (
+  ui.overviewRecent.innerHTML = recent.length ? recent.map((exp) => (typeof renderOverviewRecentRunRow === "function"
+    ? renderOverviewRecentRunRow(exp, canCtrl)
+    : ('<div class="overview-run"><button class="overview-run-main" type="button" data-overview-detail="' + esc(exp.experiment_id) + '"><span class="overview-run-name">' + esc(exp.name || "未命名实验") + '</span></button>' + expBadge(exp.status || "UNKNOWN") + '</div>'))).join("") : (
     '<div class="overview-empty-card">' +
       overviewEmptySvg("runs") +
       '<strong>暂无实验记录</strong>' +
-      '<span>从上方场景模板或编排台发起首份基准评测。</span>' +
+      '<span>从上方场景模板或单次压测发起首份基准评测。</span>' +
       '<button class="btn btn--secondary btn--small" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">单次压测</span></button>' +
     '</div>'
   );
 
   ui.overviewFleetNote.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 在线 · " + onlineCards + " 卡可用") : "";
-  ui.overviewFleet.innerHTML = nodes.length ? nodes.slice(0, 4).map((n) => {
+  ui.overviewFleet.innerHTML = nodes.length ? nodes.slice(0, 8).map((n) => {
     const st = String(n.status || "unknown").toLowerCase();
     const caps = n.capabilities && typeof n.capabilities === "object" ? n.capabilities : {};
     const cards = Number.isFinite(Number(n.card_count)) ? Math.max(0, Number(n.card_count)) : 0;
     const detail = [vendorLabel(n.vendor), caps.card_model, n.card_count !== undefined ? n.card_count + " 卡" : ""].filter(Boolean).join(" · ");
-    const pipsCount = Math.min(8, Math.max(0, cards));
     const nh = typeof ibEvaluateNodeHealth === "function" ? ibEvaluateNodeHealth(n) : null;
     const hCls = nh ? (nh.level === "danger" ? " is-health-danger" : (nh.level === "warn" ? " is-health-warn" : (nh.level === "ok" ? " is-health-ok" : ""))) : "";
     const hTag = nh && (nh.level === "danger" || nh.level === "warn") ? ('<em class="' + (nh.level === "danger" ? "is-danger" : "is-warn") + '">' + (nh.level === "danger" ? "告警" : "预警") + '</em>') : "";
     const hTip = nh && nh.reasons.length ? (' title="' + esc(nh.reasons.join(" · ")) + '"') : "";
-    const pips = (pipsCount > 0 || hTag)
-      ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + hTag + '</span>'
-      : '';
+    const heatmap = typeof renderNodeHbmHeatmapSvg === "function"
+      ? renderNodeHbmHeatmapSvg(n, { compact: true })
+      : ((cards > 0 || hTag) ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: Math.min(8, cards) }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + hTag + '</span>' : '');
     return '<button class="overview-node' + hCls + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '"' + hTip + '>' +
       '<span class="overview-node-head"><span class="overview-node-id" title="' + esc(n.node_id) + '">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
       '<span class="overview-node-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
-      pips +
+      heatmap +
     '</button>';
   }).join("") : (
     '<div class="overview-empty-card overview-empty-card--wide">' +
@@ -574,6 +577,7 @@ async function attemptConnect(rawToken, auto) {
     }
     if (hasHash && parsedRoute.params && typeof setActiveHandoff === "function") {
       setActiveHandoff(rawHashView, parsedRoute.params);
+      if (rawHashView === "nodes" && typeof applyNodesRouteParams === "function") applyNodesRouteParams(parsedRoute.params);
     }
     renderAll();
     if (offlineLandingTab && typeof navigateToOffline === "function") {
@@ -721,6 +725,7 @@ function wireWorkspaceEvents() {
     else if (act === "offline-import" && typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
     else if (act === "offline-history" && typeof navigateToOffline === "function") navigateToOffline({ tab: "history" });
   });
+  if (typeof wireOverviewCommandGridEvents === "function") wireOverviewCommandGridEvents(ui.overviewCommandGrid);
 
   document.querySelectorAll(".readout-cell[data-kpi-target]").forEach((cell) => {
     cell.addEventListener("click", () => {
