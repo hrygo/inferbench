@@ -3,7 +3,7 @@
 #   - strategy.type: Recreate (prevents exclusive GPU RollingUpdate Pending deadlock)
 #   - Memory-backed /dev/shm emptyDir: 64Gi + container memory limit 224Gi (absorbs 64Gi dshm + 60.6GiB mmap page-cache)
 #   - Mounts /opt/hyhal only (never host /opt/dtk), launches via `bash -lc` with unset TRITON_HIP_CLANG_PATH
-#   - startupProbe allows up to 10 minutes (60 * 10s) for BF16 load + Triton JIT + HIP Graph capture
+#   - startupProbe allows up to 20 minutes (120 * 10s) for cold Triton JIT + HIP Graph capture; NVMe compile-cache reduces restarts to <90s
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,7 +60,7 @@ spec:
               path: /v1/models
               port: 30010
             periodSeconds: 10
-            failureThreshold: 60
+            failureThreshold: 120
           readinessProbe:
             httpGet:
               path: /v1/models
@@ -76,6 +76,8 @@ spec:
             - name: models
               mountPath: /data/models/meta-models
               readOnly: true
+            - name: compile-cache
+              mountPath: /cache/muse_dtk2610
             - name: muse-kit
               mountPath: /workspace/muse_kit
       volumes:
@@ -91,6 +93,10 @@ spec:
           hostPath:
             path: /data/models/meta-models
             type: Directory
+        - name: compile-cache
+          hostPath:
+            path: /data/nvme_cache/muse_dtk2610
+            type: DirectoryOrCreate
         - name: muse-kit
           hostPath:
             path: /data/muse-glimmer-15-bw1100-tp2

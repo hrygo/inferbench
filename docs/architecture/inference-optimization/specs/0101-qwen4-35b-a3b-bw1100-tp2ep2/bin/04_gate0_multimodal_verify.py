@@ -312,7 +312,35 @@ def run_strict_tools_and_thinking_8x(endpoint: str, model: str, bearer_tok: str)
     if not think_ok:
         failures.append("thinking_split_failed")
 
-    return {"passed": passed == 8 and think_ok, "tool_score": "{}/8".format(passed), "thinking_split_ok": think_ok, "failures": failures}
+    # Verify conflicting thinking control fields (`enable_thinking: False` + `reasoning_effort: high`)
+    conflict_st, _ = http_json(
+        "POST",
+        endpoint,
+        "/v1/chat/completions",
+        payload={
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 32,
+            "reasoning_effort": "high",
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": "Reply OK."}],
+        },
+        bearer_tok=bearer_tok,
+        timeout=30.0,
+    )
+    conflict_rejected_4xx = conflict_st in (400, 422)
+    conflict_probe_ok = conflict_rejected_4xx or (conflict_st == 200)
+    if not conflict_probe_ok:
+        failures.append("conflict_probe_http_{}".format(conflict_st))
+
+    return {
+        "passed": passed == 8 and think_ok and conflict_probe_ok,
+        "tool_score": "{}/8".format(passed),
+        "thinking_split_ok": think_ok,
+        "conflict_param_http_status": conflict_st,
+        "conflict_rejected_4xx": conflict_rejected_4xx,
+        "failures": failures,
+    }
 
 
 def run_parity_probe(url_a: str, url_b: str, model: str, bearer_tok: str, max_drift_pct: float) -> Dict[str, Any]:
@@ -358,7 +386,8 @@ def run_parity_probe(url_a: str, url_b: str, model: str, bearer_tok: str, max_dr
 def main() -> int:
     parser = argparse.ArgumentParser(description="Gate-0 Multimodal + FP8 KV/PLE + Qwen4 Strict Tool/Thinking Verifier")
     parser.add_argument("--endpoint-a", "--url-a", dest="endpoint_a", default="127.0.0.1:30010", help="Half-Node A router host:port")
-    parser.add_argument("--endpoint-b", "--url-b", dest="endpoint_b", default="", help="Optional Half-Node B router host:port for <=3% parity")
+    parser.add_argument("--endpoint-b", "--url-b", dest="endpoint_b", default="", help="Optional Half-Node B router host:port for <=3%% parity")
+    parser.add_argument("--worker-health-url", default="", help="Optional direct vLLM worker host:port (auto-inferred :8100 from :30010)")
     parser.add_argument("--model", default="Qwen4-35B-A3B")
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--log-dir", action="append", default=[], help="Optional worker log dir(s) for FP8 KV & PLE audit")
@@ -370,9 +399,26 @@ def main() -> int:
     auth_val = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
     gates = {}  # type: Dict[str, Any]
 
-    # G0-1: Models availability
+    # G0-1: Router /v1/models & underlying worker /health liveness
     st_m, body_m = http_json("GET", args.endpoint_a, "/v1/models", bearer_tok=auth_val, timeout=15.0)
-    gates["G0-1_ENDPOINT_MODELS"] = {"passed": st_m == 200, "http_status": st_m, "models": body_m.get("data", []) if isinstance(body_m, dict) else []}
+    worker_target = args.worker_health_url.strip()
+    if not worker_target and ":30010" in args.endpoint_a:
+        worker_target = args.endpoint_a.replace(":30010", ":8100")
+    worker_st = None  # type: Optional[int]
+    worker_ok = True
+    if worker_target:
+        worker_st, _ = http_json("GET", worker_target, "/health", bearer_tok=auth_val, timeout=10.0)
+        if args.worker_health_url.strip():
+            worker_ok = worker_st == 200
+        elif worker_st not in (0, 200):
+            worker_ok = False
+    gates["G0-1_ENDPOINT_MODELS"] = {
+        "passed": st_m == 200 and worker_ok,
+        "http_status": st_m,
+        "worker_health_target": worker_target or None,
+        "worker_health_status": worker_st,
+        "models": body_m.get("data", []) if isinstance(body_m, dict) else [],
+    }
 
     # G0-2: Worker log audit
     gates["G0-2_LOG_FP8_KV_AND_PLE"] = audit_logs(args.log_dir)

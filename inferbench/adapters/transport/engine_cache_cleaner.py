@@ -323,6 +323,17 @@ class HttpEngineCacheCleaner:
             )
 
         # HTTP 2xx: the flush management endpoint itself accepted the request.
+        mm_note = ""
+        if chosen_engine == "vllm":
+            mm_code, _mm_body, mm_err = self._http_call(
+                "POST",
+                f"{origin}/reset_mm_cache",
+                payload={},
+                timeout_sec=min(timeout_sec, 10.0),
+                extra_headers=headers,
+            )
+            if not mm_err and mm_code is not None and 200 <= mm_code < 300:
+                mm_note = " and /reset_mm_cache"
         evict_after: float | None = None
         hicache_after: float | None = None
         series_after: list[dict[str, Any]] = []
@@ -410,7 +421,7 @@ class HttpEngineCacheCleaner:
                     else (f" (/metrics HTTP {after_status})" if after_status is not None else " (/metrics unreachable)")
                 )
                 v_detail = (
-                    f"vLLM {origin}{chosen_path} returned HTTP {http_code}, "
+                    f"vLLM {origin}{chosen_path}{mm_note} returned HTTP {http_code}, "
                     "but Prometheus kv_cache_usage_perc / monotonic prefix_cache_hits_total "
                     f"cannot prove target prefix eviction{kv_note}; run dedicated same-prefix probe for cold proof."
                 )

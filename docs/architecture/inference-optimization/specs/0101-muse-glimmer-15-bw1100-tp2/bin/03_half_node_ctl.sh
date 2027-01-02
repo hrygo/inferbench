@@ -140,7 +140,7 @@ case "$CMD" in
   flush-cache)
     for port in "${HALF_A_ROUTER_PORT}" "${HALF_B_ROUTER_PORT}" "${HALF_A_BASE_PORT}" "$((HALF_A_BASE_PORT + 1))" "${HALF_B_BASE_PORT}" "$((HALF_B_BASE_PORT + 1))"; do
       echo -n "[flush] :${port}/flush_cache -> "
-      curl -fsS -X POST "http://127.0.0.1:${port}/flush_cache" || echo "unreachable"
+      curl -fsS --noproxy '*' -X POST "http://127.0.0.1:${port}/flush_cache" || echo "unreachable"
       echo ""
     done
     ;;
@@ -155,7 +155,7 @@ case "$CMD" in
                 "Half-B:${HALF_B_ROUTER_PORT}:${KIT_ROOT}/logs_half_B/active_profile.json" \
                 "Prod-Merge:${PROD_MERGE_PORT}:"; do
       IFS=":" read -r label port prof <<< "$item"
-      if curl -fsS "http://127.0.0.1:${port}/v1/models" >/dev/null 2>&1; then
+      if curl -fsS --noproxy '*' "http://127.0.0.1:${port}/v1/models" >/dev/null 2>&1; then
         echo "[ONLINE]  ${label} (:${port})"
       else
         echo "[OFFLINE] ${label} (:${port})"
@@ -227,6 +227,7 @@ case "$CMD" in
         if [[ "${DRY_RUN:-0}" == "1" ]]; then
           echo "[DRY-RUN][Prod-Merge] HF_HUB_OFFLINE=1 ${MERGE_CMD[*]}"
         else
+          unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
           HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "${MERGE_CMD[@]}" > "${KIT_ROOT}/logs_prod_merge/router_${PROD_MERGE_PORT}.log" 2>&1 &
           echo $! > "${KIT_ROOT}/logs_prod_merge/router.pid"
           sleep 2

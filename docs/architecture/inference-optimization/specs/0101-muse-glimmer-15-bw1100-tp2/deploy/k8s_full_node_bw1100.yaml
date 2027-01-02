@@ -1,0 +1,104 @@
+# Kubernetes Full-Node Merged Production Pool Template (8x Hygon BW1100 144GiB = 4xTP=2 + :30000 Unified HA Router)
+# Enforces BW1100 Production Redlines:
+#   - strategy.type: Recreate (prevents exclusive 8-GPU RollingUpdate Pending deadlock)
+#   - Dual NUMA Socket isolation (Socket 0: (0,1)+(2,3), Socket 1: (4,5)+(6,7)) via 03_half_node_ctl.sh apply-wave prod-merge
+#   - Memory-backed /dev/shm emptyDir: 128Gi + container memory limit 448Gi
+#   - Mounts /opt/hyhal only (never host /opt/dtk) + persistent NVMe Triton JIT compile cache
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: muse-glimmer-15-bw1100-full-node
+  labels:
+    app: muse-glimmer-15
+    pool-mode: full-node-4xtp2
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: muse-glimmer-15
+      pool-mode: full-node-4xtp2
+  template:
+    metadata:
+      labels:
+        app: muse-glimmer-15
+        pool-mode: full-node-4xtp2
+    spec:
+      containers:
+        - name: sglang-full-node
+          image: hygon-sglang:muse-glimmer-15-dtk
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              cd /workspace/muse_kit
+              export MODEL_DIR=/data/models/meta-models/Muse-Glimmer-1.5-30B
+              export DRAFT_DIR=/data/models/meta-models/Muse-Glimmer-1.5-30B-assistant
+              export PROD_MERGE_PORT=30000
+              ./bin/03_half_node_ctl.sh apply-wave prod-merge
+              tail -F logs_prod_merge/router_30000.log logs_half_A/sglang_w*.log logs_half_B/sglang_w*.log
+          env:
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: TRANSFORMERS_OFFLINE
+              value: "1"
+          ports:
+            - name: router-http
+              containerPort: 30000
+          resources:
+            requests:
+              cpu: "96"
+              memory: "320Gi"
+              dcu-bw1100: "8"
+            limits:
+              cpu: "128"
+              memory: "448Gi"
+              dcu-bw1100: "8"
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: 30000
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: 30000
+            periodSeconds: 10
+            failureThreshold: 3
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+            - name: hyhal
+              mountPath: /opt/hyhal
+              readOnly: true
+            - name: models
+              mountPath: /data/models/meta-models
+              readOnly: true
+            - name: compile-cache
+              mountPath: /cache/muse_dtk2610
+            - name: muse-kit
+              mountPath: /workspace/muse_kit
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Gi
+        - name: hyhal
+          hostPath:
+            path: /opt/hyhal
+            type: Directory
+        - name: models
+          hostPath:
+            path: /data/models/meta-models
+            type: Directory
+        - name: compile-cache
+          hostPath:
+            path: /data/nvme_cache/muse_dtk2610
+            type: DirectoryOrCreate
+        - name: muse-kit
+          hostPath:
+            path: /data/muse-glimmer-15-bw1100-tp2
+            type: Directory

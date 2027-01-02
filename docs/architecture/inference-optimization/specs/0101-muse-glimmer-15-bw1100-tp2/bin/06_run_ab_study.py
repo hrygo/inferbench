@@ -62,8 +62,9 @@ def api_call(method: str, path: str, payload: dict[str, Any] | None = None, head
     url = base + path
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=_control_headers(headers_extra))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with opener.open(req, timeout=30.0) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
@@ -72,14 +73,17 @@ def api_call(method: str, path: str, payload: dict[str, Any] | None = None, head
 
 
 def validate_spec_locally(spec_path: Path) -> dict[str, Any]:
-    from inferbench.application.study_service import parse_study_spec
+    from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
+    from inferbench.adapters.engines.vllm_rules import VLLMValidationRule
+    from inferbench.application.study_spec_parser import parse_study_spec
     from inferbench.application.study_validator import StudyValidator
     from inferbench.domain.study import StudyBundle
     from inferbench.interfaces.cli.study_yaml import load_study_spec
 
     spec = load_study_spec(spec_path.read_text(encoding="utf-8"))
     study, tracks, waves, arms = parse_study_spec(spec)
-    return StudyValidator().validate(StudyBundle(study, tracks, waves, arms), strict=True).to_dict()
+    validator = StudyValidator({"sglang": SGLangValidationRule(), "vllm": VLLMValidationRule()})
+    return validator.validate(StudyBundle(study, tracks, waves, arms), strict=True).to_dict()
 
 
 def cmd_list_services(_args: argparse.Namespace) -> int:

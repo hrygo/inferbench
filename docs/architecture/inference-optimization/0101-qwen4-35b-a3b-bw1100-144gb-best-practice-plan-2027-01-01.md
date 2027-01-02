@@ -174,7 +174,8 @@ HALF_TAG="${HALF_TAG:-A}"
 MODEL_DIR="${MODEL_DIR:-/models/Qwen4-35B-A3B-channel-w8a8-slimquant}"
 SERVED_NAME="${SERVED_NAME:-Qwen4-35B-A3B}"
 CACHE_ROOT="${CACHE_ROOT:-/cache/qwen4_dtk2610}"
-LOG_DIR="${LOG_DIR:-./logs_qwen4_${DEPLOY_MODE}_${HALF_TAG}}"
+DEFAULT_LOG_DIR="$([ "$DEPLOY_MODE" == "half_node" ] && echo "./logs_half_${HALF_TAG}" || echo "./logs_full_node")"
+LOG_DIR="${LOG_DIR:-$DEFAULT_LOG_DIR}"
 BASE_PORT="${BASE_PORT:-8100}"
 ROUTER_PORT="${ROUTER_PORT:-8000}"
 LOCAL_SCHEME="${LOCAL_SCHEME:-http}"
@@ -211,6 +212,7 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export VLLM_USE_MODELSCOPE=false
+export VLLM_SERVER_DEV_MODE="${VLLM_SERVER_DEV_MODE:-1}"
 export VLLM_ROCM_USE_AITER=1
 export VLLM_HCU_QSA_BACKEND=boltops
 export VLLM_USE_RUST_FRONTEND="$USE_RUST_FE"
@@ -327,7 +329,7 @@ for idx in "${!PAIRS[@]}"; do
       --enable-auto-tool-choice \
       --tool-call-parser qwen4 \
       --reasoning-parser qwen4 \
-      --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY","decode_cudagraph_capture_request_sizes":[1,2,4,8,12,16,24,32]}' \
+      --compilation-config "$([ "$MAX_SEQS" -gt 32 ] && echo "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"decode_cudagraph_capture_request_sizes\":[1,2,4,8,12,16,24,32,${MAX_SEQS}]}" || echo '{"cudagraph_mode":"FULL_DECODE_ONLY","decode_cudagraph_capture_request_sizes":[1,2,4,8,12,16,24,32]}')" \
       "${EXTRA_FLAGS[@]}" \
       > "${LOG_DIR}/vllm_w${idx}_${PORT}.log" 2>&1 &
 done
@@ -380,11 +382,11 @@ echo "[READY] Qwen4-35B-A3B (${DEPLOY_MODE}) listening on :${ROUTER_PORT}"
 
 ### 4.3 标准化 `DTK 26.10` Docker 启动脚本与 K8s `Recreate` 生产清单
 
-#### （1）裸金属 / 演练节点 Docker 容器一键拉起 (`docker_run_qwen4_bw1100_dtk2610.sh`)
+#### （1）裸金属 / 演练节点 Docker 容器一键拉起 (`deploy/docker_run_bw1100_dtk2610.sh`)
 
 ```bash
 #!/usr/bin/env bash
-# 文件名: docker_run_qwen4_bw1100_dtk2610.sh
+# 文件名: deploy/docker_run_bw1100_dtk2610.sh
 # 红线核验: 只挂载 /opt/hyhal (禁挂 /opt/dtk), 透传 /dev/kfd + /dev/mkfd + /dev/dri, 持久化 NVMe 编译缓存
 set -euo pipefail
 
@@ -421,7 +423,7 @@ docker run -d \
   bash -lc "./start_qwen4_bw1100_4xtp2ep2.sh && sleep infinity"
 ```
 
-#### （2）Kubernetes 半机黄金单元生产清单 (`k8s_qwen4_bw1100_halfnode.yaml`)
+#### （2）Kubernetes 半机黄金单元生产清单 (`deploy/k8s_half_node_bw1100.yaml`，整机合流清单见 `deploy/k8s_full_node_bw1100.yaml`)
 
 ```yaml
 apiVersion: apps/v1
@@ -592,7 +594,7 @@ python3 -m sglang_router.launch_router \
 
 ---
 
-## 六、 双半机同窗并行 4 波次 A/B 调优方案（对接 `InferBench Study`）
+## 六、 双半机同窗并行 4 波次 OFAT + Wave 5 交叉互换 A/B 调优方案（对接 `InferBench Study`）
 
 依托同机或对称节点的 **半机 A（Socket 0 `:30010`）** 与 **半机 B（Socket 1 `:30020`）**，采用 `InferBench` 原生 `hardware_alignment: matched_node_parallel` + `topology_mode: two_arm_ab`，执行 **“Gate-0 三合一冒烟对齐 + 4 波次单变量（OFAT）擂台赛 + 交叉互换 Finals”**。
 
@@ -709,7 +711,7 @@ PY
 
 | 波次 | 半机 A (`:30010` Control) | 半机 B (`:30020` Challenger) | 核心评测负载（`InferBench` 原子 + 多模态探针） | 胜出晋级判据（P0 全绿前提下） |
 | :--- | :--- | :--- | :--- | :--- |
-| **Wave 1** MTP 投机步长拐点寻优 | `MTP_TOKENS=1` (`chunk=8192, seqs=32, util=0.88, router=0.55`) | **`MTP_TOKENS=3`** (+ `index_share_for_mtp_iteration: true`) | `tool_call_structured_gate`, `spec_decode_code_edit`, `goodput_concurrency_sweep` (`C_half=2..32`), `reasoning_cot_asymmetric` | 在 `C_half = 8..16`（对应整机 `C = 16..32`）下，若 `K=3` 实测总接受长度 `≥ 2.8 tok/步` 且 `goodput_tok_s_per_gpu` 净增 `≥ +10%`、`s2b_tpot_p95_ms ≤ 35 ms` 则 `K=3` 晋级；否则锁定 `K=1` |
+| **Wave 1** MTP 投机步长拐点寻优 | `MTP_TOKENS=1` (`index_share=true, chunk=8192, seqs=32, util=0.88, router=0.55`) | **`MTP_TOKENS=3`** (其余完全一致，严格单变量 OFAT) | `tool_call_structured_gate`, `spec_decode_code_edit`, `goodput_concurrency_sweep` (`C_half=2..32`), `reasoning_cot_asymmetric` | 在 `C_half = 8..16`（对应整机 `C = 16..32`）下，若 `K=3` 实测总接受长度 `≥ 2.8 tok/步` 且 `goodput_tok_s_per_gpu` 净增 `≥ +10%`、`s2b_tpot_p95_ms ≤ 35 ms` 则 `K=3` 晋级；否则锁定 `K=1` |
 | **Wave 2** `66:1` 重预填充混批防抖 | Wave 1 胜者 + `CHUNK_SIZE=8192` | Wave 1 胜者 + **`CHUNK_SIZE=4096`** | `prefill_decode_interference`, `context_length_ladder`, `prefix_cold_warm_pair` + 后台解码混入 `128K` / 4 图冷请求 | 混批解码 `s2b_tpot_p95_ms` 改善超 `20%`（彻底消除 `TPOT mean >> P95` 右偏毛刺），且 `128K/256K` 冷 `ttft_p95` 退化不超过 `10%` 则 `4096` 晋级 |
 | **Wave 3** 多模态水位与并发槽寻优 | Wave 2 胜者 + `MAX_SEQS=32, GPU_UTIL=0.88` | Wave 2 胜者 + **`MAX_SEQS=48, GPU_UTIL=0.90`** | `slo_knee_point_finder`, `goodput_concurrency_sweep`, `kv_cache_eviction_thrash`, `heavy_tail_trace_replay` + 并发 4×4K 大图冲击 | 并发大图冲击下严格满足 `hbm_peak_pct ≤ 92.0%`、零 OOM、`retracted_delta == 0`（`eviction_thrash` 除外）且 SLO 拐点 Goodput 更高者晋级（触碰 92% 红线则退守 `0.88 / 32`） |
 | **Wave 4** 亲和路由阈值与互换封板 | Wave 3 胜者 + `CACHE_THRESH=0.55` | Wave 3 胜者 + **`CACHE_THRESH=0.40`** | `router_session_affinity_kv`, `coding_multiturn_session` (`snowball`), `rag_shared_knowledge_qa`, `soak_endurance_stability` | 取多轮热缓存命中率（`≥ 85%`）与雪球会话 TTFT P95 更优者；随后执行 **半机 A/B 交叉互换复测**（偏差 `≤ 5%`）、30 分钟 `S4` 浸泡与 `builtin-500-v1`（`≥ 90.0%`）终审封板 |
@@ -719,7 +721,7 @@ PY
 **重要工程避坑（单机双半机 `matched_node_parallel` 租约互斥保护）**：
 当半机 A（`:30010`, `NUMA 0`）与半机 B（`:30020`, `NUMA 1`）部署在**同一台 8 卡物理主机**时，`InferBench` 控制面在 `hardware_alignment: matched_node_parallel` 下调用 `acquire_leases_atomic` 会对每个 Arm 绑定的 `node_id` 加独占锁。因此在 `/v1/services` 注册同机双半机端点时，务必将逻辑节点名拆分为 **`<host>-numa0`** 与 **`<host>-numa1`**（各自声明 `gpu_count: 4`），即可零冲突并发执行双臂同窗压测。
 
-#### Wave 1 规范 Study 定义 (`wave1_qwen4_mtp_k1_vs_k3.yaml`)
+#### Wave 1 规范 Study 定义 (`studies/wave1_mtp_k1_vs_k3.yaml`)
 
 ```yaml
 name: "qwen4-35b-a3b-mm-halfnode-tp2ep2-w1-mtp-k1-vs-k3"
@@ -801,6 +803,7 @@ tracks:
               moe_backend: "aiter"
               kv_cache_dtype: "fp8_e4m3"
               num_speculative_tokens: 1
+              index_share_for_mtp_iteration: true
               max_num_batched_tokens: 8192
               max_num_seqs: 32
               gpu_memory_utilization: 0.88

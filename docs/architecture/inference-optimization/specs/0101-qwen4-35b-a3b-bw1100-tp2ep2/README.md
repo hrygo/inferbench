@@ -15,7 +15,7 @@
 | `deploy/k8s_half_node_bw1100.yaml` + `deploy/k8s_full_node_bw1100.yaml` | K8s 半机黄金单元（`dcu-bw1100: "4"`, `64Gi /dev/shm`, `:30010`）与整机四实例合池（`dcu-bw1100: "8"`, `128Gi /dev/shm`, `:8000`）`Recreate` 生产清单（含 `1200s` `startupProbe`） | 内网 K8s 集群 |
 | `bin/01_prepare_weights.sh` + `bin/verify_weights_offline.py` | 魔搭（ModelScope）优先断点续传拉取 `hygon/Qwen4-35B-A3B-channel-w8a8-slimquant`、`16 GiB` 分卷摆渡打包及纯标准库 Safetensors 头字节完整性与 `40L/256E/2KV/ViT/PLE/MTP` 配置审计 | Zone B 下载打包 / Zone A1 离线校验 |
 | `bin/02_prepare_vllm_dtk.sh` + `bin/audit_bw1100_env.py` | 初始化 NVMe 编译缓存目录、`--no-deps` 离线补装 `sglang-router` wheel（严守 `numpy < 2.0` C ABI），以及 S0 `rock >= 6.4.2`、`/dev/mkfd`、`PRoot` 包装检测、NUMA/HSW 与引擎能力全量体检 | Zone B 预打包 / Zone A1 离线准备 |
-| `bin/03_half_node_ctl.sh` | 双半机与合流池控制器：`smoke-stage1`、`start-both`、`apply-wave gate0\|w1\|w2\|w3\|w4\|w5-leg1\|w5-leg2\|prod-merge`、`inspect-kv`、`status` | Zone A1 实验/生产节点 |
+| `bin/03_half_node_ctl.sh` | 双半机与合流池控制器：`smoke-stage1`、`start-both`、`apply-wave gate0\|w1\|w2\|w3\|w4\|w5-leg1\|w5-leg2\|prod-merge`、`flush-cache`（联动清空前缀与多模态特征缓存）、`inspect-kv`、`status` | Zone A1 实验/生产节点 |
 | `bin/04_gate0_multimodal_verify.py` | 零第三方依赖纯标准库 Gate-0 七项门禁（内存合成 `4K` 与 `4×1080p` PNG 验证视觉理解、双轮视觉缓存复用、`8/8` `strict: true` 工具调用 + 思考双字段剥离、双半机 `<= 3.0%` TPOT 对称度） | Zone A1 实验节点 |
 | `bin/05_run_intel_500_vllm.py` | 适配 `Qwen4` 双思考字段（`reasoning_content` / `reasoning`）与 `\boxed{}` 安全解析的 500 题智力防降智门禁（锚点 `91.2%`，P0 底线 `>= 90.0%`，支持 `.progress.jsonl` 断点续跑） | 控制面 / Zone A1 |
 | `bin/06_run_ab_study.py` + `studies/wave1..wave5_*.yaml` | `InferBench Study` 双臂编排器（同机自动拆分 `-numa0/-numa1` 逻辑 `node_id` 防 `matched_node_parallel` 租约锁冲突，支持 `render-specs` 严格静态校验）与 Wave 1–5 规范 YAML | 控制面 / Zone B |

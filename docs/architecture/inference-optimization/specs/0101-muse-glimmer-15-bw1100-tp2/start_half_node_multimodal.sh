@@ -39,7 +39,8 @@ DRAFT_ATTN_BACKEND="${DRAFT_ATTN_BACKEND:-triton}"      # Prevent non-SM100 flas
 DISABLE_CUDA_GRAPH="${DISABLE_CUDA_GRAPH:-0}"           # Escape hatch: set 1 if draft-verify graph capture hangs (#60165)
 DISABLE_OVERLAP_SCHEDULE="${DISABLE_OVERLAP_SCHEDULE:-0}" # Escape hatch: set 1 if ROCm greedy verify stream stalls (#29347)
 DISABLE_RADIX_CACHE="${DISABLE_RADIX_CACHE:-0}"         # Escape hatch: set 1 only for #24153 swa_lock_ref diagnostic isolation
-HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-360}"
+CACHE_ROOT="${CACHE_ROOT:-/cache/muse_dtk2610}"
+HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-900}"
 DRY_RUN="${DRY_RUN:-0}"
 
 if [[ "$GPU_PAIR_0" == "3,4" || "$GPU_PAIR_1" == "3,4" || "$GPU_PAIR_0" == "4,3" || "$GPU_PAIR_1" == "4,3" ]]; then
@@ -61,9 +62,25 @@ if [[ -d "${OVERLAY_PY}/sglang" ]]; then
   export PYTHONPATH="${OVERLAY_PY}${PYTHONPATH:+:${PYTHONPATH}}"
 fi
 
-# 2. DTK 26.10 COV6 protection: never let legacy DTK 26.04 COV5 clang wrapper leak into Triton LLVM 22
+# 2. DTK 26.10 vendor environment & COV6 protection: never let legacy COV5 clang wrapper or HTTP proxy leak
+if [[ -f /etc/profile.d/vendor.sh ]]; then
+  # shellcheck disable=SC1091
+  source /etc/profile.d/vendor.sh
+fi
 unset TRITON_HIP_CLANG_PATH || true
 unset USE_DCU_CUSTOM_ALLREDUCE || true
+unset DCU_VISIBLE_DEVICES || true
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
+
+# Persistent NVMe Triton / TorchInductor JIT cache (falls back to local dir when /cache is unmounted)
+if mkdir -p "${CACHE_ROOT}/triton" "${CACHE_ROOT}/inductor" 2>/dev/null; then
+  export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${CACHE_ROOT}/triton}"
+  export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-${CACHE_ROOT}/inductor}"
+else
+  mkdir -p "${LOG_DIR}/.jit_cache/triton" "${LOG_DIR}/.jit_cache/inductor"
+  export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-${LOG_DIR}/.jit_cache/triton}"
+  export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-${LOG_DIR}/.jit_cache/inductor}"
+fi
 
 # 3. Offline air-gap protection (#29764 router 120s hang prevention) & long-connection keepalive
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
@@ -228,7 +245,7 @@ for idx in 0 1; do
   echo "[Half-${HALF_TAG}] Waiting for worker :${PORT}/health (up to ${HEALTH_TIMEOUT_SEC}s)..."
   READY=0
   for _ in $(seq 1 "$STEPS"); do
-    if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+    if curl -fsS --noproxy '*' "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
       READY=1
       break
     fi
@@ -251,7 +268,7 @@ echo $! > "${LOG_DIR}/router.pid"
 
 ROUTER_READY=0
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:${ROUTER_PORT}/v1/models" >/dev/null 2>&1; then
+  if curl -fsS --noproxy '*' "http://127.0.0.1:${ROUTER_PORT}/v1/models" >/dev/null 2>&1; then
     ROUTER_READY=1
     break
   fi
@@ -262,6 +279,6 @@ if [[ "$ROUTER_READY" != "1" ]]; then
   tail -n 40 "${LOG_DIR}/router_${ROUTER_PORT}.log" >&2 || true
   exit 1
 fi
-curl -fsS "http://127.0.0.1:${ROUTER_PORT}/v1/models" | head -c 400
+curl -fsS --noproxy '*' "http://127.0.0.1:${ROUTER_PORT}/v1/models" | head -c 400
 echo ""
 echo "[Half-${HALF_TAG}] READY on http://127.0.0.1:${ROUTER_PORT} (served_model=${SERVED_MODEL_NAME}, profile: ${LOG_DIR}/active_profile.json)"

@@ -191,6 +191,7 @@ class SGLangRuntimeDriver:
     def __init__(self, request_fn: Any | None = None, *, timeout_sec: float = 10.0) -> None:
         self._request_fn = request_fn
         self.timeout_sec = timeout_sec
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _request(self, method: str, url: str, payload: dict[str, Any] | None = None) -> tuple[int | None, Any]:
         if self._request_fn is not None:
@@ -217,7 +218,7 @@ class SGLangRuntimeDriver:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            with self._opener.open(req, timeout=self.timeout_sec) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8", errors="replace")
                 try:
                     return resp.status, json.loads(raw) if raw else {}

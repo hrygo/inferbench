@@ -203,7 +203,19 @@ def audit_host(topo_file: Optional[str]) -> Dict[str, Any]:
             "TRITON_HIP_CLANG_PATH is set in env (legacy COV5 wrapper breaks DTK 26.10 LLVM 22 COV6); start_half_node_multimodal.sh will unset it"
         )
 
+    proot_detected = bool(os.environ.get("PROOT_TMP_DIR") or os.environ.get("PROOT_NO_SECCOMP"))
+    status_path = Path("/proc/self/status")
+    if status_path.is_file():
+        m_tr = re.search(r"(?m)^TracerPid:\s*(\d+)", status_path.read_text(encoding="utf-8", errors="replace"))
+        if m_tr and int(m_tr.group(1)) > 0:
+            proot_detected = True
+    if proot_detected:
+        warnings.append(
+            "PRoot / ptrace syscall-interception runtime detected (~3.5 ms/step decode overhead, ~17% single-stream loss); prefer native Docker or containerd"
+        )
+
     return {
+        "proot_or_ptrace_detected": proot_detected,
         "topology": topo_info,
         "driver_and_devices": drv_info,
         "iommu_pt_present": ("iommu=pt" in cmdline) if cmdline else None,

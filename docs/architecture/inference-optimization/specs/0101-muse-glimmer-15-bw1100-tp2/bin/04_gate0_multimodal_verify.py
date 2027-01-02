@@ -64,12 +64,13 @@ def to_data_uri(png_bytes: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
 
 
-def http_json(method: str, url: str, payload: Optional[Dict[str, Any]] = None, api_key: str = "EMPTY", timeout: float = 120.0) -> Tuple[int, Any]:
+def http_json(method: str, url: str, payload: Optional[Dict[str, Any]] = None, bearer_tok: str = "EMPTY", timeout: float = 120.0) -> Tuple[int, Any]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer {}".format(api_key)}
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer {}".format(bearer_tok)}
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return resp.status, json.loads(raw) if raw else {}
     except urllib.error.HTTPError as exc:
@@ -79,7 +80,7 @@ def http_json(method: str, url: str, payload: Optional[Dict[str, Any]] = None, a
         return 0, {"error": str(exc)}
 
 
-def stream_chat_metrics(base_url: str, payload: Dict[str, Any], api_key: str = "EMPTY", timeout: float = 180.0) -> Dict[str, Any]:
+def stream_chat_metrics(base_url: str, payload: Dict[str, Any], bearer_tok: str = "EMPTY", timeout: float = 180.0) -> Dict[str, Any]:
     url = base_url.rstrip("/") + "/v1/chat/completions"
     body = dict(payload)
     body["stream"] = True
@@ -88,7 +89,7 @@ def stream_chat_metrics(base_url: str, payload: Dict[str, Any], api_key: str = "
         url,
         data=json.dumps(body).encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer {}".format(api_key)},
+        headers={"Content-Type": "application/json", "Authorization": "Bearer {}".format(bearer_tok)},
     )
     t0 = time.monotonic()
     first_tok_t = None  # type: Optional[float]
@@ -98,8 +99,9 @@ def stream_chat_metrics(base_url: str, payload: Dict[str, Any], api_key: str = "
     usage = {}  # type: Dict[str, Any]
     finish_reason = ""
 
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             status = resp.status
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
@@ -194,10 +196,18 @@ def audit_logs(log_dirs: List[str]) -> Dict[str, Any]:
                     kv_full_tokens.append(num)
     if files_scanned == 0:
         return {"passed": False, "detail": "no sglang_w*.log files found in {}".format(log_dirs)}
-    in_band = all(10_500_000 <= n <= 16_500_000 for n in kv_full_tokens) if kv_full_tokens else False
-    passed = (dflash_disabled == 0) and (swa_mentions > 0) and in_band
+    swa_ring_band = bool(kv_full_tokens) and all(10_500_000 <= n <= 16_500_000 for n in kv_full_tokens)
+    rocm_full_draft_band = bool(kv_full_tokens) and all(1_400_000 <= n <= 4_000_000 for n in kv_full_tokens)
+    in_band = swa_ring_band or rocm_full_draft_band
+    pool_mode = (
+        "swa_ring_dual_pool"
+        if swa_ring_band
+        else ("rocm_full_draft_kv_pool_sglang_58576" if rocm_full_draft_band else "out_of_band")
+    )
+    passed = (dflash_disabled == 0) and in_band and (swa_mentions > 0 or rocm_full_draft_band)
     return {
         "passed": passed,
+        "pool_mode": pool_mode,
         "files_scanned": files_scanned,
         "kv_full_tokens": kv_full_tokens,
         "swa_mentions": swa_mentions,
@@ -205,7 +215,7 @@ def audit_logs(log_dirs: List[str]) -> Dict[str, Any]:
     }
 
 
-def run_tool_and_reasoning_8x(base_url: str, model: str, api_key: str) -> Dict[str, Any]:
+def run_tool_and_reasoning_8x(base_url: str, model: str, bearer_tok: str) -> Dict[str, Any]:
     tools = [
         {
             "type": "function",
@@ -253,7 +263,7 @@ def run_tool_and_reasoning_8x(base_url: str, model: str, api_key: str) -> Dict[s
                 }
             ],
         }
-        res = stream_chat_metrics(base_url, payload, api_key=api_key)
+        res = stream_chat_metrics(base_url, payload, bearer_tok=bearer_tok)
         if not res.get("ok"):
             failures.append("case_{}:http_{}".format(idx, res.get("status")))
             continue
@@ -281,7 +291,7 @@ def run_tool_and_reasoning_8x(base_url: str, model: str, api_key: str) -> Dict[s
     return {"passed": passed == 8, "score": "{}/8".format(passed), "failures": failures}
 
 
-def run_parity_probe(url_a: str, url_b: str, model: str, api_key: str, max_drift_pct: float) -> Dict[str, Any]:
+def run_parity_probe(url_a: str, url_b: str, model: str, bearer_tok: str, max_drift_pct: float) -> Dict[str, Any]:
     prompts = [
         "Explain why TP=2 matches num_key_value_heads=2 without KV head replication in 120 words.",
         "Write a Python binary search function with type annotations and docstring.",
@@ -298,8 +308,8 @@ def run_parity_probe(url_a: str, url_b: str, model: str, api_key: str, max_drift
             "chat_template_kwargs": {"reasoning_effort": "low"},
             "messages": [{"role": "user", "content": prompt}],
         }
-        ra = stream_chat_metrics(url_a, payload, api_key=api_key)
-        rb = stream_chat_metrics(url_b, payload, api_key=api_key)
+        ra = stream_chat_metrics(url_a, payload, bearer_tok=bearer_tok)
+        rb = stream_chat_metrics(url_b, payload, bearer_tok=bearer_tok)
         if not ra.get("ok") or not rb.get("ok"):
             return {"passed": False, "detail": "HTTP failure during parity probe", "a": ra, "b": rb}
         if ra.get("tpot_ms") is not None and rb.get("tpot_ms") is not None:
@@ -327,7 +337,7 @@ def main() -> int:
         "--endpoint-a", "--url-a", dest="endpoint_a", default="http://127.0.0.1:30010", help="Half-Node A router/worker base URL"
     )
     parser.add_argument(
-        "--endpoint-b", "--url-b", dest="endpoint_b", default="", help="Optional Half-Node B base URL for <=3% parity check"
+        "--endpoint-b", "--url-b", dest="endpoint_b", default="", help="Optional Half-Node B base URL for <=3%% parity check"
     )
     parser.add_argument("--worker-info-url", default="", help="Optional direct worker URL (e.g. http://127.0.0.1:8100) for /get_server_info")
     parser.add_argument("--model", default="Muse-Glimmer-1.5-30B")
@@ -339,18 +349,18 @@ def main() -> int:
 
     import os
 
-    api_key = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
+    auth_val = os.environ.get(args.api_key_env, "").strip() or "EMPTY"
     gates = {}  # type: Dict[str, Any]
 
     # G0-1: Models & optional worker server_info (auto-infer :8100 from :30010 router when unset)
-    st_m, body_m = http_json("GET", args.endpoint_a.rstrip("/") + "/v1/models", api_key=api_key, timeout=15.0)
+    st_m, body_m = http_json("GET", args.endpoint_a.rstrip("/") + "/v1/models", bearer_tok=auth_val, timeout=15.0)
     g1_ok = st_m == 200
     worker_info_target = args.worker_info_url.strip()
     if not worker_info_target and ":30010" in args.endpoint_a:
         worker_info_target = args.endpoint_a.replace(":30010", ":8100")
     server_info = {}  # type: Dict[str, Any]
     if worker_info_target:
-        st_i, body_i = http_json("GET", worker_info_target.rstrip("/") + "/get_server_info", api_key=api_key, timeout=15.0)
+        st_i, body_i = http_json("GET", worker_info_target.rstrip("/") + "/get_server_info", bearer_tok=auth_val, timeout=15.0)
         if st_i == 200 and isinstance(body_i, dict):
             server_info = {
                 k: body_i.get(k)
@@ -386,7 +396,7 @@ def main() -> int:
                 }
             ],
         },
-        api_key=api_key,
+        bearer_tok=auth_val,
     )
     defect_4k = has_quality_defect(res_4k.get("content", "")) if res_4k.get("ok") else "http_error"
     prompt_toks_4k = int((res_4k.get("usage") or {}).get("prompt_tokens") or 0)
@@ -412,7 +422,7 @@ def main() -> int:
     r_t1 = stream_chat_metrics(
         args.endpoint_a,
         {"model": args.model, "temperature": 0.0, "max_tokens": 96, "chat_template_kwargs": {"reasoning_effort": "low"}, "messages": turn1_msgs},
-        api_key=api_key,
+        bearer_tok=auth_val,
     )
     turn2_msgs = turn1_msgs + [
         {"role": "assistant", "content": r_t1.get("content") or "The top-right quadrant is green."},
@@ -421,7 +431,7 @@ def main() -> int:
     r_t2 = stream_chat_metrics(
         args.endpoint_a,
         {"model": args.model, "temperature": 0.0, "max_tokens": 96, "chat_template_kwargs": {"reasoning_effort": "low"}, "messages": turn2_msgs},
-        api_key=api_key,
+        bearer_tok=auth_val,
     )
     gates["G0-4_MULTIMODAL_RADIX_2TURN"] = {
         "passed": bool(r_t1.get("ok")) and bool(r_t2.get("ok")) and bool(r_t2.get("content", "").strip()),
@@ -435,7 +445,7 @@ def main() -> int:
     r_burst = stream_chat_metrics(
         args.endpoint_a,
         {"model": args.model, "temperature": 0.0, "max_tokens": 128, "chat_template_kwargs": {"reasoning_effort": "low"}, "messages": [{"role": "user", "content": burst_content}]},
-        api_key=api_key,
+        bearer_tok=auth_val,
     )
     gates["G0-5_MULTIMODAL_4IMG_BURST"] = {
         "passed": bool(r_burst.get("ok")) and bool(r_burst.get("content", "").strip()),
@@ -444,12 +454,12 @@ def main() -> int:
     }
 
     # G0-6: 8/8 Muse structured tool-calling & reasoning separation
-    gates["G0-6_MUSE_REASONING_AND_TOOLS_8X"] = run_tool_and_reasoning_8x(args.endpoint_a, args.model, api_key)
+    gates["G0-6_MUSE_REASONING_AND_TOOLS_8X"] = run_tool_and_reasoning_8x(args.endpoint_a, args.model, auth_val)
 
     # G0-7: Optional Dual Half-Node parity
     if args.endpoint_b:
         gates["G0-7_DUAL_HALF_PARITY"] = run_parity_probe(
-            args.endpoint_a, args.endpoint_b, args.model, api_key, args.parity_max_pct
+            args.endpoint_a, args.endpoint_b, args.model, auth_val, args.parity_max_pct
         )
     else:
         gates["G0-7_DUAL_HALF_PARITY"] = {"skipped": True, "passed": True, "detail": "no --endpoint-b provided"}
