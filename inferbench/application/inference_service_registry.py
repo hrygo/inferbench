@@ -197,7 +197,24 @@ class InferenceServiceRegistry:
     ) -> dict[str, Any]:
         d = service.to_dict()
         d["effective_entry_urls"] = list(service.effective_entry_urls())
-        d["active_leases"] = self._active_leases_for_service(service, now_iso)
+        active_leases = self._active_leases_for_service(service, now_iso)
+        d["active_leases"] = active_leases
+        if not active_leases:
+            d["lock_state"] = "idle"
+            d["lock_holder"] = ""
+        else:
+            has_exclusive = any(
+                le.get("device_scope") is None or str(le.get("scope") or "").lower() == "exclusive"
+                for le in active_leases
+            )
+            d["lock_state"] = "exclusive" if has_exclusive else "scoped"
+            holders = sorted(
+                {
+                    str(le.get("owner_name") or le.get("holder") or "unknown")
+                    for le in active_leases
+                }
+            )
+            d["lock_holder"] = ", ".join(holders)
         if include_node_status:
             node_states: dict[str, str] = {}
             for nid in service.member_node_ids():

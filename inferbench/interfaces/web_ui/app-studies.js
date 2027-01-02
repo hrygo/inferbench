@@ -128,7 +128,7 @@ function renderStudyScorecard(card) {
   const r = _studyRender(), sc = _studyScoring(), act = (sc && sc.getActiveSimCard && sc.getActiveSimCard()) || card;
   if (r && $("study-l1-banner") && typeof r.renderStudyL1BannerHtml === "function") $("study-l1-banner").innerHTML = r.renderStudyL1BannerHtml(card, studyUi.currentStudy);
   if (sc && $("study-scoring-bar")) $("study-scoring-bar").innerHTML = sc.renderPolicyBarAndSandboxHtml(card, studyUi.currentStudy);
-  if (r && $("study-scorecard")) $("study-scorecard").innerHTML = r.renderStudyScorecardHtml(card, { atomCatalog: _studyCatalog() });
+  if (r && $("study-scorecard")) $("study-scorecard").innerHTML = r.renderStudyScorecardHtml(card, { atomCatalog: _studyCatalog(), study: studyUi.currentStudy });
   renderStudyParetoSvg(act);
 }
 function renderStudyEvents() {

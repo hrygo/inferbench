@@ -93,6 +93,7 @@ async function loadOfflineStudyDetail(batchId, studyId) {
 async function loadRecentLocalExportsForStage() {
   const box = $("offline-recent-exports");
   if (!box) return;
+  if (typeof getToken === "function" && !getToken()) return;
   try {
     const res = await fetchJson("/v1/mirrors?kind=export&limit=10");
     const items = (Array.isArray(res.exports) ? res.exports : (Array.isArray(res.items) ? res.items : []))
@@ -172,7 +173,7 @@ function wireOfflineStudiesUi() {
       }
     });
   }
-  void loadRecentLocalExportsForStage();
+  if (typeof getToken === "function" && getToken()) void loadRecentLocalExportsForStage();
 }
 
 async function handleOfflineCommitSuccess(res) {
@@ -208,7 +209,7 @@ function renderOfflineExportDone(statusEl, rec, exportId) {
       (eid ? (' <button type="button" class="btn btn--primary btn--small" data-quick-stage-import="' + _offEsc(eid) + '">直接暂存并导入分析</button>') : '') + '</span>';
   }
   if (typeof loadOfflineHistory === "function") void loadOfflineHistory();
-  void loadRecentLocalExportsForStage();
+  if (typeof getToken === "function" && getToken()) void loadRecentLocalExportsForStage();
 }
 
 if (typeof window !== "undefined") {

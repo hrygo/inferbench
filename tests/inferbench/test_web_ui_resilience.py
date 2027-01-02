@@ -179,7 +179,7 @@ if (icon.textContent !== "") {
 if (title.textContent !== "暂无实验记录") {
   throw new Error("unexpected empty-state title: " + title.textContent);
 }
-if (message.textContent !== "前往编排台生成第一份实验草稿。") {
+if (message.textContent !== "前往单次压测生成第一份实验草稿。") {
   throw new Error("unexpected empty-state message: " + message.textContent);
 }
 process.stdout.write("OK");

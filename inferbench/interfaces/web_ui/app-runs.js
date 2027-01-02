@@ -237,12 +237,12 @@ function renderLedger() {
     const emptyTitle = ui.expEmpty.querySelector("[data-empty-title]");
     const emptyMessage = ui.expEmpty.querySelector("[data-empty-message]");
     if (emptyTitle) emptyTitle.textContent = total ? "没有匹配的实验" : "暂无实验记录";
-    if (emptyMessage) emptyMessage.textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
+    if (emptyMessage) emptyMessage.textContent = total ? "调整搜索或筛选条件即可查看。" : "前往单次压测生成第一份实验草稿。";
     const actBox = $("exp-empty-actions");
     if (actBox) {
       actBox.innerHTML = total
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
-        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">单次压测</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
       const rb = $("btn-reset-exp-filter");
       if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.originFilter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
       const ib = $("btn-empty-import-snapshot");

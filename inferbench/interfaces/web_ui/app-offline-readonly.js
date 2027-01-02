@@ -447,20 +447,143 @@ function _offFormatDeltaPct(left, right) {
   if (Math.abs(pct) < 0.05) return "0.0%";
   return (pct > 0 ? "+" : "") + pct.toFixed(1) + "%";
 }
+function _offFmtSnapshotRange(meta) {
+  if (!meta || typeof meta !== "object") return "";
+  const minNs = Number(meta.data_min_ts_ns);
+  const maxNs = Number(meta.data_max_ts_ns);
+  if (!Number.isFinite(minNs) || !Number.isFinite(maxNs) || minNs <= 0 || maxNs <= 0) return "";
+  const fmt = (ns) => {
+    try { return new Date(Math.floor(ns / 1e6)).toISOString().replace("T", " ").slice(0, 16); }
+    catch (_) { return ""; }
+  };
+  const a = fmt(minNs), b = fmt(maxNs);
+  return a && b ? (a + " ~ " + b) : "";
+}
+function _offRenderMetricDiffTable(title, rows, cols) {
+  if (!Array.isArray(rows) || !rows.length) return "";
+  const head = cols.map((c) => '<th>' + _offEsc(c[1]) + '</th>').join("");
+  const body = rows.slice(0, 30).map((r) => '<tr>' + cols.map(([k, _lbl, fmt]) => {
+    const val = r ? r[k] : null;
+    if (fmt === "delta") return '<td>' + _offFormatDelta(val) + '</td>';
+    if (fmt === "num") {
+      const n = _offNum(val);
+      return '<td class="off-mono-text">' + _offEsc(Number.isFinite(n) ? n.toFixed(2) : "—") + '</td>';
+    }
+    return '<td><strong>' + _offEsc(val === undefined || val === null || val === "" ? "—" : String(val)) + '</strong></td>';
+  }).join("") + '</tr>').join("");
+  return '<div class="off-panel-card">' +
+    '<div class="off-panel-card-head"><h4>' + _offEsc(title) + '</h4><span class="off-panel-meta">' + rows.length + ' 项</span></div>' +
+    '<div class="ledger-table-wrap"><table class="ledger-table off-data-table off-numeric-table"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+  '</div>';
+}
 function _renderMirrorDiffHtml(data) {
   if (!data || typeof data !== "object") return '<div class="offline-empty-state">无对比结果</div>';
-  const summary = data.summary || {};
-  const changes = data.changes || {};
   const parts = [];
-  const leftId = data.left_id || data.left_snapshot_id || "—";
-  const rightId = data.right_id || data.right_snapshot_id || "—";
+
+  // Native compute_snapshot_diff() schema: { left, right, topology, nodes, services }
+  const hasNative = Boolean(data.left && data.right && (data.topology || data.nodes || data.services));
+  const leftMeta = hasNative ? (data.left || {}) : {};
+  const rightMeta = hasNative ? (data.right || {}) : {};
+  const leftLabel = leftMeta.display_name || leftMeta.snapshot_id || data.left_id || data.left_snapshot_id || "—";
+  const rightLabel = rightMeta.display_name || rightMeta.snapshot_id || data.right_id || data.right_snapshot_id || "—";
+  const leftRange = _offFmtSnapshotRange(leftMeta);
+  const rightRange = _offFmtSnapshotRange(rightMeta);
   parts.push(
     '<div class="off-compare-meta">' +
-      '<span>基准 (A)：<span class="off-code-chip">' + _offEsc(leftId) + '</span></span>' +
+      '<span>基准 (A)：<span class="off-code-chip" title="' + _offEsc(leftRange) + '">' + _offEsc(leftLabel) + '</span>' + (leftRange ? (' <small class="study-muted">' + _offEsc(leftRange) + '</small>') : '') + '</span>' +
       '<span class="off-compare-sep">⇄</span>' +
-      '<span>对比 (B)：<span class="off-code-chip">' + _offEsc(rightId) + '</span></span>' +
+      '<span>对比 (B)：<span class="off-code-chip" title="' + _offEsc(rightRange) + '">' + _offEsc(rightLabel) + '</span>' + (rightRange ? (' <small class="study-muted">' + _offEsc(rightRange) + '</small>') : '') + '</span>' +
     '</div>'
   );
+
+  if (hasNative) {
+    const topo = data.topology || {};
+    const nodes = data.nodes || {};
+    const svcs = data.services || {};
+    const nodeMetrics = Array.isArray(nodes.metrics) ? nodes.metrics : [];
+    const svcMetrics = Array.isArray(svcs.metrics) ? svcs.metrics : [];
+    const clusterDiff = Boolean(leftMeta.source_cluster && rightMeta.source_cluster && leftMeta.source_cluster !== rightMeta.source_cluster);
+    if (clusterDiff || (nodeMetrics.length === 0 && svcMetrics.length === 0)) {
+      const reason = clusterDiff
+        ? ("来源集群不一致（基准 " + leftMeta.source_cluster + " vs 对比 " + rightMeta.source_cluster + "），跨集群遥测仅适合做规模参考。")
+        : "两个快照之间没有共同节点或服务交集，无法直接做同对象指标差值计算。";
+      parts.push(
+        '<div class="ib-compat-assistant" role="status">' +
+          '<strong>可比性配对提示</strong>' +
+          '<p>' + _offEsc(reason) + '</p>' +
+          '<div class="ib-compat-assistant-actions">' +
+            '<span class="off-code-chip">仅保留拓扑与增删改规模对比</span>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    const topoCards = [
+      ["clusters", "推理集群", topo.clusters_left, topo.clusters_right, topo.clusters_delta],
+      ["instances", "推理实例", topo.instances_left, topo.instances_right, topo.instances_delta],
+      ["edges", "拓扑连接边", topo.edges_left, topo.edges_right, topo.edges_delta],
+      ["nodes_delta", "节点增删", (nodes.added || []).length, (nodes.removed || []).length, (nodes.added || []).length - (nodes.removed || []).length],
+      ["svcs_delta", "服务增删", (svcs.added || []).length, (svcs.removed || []).length, (svcs.added || []).length - (svcs.removed || []).length],
+    ];
+    const diffCards = topoCards.map(([_k, label, lv, rv, delta]) => {
+      const lNum = _offNum(lv), rNum = _offNum(rv);
+      const maxBar = Math.max(1, Number.isFinite(lNum) ? Math.abs(lNum) : 0, Number.isFinite(rNum) ? Math.abs(rNum) : 0);
+      const lPct = Number.isFinite(lNum) ? Math.min(100, (Math.abs(lNum) / maxBar) * 100) : 0;
+      const rPct = Number.isFinite(rNum) ? Math.min(100, (Math.abs(rNum) / maxBar) * 100) : 0;
+      const isAddRem = label.includes("增删");
+      return '<div class="off-diff-card">' +
+        '<div class="off-diff-card-head"><span class="off-diff-card-label">' + _offEsc(label) + '</span>' + _offFormatDelta(delta) + '</div>' +
+        '<div class="off-diff-bars">' +
+          '<div class="off-diff-bar-row"><span>' + (isAddRem ? "新" : "A") + '</span><div class="off-diff-track"><i class="is-base" style="width:' + lPct.toFixed(1) + '%"></i></div><b>' + _offEsc(lv === undefined || lv === null ? "—" : lv) + '</b></div>' +
+          '<div class="off-diff-bar-row"><span>' + (isAddRem ? "删" : "B") + '</span><div class="off-diff-track"><i class="is-target" style="width:' + rPct.toFixed(1) + '%"></i></div><b>' + _offEsc(rv === undefined || rv === null ? "—" : rv) + '</b></div>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+    parts.push('<div class="off-diff-grid">' + diffCards + '</div>');
+
+    if (nodeMetrics.length) {
+      parts.push(_offRenderMetricDiffTable("节点遥测指标差值", nodeMetrics, [
+        ["node_id", "节点 ID", "text"],
+        ["hbm_peak_avg_left", "HBM A(%)", "num"],
+        ["hbm_peak_avg_right", "HBM B(%)", "num"],
+        ["hbm_peak_avg_delta", "HBM Δ", "delta"],
+        ["card_util_avg_delta", "利用率 Δ", "delta"],
+        ["kv_cache_avg_delta", "KV Δ", "delta"],
+      ]));
+    }
+    if (svcMetrics.length) {
+      parts.push(_offRenderMetricDiffTable("服务遥测指标差值", svcMetrics, [
+        ["display_name", "服务名称", "text"],
+        ["hbm_peak_avg_delta", "HBM Δ", "delta"],
+        ["kv_cache_avg_delta", "KV Δ", "delta"],
+        ["cache_hit_avg_delta", "缓存命中 Δ", "delta"],
+        ["queue_depth_max_delta", "排队峰值 Δ", "delta"],
+      ]));
+    }
+
+    const changeGroups = [
+      ["新增节点", nodes.added],
+      ["移除节点", nodes.removed],
+      ["变更节点", nodes.changed],
+      ["新增服务", svcs.added],
+      ["移除服务", svcs.removed],
+      ["变更服务", svcs.changed],
+    ].filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
+    if (changeGroups.length) {
+      const blocks = changeGroups.map(([lbl, arr]) =>
+        '<details class="off-diff-details"><summary><span>' + _offEsc(lbl) + '</span><span class="off-status-pill off-status-pill--accent">' + arr.length + ' 项</span></summary>' +
+        '<div class="off-diff-details-body">' + _offRenderDiffRowsTable(arr.map((x) => typeof x === "string" ? { id: x } : x)) + '</div></details>'
+      ).join("");
+      parts.push('<div class="off-panel-card"><div class="off-panel-card-head"><h4>结构性变更明细</h4><span class="off-panel-meta">点击展开查看逐项记录</span></div><div class="offline-diff-changes">' + blocks + '</div></div>');
+    } else if (!clusterDiff) {
+      parts.push('<div class="off-chart-empty">两个快照之间无节点或服务结构性增删改差异。</div>');
+    }
+    return parts.join("");
+  }
+
+  // Legacy compatibility fallback: { summary, changes }
+  const summary = data.summary || {};
+  const changes = data.changes || {};
   const summaryKeys = Object.keys(summary || {});
   if (summaryKeys.length) {
     const diffCards = summaryKeys.map((k) => {
@@ -474,10 +597,7 @@ function _renderMirrorDiffHtml(data) {
       const rPct = Number.isFinite(rNum) ? Math.min(100, (Math.abs(rNum) / maxBar) * 100) : 0;
       const label = _OFF_DIFF_LABELS[k] || k;
       return '<div class="off-diff-card">' +
-        '<div class="off-diff-card-head">' +
-          '<span class="off-diff-card-label">' + _offEsc(label) + '</span>' +
-          _offFormatDelta(delta) +
-        '</div>' +
+        '<div class="off-diff-card-head"><span class="off-diff-card-label">' + _offEsc(label) + '</span>' + _offFormatDelta(delta) + '</div>' +
         '<div class="off-diff-bars">' +
           '<div class="off-diff-bar-row"><span>A</span><div class="off-diff-track"><i class="is-base" style="width:' + lPct.toFixed(1) + '%"></i></div><b>' + _offEsc(lv === undefined || lv === null ? "—" : lv) + '</b></div>' +
           '<div class="off-diff-bar-row"><span>B</span><div class="off-diff-track"><i class="is-target" style="width:' + rPct.toFixed(1) + '%"></i></div><b>' + _offEsc(rv === undefined || rv === null ? "—" : rv) + '</b></div>' +
@@ -485,22 +605,6 @@ function _renderMirrorDiffHtml(data) {
       '</div>';
     }).join("");
     parts.push('<div class="off-diff-grid">' + diffCards + '</div>');
-
-    const rowsHtml = summaryKeys.map((k) => {
-      const row = summary[k] || {};
-      const left = row.left !== undefined ? row.left : row.left_value;
-      const right = row.right !== undefined ? row.right : row.right_value;
-      const delta = row.delta !== undefined ? row.delta : row.diff;
-      const label = _OFF_DIFF_LABELS[k] || k;
-      const pctText = _offFormatDeltaPct(left, right);
-      return '<tr><td><strong>' + _offEsc(label) + '</strong></td><td>' + _offEsc(left === undefined || left === null ? "—" : left) + '</td><td>' + _offEsc(right === undefined || right === null ? "—" : right) + '</td><td>' + _offFormatDelta(delta) + '</td><td class="off-mono-text">' + _offEsc(pctText) + '</td></tr>';
-    }).join("");
-    parts.push(
-      '<div class="off-panel-card">' +
-        '<div class="off-panel-card-head"><h4>核心规模差异明细表</h4><span class="off-panel-meta">' + summaryKeys.length + ' 项指标</span></div>' +
-        '<div class="ledger-table-wrap"><table class="ledger-table off-data-table off-numeric-table"><colgroup><col style="width:28%" /><col style="width:18%" /><col style="width:18%" /><col style="width:18%" /><col style="width:18%" /></colgroup><thead><tr><th><span class="off-th-tip" title="参与跨快照对比的集群或实验规模维度">维度</span></th><th><span class="off-th-tip" title="基准批次 (A) 的观测数值">基准 A</span></th><th><span class="off-th-tip" title="对比批次 (B) 的观测数值">对比 B</span></th><th><span class="off-th-tip" title="绝对变化量（对比 B 减去基准 A）">变化</span></th><th><span class="off-th-tip" title="相对基准 A 的百分比变化幅度">增幅</span></th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>' +
-      '</div>'
-    );
   }
   const changeKeys = Object.keys(changes || {});
   const detailBlocks = changeKeys.map((k) => {
@@ -511,14 +615,7 @@ function _renderMirrorDiffHtml(data) {
     return '<details class="off-diff-details"><summary><span>' + _offEsc(label) + '</span><span class="off-status-pill off-status-pill--accent">' + _offEsc(rows.length) + ' 项</span></summary><div class="off-diff-details-body">' + _offRenderDiffRowsTable(rows) + '</div></details>';
   }).filter(Boolean).join("");
   if (detailBlocks) {
-    parts.push(
-      '<div class="off-panel-card">' +
-        '<div class="off-panel-card-head"><h4>结构性变更明细</h4><span class="off-panel-meta">点击展开查看逐项记录</span></div>' +
-        '<div class="offline-diff-changes">' + detailBlocks + '</div>' +
-      '</div>'
-    );
-  } else if (summaryKeys.length) {
-    parts.push('<div class="off-chart-empty">两个快照之间无结构性变更明细。</div>');
+    parts.push('<div class="off-panel-card"><div class="off-panel-card-head"><h4>结构性变更明细</h4><span class="off-panel-meta">点击展开查看逐项记录</span></div><div class="offline-diff-changes">' + detailBlocks + '</div></div>');
   }
   return parts.join("") || '<pre class="detail-env-cmd">' + _offEsc(JSON.stringify(data, null, 2)) + '</pre>';
 }
