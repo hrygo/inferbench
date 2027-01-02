@@ -195,7 +195,7 @@ function renderDetailObserve(expId, statusUp, latestRun, summary, stages, planSt
   const needReset = detailObserveMountKey !== mountKey;
   if (needReset) { obs.innerHTML = ""; detailObserveMountKey = mountKey; }
   obs.hidden = false;
-  const chartFallback = { soakWindows: insights.soak_windows, stages };
+  const chartFallback = { soakWindows: insights.soak_windows, stages, isStaticCompleted: !liveActive };
   let liveSlot = obs.querySelector("[data-live-mission-slot]");
   if (liveActive) {
     if (!liveSlot) {

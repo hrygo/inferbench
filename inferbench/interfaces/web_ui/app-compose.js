@@ -48,58 +48,25 @@ function initComposeUi() {
   ui.soakDurationBar = $("soak-duration-bar");
   ui.soakDurationChips = $("soak-duration-chips");
   if (typeof initRouterSessionUi === "function") initRouterSessionUi();
-  ui.policyDisclosure = $("policy-disclosure");
-  ui.policySummaryChip = $("policy-summary-chip");
-  ui.failurePolicyGroup = $("failure-policy-group");
-  ui.polStageRetries = $("pol-stage-retries");
-  ui.polReqRetries = $("pol-req-retries");
-  ui.polCbThresh = $("pol-cb-thresh");
-  ui.polWarmup = $("pol-warmup");
-  ui.polHbmAbort = $("pol-hbm-abort");
-  ui.polRetractedAbort = $("pol-retracted-abort");
-  ui.polWorkers = $("pol-workers");
-  ui.polCacheCleanupMode = $("pol-cache-cleanup-mode");
-  ui.polCacheCleanupFailure = $("pol-cache-cleanup-failure");
-  ui.polCacheCleanupCooldown = $("pol-cache-cleanup-cooldown");
-  ui.polCacheCleanupVerify = $("pol-cache-cleanup-verify");
-  ui.criteriaDisclosure = $("criteria-disclosure");
-  ui.criteriaSummaryChip = $("criteria-summary-chip");
-  ui.criteriaPresetChips = $("criteria-preset-chips");
-  ui.criteriaMore = $("criteria-more");
-  ui.criteriaFieldsWrap = $("criteria-fields-wrap");
-  ui.criteriaIgnoreHint = $("criteria-ignore-hint");
-  ui.btnCriteriaReset = $("btn-criteria-reset");
-  ui.critIgnore = $("crit-ignore");
-  ui.critHbmLimit = $("crit-hbm-limit");
-  ui.critRamLimit = $("crit-ram-limit");
-  ui.critTpotLimit = $("crit-tpot-limit");
-  ui.critTtftLimit = $("crit-ttft-limit");
-  ui.critMinTps = $("crit-min-tps");
-  ui.critErrorMax = $("crit-error-max");
-  ui.critRetractedMax = $("crit-retracted-max");
-  ui.critTtft120Max = $("crit-ttft120-max");
-  ui.catalogEnginesHint = $("catalog-engines-hint");
-  ui.btnQuickPlan = $("btn-quick-plan");
-  ui.btnDryRunCompose = $("btn-dry-run-compose");
-  ui.composeStatus = $("compose-status");
-  ui.draftCallout = $("draft-callout");
-  ui.draftCalloutId = $("draft-callout-id");
-  ui.draftCalloutTitle = $("draft-callout-title");
-  ui.draftCalloutDetail = $("draft-callout-detail");
-  ui.btnDraftConfirm = $("btn-draft-confirm");
-  ui.btnDraftDetail = $("btn-draft-detail");
-  ui.btnDraftReview = $("btn-draft-review");
-  ui.blueprintSummary = $("blueprint-summary");
-  ui.blueprintRecipe = $("blueprint-recipe");
-  ui.blueprintStats = $("blueprint-stats");
-  ui.bpStatStages = $("bp-stat-stages");
-  ui.bpStatDuration = $("bp-stat-duration");
-  ui.bpStatMode = $("bp-stat-mode");
-  ui.blueprintWarnings = $("blueprint-warnings");
-  ui.blueprintPolicyChip = $("blueprint-policy-chip");
-  ui.atomTuneDialog = $("atom-tune-dialog");
-  ui.atomOverridePanel = $("atom-override-panel");
-  ui.blueprintPreview = $("blueprint-preview");
+  [
+    ["policyDisclosure", "policy-disclosure"], ["policySummaryChip", "policy-summary-chip"], ["failurePolicyGroup", "failure-policy-group"],
+    ["polStageRetries", "pol-stage-retries"], ["polReqRetries", "pol-req-retries"], ["polCbThresh", "pol-cb-thresh"], ["polWarmup", "pol-warmup"],
+    ["polHbmAbort", "pol-hbm-abort"], ["polRetractedAbort", "pol-retracted-abort"], ["polWorkers", "pol-workers"],
+    ["polCacheCleanupMode", "pol-cache-cleanup-mode"], ["polCacheCleanupFailure", "pol-cache-cleanup-failure"],
+    ["polCacheCleanupCooldown", "pol-cache-cleanup-cooldown"], ["polCacheCleanupVerify", "pol-cache-cleanup-verify"],
+    ["criteriaDisclosure", "criteria-disclosure"], ["criteriaSummaryChip", "criteria-summary-chip"], ["criteriaPresetChips", "criteria-preset-chips"],
+    ["criteriaMore", "criteria-more"], ["criteriaFieldsWrap", "criteria-fields-wrap"], ["criteriaIgnoreHint", "criteria-ignore-hint"],
+    ["btnCriteriaReset", "btn-criteria-reset"], ["critIgnore", "crit-ignore"], ["critHbmLimit", "crit-hbm-limit"], ["critRamLimit", "crit-ram-limit"],
+    ["critTpotLimit", "crit-tpot-limit"], ["critTtftLimit", "crit-ttft-limit"], ["critMinTps", "crit-min-tps"], ["critErrorMax", "crit-error-max"],
+    ["critRetractedMax", "crit-retracted-max"], ["critTtft120Max", "crit-ttft120-max"], ["catalogEnginesHint", "catalog-engines-hint"],
+    ["btnQuickPlan", "btn-quick-plan"], ["btnDryRunCompose", "btn-dry-run-compose"], ["composeStatus", "compose-status"],
+    ["draftCallout", "draft-callout"], ["draftCalloutId", "draft-callout-id"], ["draftCalloutTitle", "draft-callout-title"],
+    ["draftCalloutDetail", "draft-callout-detail"], ["btnDraftConfirm", "btn-draft-confirm"], ["btnDraftDetail", "btn-draft-detail"],
+    ["btnDraftReview", "btn-draft-review"], ["blueprintSummary", "blueprint-summary"], ["blueprintRecipe", "blueprint-recipe"],
+    ["blueprintStats", "blueprint-stats"], ["bpStatStages", "bp-stat-stages"], ["bpStatDuration", "bp-stat-duration"], ["bpStatMode", "bp-stat-mode"],
+    ["blueprintWarnings", "blueprint-warnings"], ["blueprintPolicyChip", "blueprint-policy-chip"],
+    ["atomTuneDialog", "atom-tune-dialog"], ["atomOverridePanel", "atom-override-panel"], ["blueprintPreview", "blueprint-preview"],
+  ].forEach(([k, id]) => { ui[k] = $(id); });
 }
 
 function renderNodeSelect() {
@@ -125,6 +92,14 @@ function renderNodeSelect() {
 function renderComposeNodeCards() {
   if (!ui.composeNodeCards) return;
   const nodes = state.nodes.filter((n) => n && n.node_id);
+  const ctxBar = $("compose-context-bar");
+  const drawer = $("compose-node-picker-drawer");
+  const activeNode = nodes.find((n) => String(n.node_id) === String(state.selectedNode)) || null;
+  const activeSvc = typeof getActiveComposeService === "function" ? getActiveComposeService() : null;
+  if (drawer && !activeNode && !activeSvc) drawer.hidden = false;
+  if (ctxBar && typeof renderComposeContextBarHtml === "function") {
+    ctxBar.innerHTML = renderComposeContextBarHtml(activeNode, activeSvc, ui.qpModel ? ui.qpModel.value.trim() : "", ui.qpTarget ? ui.qpTarget.value.trim() : "", Boolean(drawer && !drawer.hidden));
+  }
   if (!nodes.length) {
     ui.composeNodeCards.innerHTML = '<div class="bp-empty">暂无节点，点击右上角「添加节点」接入。</div>';
     return;
@@ -157,15 +132,13 @@ function renderRecipeAtomsPreview() {
   if (!ui.recipeAtomsPreview) return;
   const ids = getCheckedAtomIds();
   if (!ids.length) { ui.recipeAtomsPreview.hidden = true; return; }
-  const labels = ids.map((id) => (typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.resolveAtomTitle(id, catalogCache) : (cleanCatalogTitle(((catalogCache.atoms || []).find((a) => a.atom_id === id) || {}).title || id))));
-  const pillsHtml = typeof renderArrayChips === "function"
-    ? renderArrayChips(labels, { maxVisible: 6, chipClass: "recipe-atom-pill", wrapClass: "card-chip-list card-chip-list--inline" })
-    : labels.map((lbl) => '<span class="recipe-atom-pill" title="' + esc(lbl) + '">' + esc(lbl) + '</span>').join("");
   ui.recipeAtomsPreview.hidden = false;
-  ui.recipeAtomsPreview.innerHTML =
-    '<span class="bar-label">已包含</span>' +
-    pillsHtml +
-    '<button class="btn-text-action" type="button" id="btn-jump-atoms"><span>微调原子</span>' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</button>';
+  if (typeof renderRecipePipelineSvg === "function") {
+    ui.recipeAtomsPreview.innerHTML = renderRecipePipelineSvg(ids, catalogCache);
+  } else {
+    const labels = ids.map((id) => (typeof InferBenchStageDisplay !== "undefined" ? InferBenchStageDisplay.resolveAtomTitle(id, catalogCache) : cleanCatalogTitle(((catalogCache.atoms || []).find((a) => a.atom_id === id) || {}).title || id)));
+    ui.recipeAtomsPreview.innerHTML = '<span class="bar-label">已包含</span>' + labels.map((lbl) => '<span class="recipe-atom-pill">' + esc(lbl) + '</span>').join("") + '<button class="btn-text-action" type="button" id="btn-jump-atoms"><span>微调原子</span>' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</button>';
+  }
   const btn = $("btn-jump-atoms");
   if (btn) btn.addEventListener("click", () => setScenarioMode("atoms"));
 }
@@ -176,9 +149,10 @@ function renderRecipeCards() {
   ui.recipeCardsGrid.innerHTML = (catalogCache.recipes || []).map((r) => {
     const selected = activeRid === r.recipe_id;
     const count = Array.isArray(r.atom_ids) ? r.atom_ids.length : 0;
+    const dots = typeof renderRecipeMiniDotsSvg === "function" ? renderRecipeMiniDotsSvg(count) : "";
     return '<button class="recipe-card' + (selected ? " is-selected" : "") + '" type="button" role="radio" aria-checked="' + (selected ? "true" : "false") + '" data-pick-recipe="' + esc(r.recipe_id) + '" title="' + esc(r.title || "") + '">' +
       '<div class="recipe-card-head"><strong>' + esc(cleanCatalogTitle(r.title || r.recipe_id)) + '</strong><span class="recipe-card-count">' + count + ' 项</span></div>' +
-      (r.target_use_case ? '<span class="recipe-card-use">' + esc(r.target_use_case) + '</span>' : "") +
+      dots + (r.target_use_case ? '<span class="recipe-card-use">' + esc(r.target_use_case) + '</span>' : "") +
     '</button>';
   }).join("");
   renderRecipeAtomsPreview();
@@ -190,12 +164,15 @@ function renderAtomCategories() {
   const atoms = catalogCache.atoms || [];
   const counts = { all: atoms.length };
   for (const a of atoms) counts[a.category] = (counts[a.category] || 0) + 1;
-  const tabs = [{ key: "all", label: "全部 " + counts.all }];
+  const tabs = [{ key: "all", icon: "ic-layers", label: "全部", count: counts.all }];
   for (const k of Object.keys(cats)) {
-    if (counts[k]) tabs.push({ key: k, label: cats[k].split("与")[0].split("、")[0] + " " + counts[k] });
+    if (!counts[k]) continue;
+    const meta = typeof resolveAtomDimMeta === "function" ? resolveAtomDimMeta(k, cats[k]) : { icon: "ic-sliders", label: cats[k] };
+    tabs.push({ key: k, icon: meta.icon, label: meta.label, count: counts[k] });
   }
   ui.atomCategoryTabs.innerHTML = tabs.map((t) =>
-    '<button class="cat-tab" type="button" role="tab" data-atom-cat="' + esc(t.key) + '" aria-selected="' + (state.atomCategory === t.key ? "true" : "false") + '">' + esc(t.label) + '</button>'
+    '<button class="cat-tab" type="button" role="tab" data-atom-cat="' + esc(t.key) + '" aria-selected="' + (state.atomCategory === t.key ? "true" : "false") + '">' +
+      iconSvg(t.icon, "ui-icon--xs") + '<span>' + esc(t.label) + '</span><em>' + esc(t.count) + '</em></button>'
   ).join("");
 }
 
@@ -215,32 +192,20 @@ function renderAtomCards() {
   const selected = getSelectedAtomSet();
   const filtered = getFilteredAtoms();
   if (!filtered.length) { ui.atomCardsGrid.innerHTML = '<p class="empty-note">暂无匹配的原子实验，请调整分类或搜索词。</p>'; return; }
-  const renderCard = (a) => {
+  ui.atomCardsGrid.innerHTML = filtered.map((a) => {
     const stageCount = Array.isArray(a.stage_templates) ? a.stage_templates.length : 1;
     const compat = getCompatibleEnginesForAtom(a);
     const engineTag = compat.length > 1 ? (compat[0] + " 等 " + compat.length + " 引擎") : compat[0];
-    const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics : [];
-    return '<label class="atom-card" title="' + esc(a.purpose || "") + '">' +
+    const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics.slice(0, 3) : [];
+    const wave = typeof renderAtomWaveformSvg === "function" ? renderAtomWaveformSvg(a.atom_id, a.category) : "";
+    return '<label class="atom-card' + (selected.has(a.atom_id) ? " is-selected" : "") + '" title="' + esc(a.purpose || "") + '">' +
       '<input class="atom-checkbox" type="checkbox" name="atom_ids" value="' + esc(a.atom_id) + '"' + (selected.has(a.atom_id) ? " checked" : "") + ' />' +
-      '<span class="atom-body">' +
-        '<span class="atom-title">' + esc(cleanCatalogTitle(a.title || a.atom_id)) + '</span>' +
-        '<span class="atom-purpose">' + esc(a.purpose || "") + '</span>' +
-        '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(engineTag) + '</span>' +
-        metrics.map((m) => '<span class="meta-chip">' + esc(m) + '</span>').join("") + '</span>' +
-      '</span></label>';
-  };
-  const searching = Boolean(atomSearchQuery.trim());
-  if (searching || filtered.length <= 8) {
-    ui.atomCardsGrid.innerHTML = filtered.map(renderCard).join("");
-    return;
-  }
-  const head = filtered.slice(0, 8);
-  const rest = filtered.slice(8);
-  ui.atomCardsGrid.innerHTML =
-    head.map(renderCard).join("") +
-    '<details class="ui-disclosure-more atom-more-disclosure"><summary>展开其余 ' + esc(rest.length) + ' 项原子实验</summary>' +
-      '<div class="atom-grid">' + rest.map(renderCard).join("") + '</div>' +
-    '</details>';
+      '<span class="atom-body"><span class="atom-title-row"><span class="atom-title">' + esc(cleanCatalogTitle(a.title || a.atom_id)) + '</span>' +
+      '<button type="button" class="atom-quick-tune" data-atom-quick-tune="' + esc(a.atom_id) + '" title="调参" aria-label="调参 ' + esc(a.atom_id) + '">' + iconSvg("ic-tune", "ui-icon--xs") + '</button></span>' +
+      wave + '<span class="atom-purpose">' + esc(a.purpose || "") + '</span>' +
+      '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(engineTag) + '</span>' +
+      metrics.map((m) => '<span class="meta-chip">' + esc(m) + '</span>').join("") + '</span></span></label>';
+  }).join("");
 }
 
 function syncStrategyControls() {
@@ -594,7 +559,8 @@ async function handleComposeSubmit(ev) {
   finally { ui.btnQuickPlan.disabled = false; setBtnLabel(ui.btnQuickPlan, "生成实验草稿"); }
 }
 
-function cloneExperimentToCompose(data) {
+function cloneExperimentToCompose(data, opts) {
+  const options = opts && typeof opts === "object" ? opts : {};
   const exp = (data && data.experiment) || {};
   const stages = (data && data.plan && Array.isArray(data.plan.stages)) ? data.plan.stages : [];
   const first = stages[0] || {};
@@ -643,6 +609,11 @@ function cloneExperimentToCompose(data) {
     }
   }
   if (typeof restoreOverridesFromClonedStages === "function") restoreOverridesFromClonedStages(stages, atomMap);
+  if (options.maxConcurrencyCap && typeof applyMaxConcurrencyCapToOverrides === "function") {
+    const capRes = applyMaxConcurrencyCapToOverrides(stages, atomMap, options.maxConcurrencyCap);
+    Object.assign(state.atomOverrides, capRes.overrides || {});
+    if (typeof setActiveHandoff === "function") setActiveHandoff("compose", { from: "runs", clone: exp.experiment_id || "", max_concurrency_cap: options.maxConcurrencyCap });
+  }
   if (atomIds.length) { ui.qpRecipe.value = ""; state.selectedAtoms = atomIds; setScenarioMode("atoms"); }
   renderNodeSelect(); renderRecipeCards(); renderAtomCards(); updateAtomSummary(); syncStrategyControls(); syncJourney();
   if (ui.detailPanel && ui.detailPanel.open) void closeDialogSmooth(ui.detailPanel);
@@ -657,6 +628,20 @@ function wireComposeEvents() {
     if (ev.target instanceof Element && ev.target.closest("#btn-clear-compose-service")) {
       state.selectedServiceId = ""; resetFlowForChoiceChange(); renderNodeSelect(); syncJourney(); showToast("已切回单节点模式", "ok");
     }
+  });
+  const ctxBar = $("compose-context-bar");
+  if (ctxBar) ctxBar.addEventListener("click", (ev) => {
+    const el = ev.target instanceof Element ? ev.target : null;
+    if (!el) return;
+    if (el.closest("#btn-toggle-node-picker")) {
+      const dr = $("compose-node-picker-drawer");
+      if (dr) dr.hidden = !dr.hidden;
+      renderComposeNodeCards();
+    } else if (el.closest("[data-ctx-probe]") && ui.btnProbeModels) ui.btnProbeModels.click();
+  });
+  ui.atomCardsGrid.addEventListener("click", (ev) => {
+    const q = ev.target instanceof Element ? ev.target.closest("[data-atom-quick-tune]") : null;
+    if (q) { ev.preventDefault(); ev.stopPropagation(); openAtomTuneDialog(q.getAttribute("data-atom-quick-tune"), 0); }
   });
   ui.composeNodeCards.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-pick-node]") : null;

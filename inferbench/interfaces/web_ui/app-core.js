@@ -19,6 +19,7 @@ const state = {
   health: null,
   nodes: [],
   experiments: [],
+  selectedExperiments: new Set(),
   filter: "all",
   nodeFilter: "all",
   query: "",

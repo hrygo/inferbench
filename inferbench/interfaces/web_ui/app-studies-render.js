@@ -400,7 +400,9 @@
     const armLabelById = {};
     allArms.forEach((a) => { armLabelById[a.arm_id] = a.label || a.arm_id; });
     const targetReps = Math.max(1, Number((study.suite_spec && study.suite_spec.replicates) || 1));
-    return tracks.map((tr) => {
+    const funnelHtml = (globalScope.InferBenchStudyCharts && typeof globalScope.InferBenchStudyCharts.renderStudyTournamentFunnelSvgHtml === "function")
+      ? globalScope.InferBenchStudyCharts.renderStudyTournamentFunnelSvgHtml(study) : "";
+    return funnelHtml + tracks.map((tr) => {
       const tName = tr.name || tr.track_id || "default";
       const winnerRaw = tr.winner_arm_id || tr.winner_arm_label || "";
       const winner = armLabelById[winnerRaw] || winnerRaw;
@@ -510,7 +512,7 @@
       const ciCrossesZero = ciObj && typeof ciObj.delta_pct_low === "number" && typeof ciObj.delta_pct_high === "number" && ciObj.delta_pct_low <= 0 && ciObj.delta_pct_high >= 0;
       if (Math.abs(pct) < 0.5 || ciCrossesZero) return [(pct > 0 ? "+" : "") + pct.toFixed(1) + "%", "is-flat"];
       const better = lowerGood ? pct < 0 : pct > 0;
-      return [(pct > 0 ? "+" : "") + pct.toFixed(1) + "%" + (better ? " ✓" : ""), better ? "is-good" : "is-bad"];
+      return [(pct > 0 ? "+" : "") + pct.toFixed(1) + "%" + (better ? " (优)" : ""), better ? "is-good" : "is-bad"];
     };
     const ciTier = STUDY_CI_LABELS[card.ci_tier || card.ci_status || "not_available"] || (card.ci_tier || card.ci_status || "—");
     const isSame = top.arm_id === base.arm_id;

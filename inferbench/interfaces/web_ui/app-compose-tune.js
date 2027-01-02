@@ -570,12 +570,11 @@ function renderAtomOverridePanel() {
       '<button class="dialog-close-btn" type="button" id="btn-ov-close" aria-label="关闭调参">' + iconSvg("ic-close", "ui-icon--xs") + '</button>' +
     '</header>' +
     '<div class="modal-body tune-dialog-body">' +
-      '<section class="tune-section">' +
-        '<div class="tune-section-head"><div><strong>公共参数</strong><span class="tune-section-hint">作用于本原子全部阶段，不覆盖各阶段独立的并发与请求数</span></div></div>' +
-        '<div class="tune-shared-grid">' + buildSharedFieldsHtml(atom, draft) + '</div>' +
-      '</section>' +
-      buildLadderBarHtml(atom, draft) +
-      buildStageTableHtml(atom, draft) +
+      (typeof renderStageDualAxisPreviewSvg === "function" ? renderStageDualAxisPreviewSvg(draft.stages, draft.focusIdx) : "") +
+      '<section class="tune-section"><div class="tune-section-head"><div><strong>公共参数</strong><span class="tune-section-hint">编辑后可一键同步覆盖至本原子全部阶段</span></div></div>' +
+      (typeof buildSharedStageSyncNoticeHtml === "function" ? buildSharedStageSyncNoticeHtml(draft) : "") +
+      '<div class="tune-shared-grid">' + buildSharedFieldsHtml(atom, draft) + '</div></section>' +
+      buildLadderBarHtml(atom, draft) + buildStageTableHtml(atom, draft) +
     '</div>' +
     '<footer class="modal-footer tune-dialog-foot">' +
       '<div class="tune-foot-left">' + singleStreamBtn +
@@ -592,6 +591,10 @@ function renderAtomOverridePanel() {
 
   const closeBtn = $("btn-ov-close");
   if (closeBtn) closeBtn.addEventListener("click", closeAtomTuneDialog);
+  const syncBtn = $("btn-ov-sync-shared-stages");
+  if (syncBtn && typeof applySharedParamsToStages === "function") syncBtn.addEventListener("click", () => {
+    readSharedFieldsIntoDraft(atom, draft); applySharedParamsToStages(atom, draft); renderAtomOverridePanel(); showToast("已将公共参数同步至全部阶段", "ok");
+  });
   const cancelBtn = $("btn-ov-cancel");
   if (cancelBtn) cancelBtn.addEventListener("click", closeAtomTuneDialog);
   const resetBtn = $("btn-ov-reset");

@@ -428,6 +428,11 @@ function syncPolicyUi() {
     ui.policySummaryChip.classList.toggle("policy-badge--accent", pol.failure_policy !== "continue_on_failure" && (hasCustomPolicy || (hasSoak && activeDur >= 3600)));
   }
   const critOvCount = Object.keys(readAcceptanceCriteriaOverrides()).length;
+  const rulersEl = typeof $ === "function" ? $("criteria-slo-rulers") : null;
+  if (rulersEl && typeof renderComposeSloRulers === "function") {
+    const critObj = readAcceptanceCriteriaOverrides();
+    rulersEl.innerHTML = renderComposeSloRulers(Object.assign(getStandardCriteria(), critObj));
+  }
   const ignoreCrit = Boolean(ui.critIgnore && ui.critIgnore.checked);
   if (ui.blueprintPolicyChip) {
     const show = hasSoak || hasCustomPolicy || critOvCount > 0 || ignoreCrit;
@@ -750,6 +755,8 @@ function renderExecutionBlueprint() {
     ui.blueprintSummary.textContent = "选择节点与场景预览阶段流水线";
     syncBlueprintRecipeHint("");
     ui.blueprintPreview.innerHTML = '<li class="bp-empty">尚未选择场景或原子实验。</li>';
+    const tlEmpty = typeof $ === "function" ? $("blueprint-timeline-slot") : null;
+    if (tlEmpty) { tlEmpty.hidden = true; tlEmpty.innerHTML = ""; }
     return;
   }
   ui.blueprintStats.hidden = false;
@@ -763,5 +770,11 @@ function renderExecutionBlueprint() {
   syncBlueprintRecipeHint(ui.qpRecipe ? ui.qpRecipe.value : "");
   ui.blueprintWarnings.hidden = hasTarget;
   if (!hasTarget) ui.blueprintWarnings.textContent = "请先选择一个在线节点或逻辑服务。";
+  const tlSlot = typeof $ === "function" ? $("blueprint-timeline-slot") : null;
+  if (tlSlot) {
+    const tlHtml = typeof renderBlueprintTimelineSvg === "function" ? renderBlueprintTimelineSvg(stages, getStandardCriteria(), polNow) : "";
+    tlSlot.innerHTML = tlHtml;
+    tlSlot.hidden = !tlHtml;
+  }
   ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, true);
 }

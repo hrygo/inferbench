@@ -50,7 +50,7 @@ function syncLedgerSelectionUi() {
   const bar = $("runs-batch-bar");
   const countEl = $("runs-batch-count");
   const selectAll = $("exp-select-all");
-  const tbody = ui.ledgerBody;
+  const tbody = ui.ledgerBody || ui.expsTbody || $("exps-tbody");
   if (state.selectedExperiments && state.selectedExperiments instanceof Set) {
     const valid = new Set(state.experiments.map((e) => String(e.experiment_id || "")));
     Array.from(state.selectedExperiments).forEach((id) => {
@@ -60,6 +60,13 @@ function syncLedgerSelectionUi() {
   const n = state.selectedExperiments ? state.selectedExperiments.size : 0;
   if (bar) bar.hidden = n === 0;
   if (countEl) countEl.textContent = String(n);
+  const bStudy = $("btn-batch-create-study");
+  if (bStudy && typeof syncRunsBulkBarHtml === "function") {
+    const bulkInfo = syncRunsBulkBarHtml(state.selectedExperiments || state.selectedExpIds, state.experiments);
+    bStudy.hidden = n === 0;
+    bStudy.disabled = !bulkInfo.canCreateStudy;
+    bStudy.title = bulkInfo.canCreateStudy ? "基于所选已完成实验发起 A/B/N 对照" : "需至少勾选 2 个已完成实验发起对比";
+  }
   if (selectAll && tbody) {
     const boxes = Array.from(tbody.querySelectorAll("input.ledger-row-check"));
     const checked = boxes.filter((b) => b.checked).length;
@@ -640,12 +647,14 @@ function wireOfflineMirrorEvents() {
   if (btnBarClear) {
     btnBarClear.addEventListener("click", () => {
       if (state.selectedExperiments) state.selectedExperiments.clear();
-      if (ui.ledgerBody) ui.ledgerBody.querySelectorAll("input.ledger-row-check").forEach((b) => { b.checked = false; });
+      const tbody = ui.ledgerBody || ui.expsTbody || $("exps-tbody");
+      if (tbody) tbody.querySelectorAll("input.ledger-row-check").forEach((b) => { b.checked = false; });
       syncLedgerSelectionUi();
     });
   }
-  if (ui.ledgerBody) {
-    ui.ledgerBody.addEventListener("change", (ev) => {
+  const ledgerTbody = ui.ledgerBody || ui.expsTbody || $("exps-tbody");
+  if (ledgerTbody) {
+    ledgerTbody.addEventListener("change", (ev) => {
       const box = ev.target instanceof HTMLInputElement && ev.target.classList.contains("ledger-row-check") ? ev.target : null;
       if (!box || !state.selectedExperiments) return;
       const id = box.getAttribute("data-exp-id") || "";
@@ -657,8 +666,9 @@ function wireOfflineMirrorEvents() {
   const selectAll = $("exp-select-all");
   if (selectAll) {
     selectAll.addEventListener("change", () => {
-      if (!ui.ledgerBody || !state.selectedExperiments) return;
-      ui.ledgerBody.querySelectorAll("input.ledger-row-check").forEach((b) => {
+      const tbody = ui.ledgerBody || ui.expsTbody || $("exps-tbody");
+      if (!tbody || !state.selectedExperiments) return;
+      tbody.querySelectorAll("input.ledger-row-check").forEach((b) => {
         b.checked = selectAll.checked;
         const id = b.getAttribute("data-exp-id") || "";
         if (selectAll.checked) state.selectedExperiments.add(id);

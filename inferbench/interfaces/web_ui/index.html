@@ -2213,7 +2213,10 @@
               </div>
 
               <div id="compose-service-banner" class="compose-service-banner" hidden role="status" aria-live="polite"></div>
-              <div id="compose-node-cards" class="node-picker-grid" role="radiogroup" aria-label="选择目标节点"></div>
+              <div id="compose-context-bar" class="compose-context-bar"></div>
+              <div id="compose-node-picker-drawer" class="compose-node-drawer" hidden>
+                <div id="compose-node-cards" class="node-picker-grid" role="radiogroup" aria-label="选择目标节点"></div>
+              </div>
               <div class="sr-sync">
                 <label for="qp-node">目标节点</label>
                 <select id="qp-node" name="node_id" required><option value="">选择在线节点…</option></select>
@@ -2347,6 +2350,7 @@
                 </div>
 
                 <div class="criteria-fields-wrap" id="criteria-fields-wrap">
+                  <div id="criteria-slo-rulers" class="slo-rulers-grid" aria-label="SLO 门禁安全标尺"></div>
                   <div class="criteria-group">
                     <div class="criteria-group-head">
                       <span class="criteria-group-label">核心门禁阈值</span>
@@ -2663,6 +2667,8 @@
                 <div><span>路径</span><strong id="bp-stat-mode">远端</strong></div>
               </div>
 
+              <div id="blueprint-timeline-slot" class="bp-timeline-slot" hidden></div>
+
               <div id="blueprint-warnings" class="blueprint-warnings" hidden role="status"></div>
               <div id="blueprint-policy-chip" class="blueprint-policy-chip" hidden></div>
               <ol id="blueprint-preview" class="blueprint-list"></ol>
@@ -2710,16 +2716,17 @@
 
           <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
 
-          <div id="runs-batch-bar" class="runs-batch-bar" hidden>
+          <div id="runs-batch-bar" class="runs-batch-bar ib-bulk-bar" hidden>
             <span class="runs-batch-summary">已勾选 <strong id="runs-batch-count">0</strong> 个实验</span>
             <div class="runs-batch-actions">
+              <button class="btn btn--secondary btn--small" id="btn-batch-create-study" type="button" hidden>发起 A/B/N 对照</button>
               <button class="btn btn--primary btn--small" id="btn-batch-export-selected" type="button">导出已选镜像</button>
               <button class="btn btn--ghost btn--small" id="btn-batch-clear" type="button">清空勾选</button>
             </div>
           </div>
 
           <div class="ledger-table-wrap" role="region" tabindex="0" aria-labelledby="ledger-table-caption">
-            <table class="ledger-table">
+            <table class="ledger-table ledger-table--w3">
               <caption id="ledger-table-caption" class="visually-hidden">实验执行记录列表</caption>
               <thead>
                 <tr>
@@ -2728,12 +2735,14 @@
                     <button class="sort-btn" type="button" data-sort-by="name">实验 <span class="sort-ind" aria-hidden="true"></span></button>
                   </th>
                   <th scope="col" data-sort-col="status" aria-sort="none">
-                    <button class="sort-btn" type="button" data-sort-by="status">状态 <span class="sort-ind" aria-hidden="true"></span></button>
+                    <button class="sort-btn" type="button" data-sort-by="status">状态与门禁 <span class="sort-ind" aria-hidden="true"></span></button>
                   </th>
-                  <th scope="col" data-sort-col="created_at" aria-sort="descending">
-                    <button class="sort-btn" type="button" data-sort-by="created_at">创建时间 <span class="sort-ind" aria-hidden="true"></span></button>
+                  <th scope="col" class="runs-num-col">TTFT P95</th>
+                  <th scope="col" class="runs-num-col">TPOT P95</th>
+                  <th scope="col" class="runs-num-col">吞吐 · HBM</th>
+                  <th scope="col" data-sort-col="created_at" aria-sort="descending" class="col-actions">
+                    <button class="sort-btn" type="button" data-sort-by="created_at">时间与操作 <span class="sort-ind" aria-hidden="true"></span></button>
                   </th>
-                  <th scope="col" class="col-actions"><span class="visually-hidden">操作</span></th>
                 </tr>
               </thead>
               <tbody id="exps-tbody"></tbody>
@@ -4902,6 +4911,22 @@
     <div id="atom-override-panel" class="modal-shell tune-dialog-shell"></div>
   </dialog>
 
+  <!-- Dialog: Study Arm Trace Waterfall Drawer (480px) -->
+  <dialog id="study-trace-dialog" class="detail-dialog detail-dialog--drawer" closedby="any" aria-labelledby="study-trace-title">
+    <div class="detail-shell">
+      <div class="detail-header">
+        <div class="detail-header-copy">
+          <h2 id="study-trace-title">实验臂执行追踪</h2>
+          <div id="study-trace-meta" class="detail-meta"></div>
+        </div>
+        <button class="dialog-close-btn" id="btn-close-study-trace" type="button" aria-label="关闭追踪抽屉">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </div>
+      <div class="detail-scroll-body" id="study-trace-body"></div>
+    </div>
+  </dialog>
+
   <!-- Dialog: Global Command Palette (⌘K) -->
   <dialog id="cmd-palette-dialog" class="action-dialog cmdk-dialog" closedby="any" aria-label="全局命令面板">
     <div class="cmdk-shell">
@@ -4925,6 +4950,7 @@
   <script src="./app-fleet-visuals.js?v=20270102w2"></script>
   <script src="./app-refresh-dom.js?v=20261227r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
+  <script src="./app-compose-visuals.js?v=20270102w3"></script>
   <script src="./app-blueprint.js?v=20261229r15"></script>
   <script src="./app-compose-helpers.js?v=20261228r5"></script>
   <script src="./app-compose-router.js?v=20261231r1"></script>
@@ -4934,6 +4960,7 @@
   <script src="./app-node-observe-alerts.js?v=20261229r12"></script>
   <script src="./app-node-observe.js?v=20261229r12"></script>
   <script src="./app-runs-helpers.js?v=20261229r15"></script>
+  <script src="./app-runs-ledger.js?v=20270102w3"></script>
   <script src="./app-runs.js?v=20261229r15"></script>
   <script src="./app-offline.js?v=20261229r13"></script>
   <script src="./app-offline-metrics.js?v=20261229r13"></script>

@@ -650,7 +650,7 @@ function renderBlueprintCleanupDivider(policy) {
   if (String(pol.cache_cleanup_on_failure || "") === "fail_fast") parts.push("fail_fast");
   const cd = Number(pol.cache_cleanup_cooldown_sec || 0);
   if (cd > 0) parts.push("冷却 " + cd + "s");
-  return '<li class="bp-cleanup-divider"><span>⚡ 自动清理推理引擎缓存</span><em>' + esc(parts.join(" · ")) + '</em></li>';
+  return '<li class="bp-cleanup-divider"><span>' + (typeof iconSvg === "function" ? iconSvg("ic-bolt-clean", "ui-icon--xs") : "") + ' 自动清理推理引擎缓存</span><em>' + esc(parts.join(" · ")) + '</em></li>';
 }
 
 function renderBlueprintGroupCard(group, opts) {
