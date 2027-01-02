@@ -200,8 +200,8 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、租约、遥测存储、拓扑发现、安全门禁与离线证据仓 |
 | [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+10 技能职责边界、119 个工具契约、远程 Agent HTTP 接入与 Web UI 并行对照 |
 | [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题智能题库、评测协议与分维度基线结果 |
-| [海光 BW1100 (144GB) 2026 模型选型与实测调研台](docs/architecture/inference-optimization/bw1100-144gb-2026-model-selection.html) | 20 款单机 1–8 卡开源模型适配图鉴、多维对比台及本机实测压测与调优调研台账（单文件离线 HTML） |
 | [Qwen4-35B-A3B 海光 BW1100 (8×144GB) 最佳投产方案与离线套件](docs/architecture/inference-optimization/0101-qwen4-35b-a3b-bw1100-144gb-best-practice-plan-2027-01-01.md) | 锁定 DTK 26.10 vLLM 0.33+/0.36 + SlimQuant W8A8 + 多模态常驻 + 双半机 4×(TP2+EP2) + PLE 驻显存 + ReplaySSM 完整方案及 [配套离线部署/Study 工程包](docs/architecture/inference-optimization/specs/0101-qwen4-35b-a3b-bw1100-tp2ep2/README.md) |
+| [DeepSeek-V4-Flash & V4.1-Flash 海光 BW1100 (8×144GB) 最佳投产总纲与双独立方案](docs/architecture/inference-optimization/0102-deepseek-v4-and-v4.1-flash-bw1100-best-practice-plan-2027-01-02.md) | 1 总纲 + 2 独立方案：双模型代际对比与分池总纲，含独立 [V4-Flash (0731) 方案 (`0102a`)](docs/architecture/inference-optimization/0102a-deepseek-v4-flash-0731-bw1100-best-practice-plan-2027-01-02.md) 与 [V4.1-Flash (1214) 方案 (`0102b`)](docs/architecture/inference-optimization/0102b-deepseek-v4.1-flash-1214-bw1100-best-practice-plan-2027-01-02.md) |
 | [贡献指南](CONTRIBUTING.md) | 本地开发环境、代码规范、静态边界与测试门禁、提交流程 |
 | [安全政策](SECURITY.md) | 安全边界说明与负责任漏洞披露流程 |
 | [变更日志](CHANGELOG.md) | 版本演进与发布记录 |
