@@ -3058,7 +3058,7 @@ docker run -d --name bw1100-sgl-router \
         nonHallucination: 36.0,
         tokenConciseness: 28,
         sourceUrl: "https://artificialanalysis.ai/models/deepseek-v4-1-flash",
-        sourceLabel: "AA v5.1 (40分) & 0102 v2.0 第一性原理审计定案",
+        sourceLabel: "AA v5.1 (40分) & 0102b v2.0 独立方案 (总纲 0102)",
         localEvidence: {
           evTab: "dsv41",
           badge: "762.75B 分片核验 + P0-04 根因还原",
@@ -3128,7 +3128,7 @@ sglang serve --model-path /models/dsv41 --served-model-name deepseek-v4.1-flash-
         nonHallucination: 64.0,
         tokenConciseness: 48,
         sourceUrl: "https://github.com/HYGON-AI/inference-cookbook-das/blob/main/docs/model-deployment/vllm/deepseek-v4.md",
-        sourceLabel: "HYGON-AI Cookbook & 0102 v2.0 + 现网 W51/W52 实测基线 (AA IRT 308)",
+        sourceLabel: "HYGON-AI Cookbook & 0102a v2.0 独立方案 + W51/W52 实测 (AA IRT 308)",
         localEvidence: {
           evTab: "dsv4",
           badge: "本机 W51/W52 三臂实测 · DTK 26.10 A3 极限",
@@ -5654,7 +5654,7 @@ vllm serve nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 \\
         <text x="326" y="142" font-size="10.5" font-weight="700" fill="var(--accent-rose)" font-family="var(--font-mono)">v1 (4缺陷旧版)</text>
         <rect x="424" y="132" width="170" height="14" rx="3" fill="#E11D48"/>
         <text x="430" y="143" font-size="10" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">280.0ms / HBM 97.15%</text>
-        <text x="326" y="172" font-size="11" font-weight="700" fill="var(--brand-primary)">✅ 0102 v2.0 终局定案：</text>
+        <text x="326" y="172" font-size="11" font-weight="700" fill="var(--brand-primary)">✅ 0102b v2.0 独立定案：</text>
         <text x="326" y="191" font-size="10.6" fill="var(--text-secondary)">主推 B1 (TP8·DP8·EP8 W4A8+THP) / B3 (FP8+THP)</text>
         <text x="326" y="210" font-size="10.6" fill="var(--text-secondary)">4卡容灾 B2-Fixed (chunk=8192, 禁旧32768!)</text>
       </svg>`;

@@ -1,0 +1,491 @@
+# 海光 BW1100（8×144.0 GiB）部署 DeepSeek-V4-Flash (0731) 最佳投产方案与理论性能目标
+
+> **版本**：`v2.0-standalone` ｜ **核验日期**：2027-01-02 ｜ **所属体系**：[0102 · DeepSeek-V4 与 V4.1-Flash 代际对比总纲](./0102-deepseek-v4-and-v4.1-flash-bw1100-best-practice-plan-2027-01-02.md) ｜ **姊妹方案**：[0102b · DeepSeek-V4.1-Flash (1214) 独立方案](./0102b-deepseek-v4.1-flash-1214-bw1100-best-practice-plan-2027-01-02.md)
+> **硬件底座**：单机 `8 × 海光 BW1100 144.0 GiB HBM3`（`gfx938` / `NMZ`，整机 `1,152.0 GiB` HBM3，单卡 `354 TFLOPS` BF16 / `~850 TOPS` FP8·INT8，带宽 `2.4 TB/s`，双 NUMA Socket × 4 卡，机内 `HSW` 8×8 1-hop 专用全互联）
+> **目标模型**：**`DeepSeek-V4-Flash (0731)`**（`hygon/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8`，`284.0B` 总参 / `13.0B` 对称激活，`43` 层 `E=256` 路由专家激活 `Top-6` + `1` 共享专家，`CSA+HCA+mHC` + 同源 `DSpark`，纯文本高确定性代码与长仓问答主力）
+> **统一口径**：容量严格遵守 `1024` 二进制口径（`KiB / MiB / GiB`）；性能目标区分 **实测锚点**、**第一性原理校准纯解码稳态（`Steady-State`）** 与 **纯 HBM3 带宽物理上界（`Roofline UB`）**。
+
+---
+
+## 执行摘要：`DeepSeek-V4-Flash (0731)` 三套分级拓扑总裁决
+
+| 决策维度 | **方案 A1：`1221A`（`2 × 纯 TP4` 低延迟交互池）** | **方案 A2：`1221B`（`2 × DP4+EP4` 现网高容量主力池）** | **方案 A3（理论极限轨道）：`1 × DP8+EP8` @ `DTK 26.10`** |
+| :--- | :--- | :--- | :--- |
+| **最佳适用场景** | 单流与中低并发（`C ≤ 16`）IDE 实时补全、低延迟交互式代码生成 | `DTK 26.04.1` 存量集群多租户长上下文（`64K–256K`）防 KV 驱逐 | 已升级 `rock-6.4.2-V2.1.0` + `DTK 26.10` 节点的整机吞吐与超长上下文天花板 |
+| **引擎与底座栈** | `sglang-das 0.5.18+dtk2604`（现网压测闭环） | `sglang-das 0.5.18+dtk2604`（现网压测闭环） | `DTK 26.10` + `vLLM 0.28.1/0.33.0-dtk2610`（`deepep_auto + deep_gemm + dspark`）或 `sglang-das 0.5.23+` |
+| **部署粒度与 NUMA** | 单机 2 个 4 卡实例，分别绑定 `NUMA 0 (卡 0–3)` 与 `NUMA 1 (卡 4–7)` | 单机 2 个 4 卡实例，分别绑定 `NUMA 0` 与 `NUMA 1`（`attn_tp=1`） | 单机 1 个 8 卡全互联实例，依托 `HSW 8×8 1-hop` 矩阵消除 2 份重复路由专家 |
+| **单卡物理权重占用** | `66.12 GiB/卡`（整机存 2 份共 `528.99 GiB`） | `71.00 GiB/卡`（`64.50` 路由 + `6.50` `attn_tp=1` 非路由复制） | **`38.75 GiB/卡`**（`258.00/8 + 6.50`，较 A1/A2 净省 **`219.0 GiB`** 整机 HBM3） |
+| **整机有效净 KV 池** | `8.12M tokens`（两份镜像池，每 4 卡 `4.06M`） | **`27.01M tokens`**（8 个独立 Rank，`3.33×` A1） | **`~57.0M tokens`**（8 个独立 Rank，**`2.11×` A2 / `7.02×` A1**） |
+| **核心调度与投机参数** | `ctx=262144, kv=fp8_e4m3, mem=0.85, chunk=4096, mrr=16/inst, bs=64, DSPARK b=2` | `ctx=262144, kv=fp8_e4m3, mem=0.85, chunk=8192 (2048/rank), mrr=32/inst, bs=64, DSPARK b=2/3` | `ctx=262144, kv=fp8_e4m3, block_size=256, util=0.85, DP8+EP8, DSPARK b=2` |
+| **前置路由与故障隔离** | 离线加固 `sglang-router --policy cache_aware`（无 `--dp-aware`） | 离线加固 `sglang-router --policy cache_aware --dp-aware --cache-threshold 0.55` | 离线加固 `sglang-router --policy cache_aware --dp-aware --cache-threshold 0.55` |
+| **单流 / 满载稳态目标** | `C=1`: **`56.5 tok/s (17.7 ms)`** [实测 `56.8`]；`C=32`: `1,080.5 tok/s` [E2E `~832`] | `C=1`: `46.0 tok/s`；`C=64`: **`1,643.2 tok/s (38.9 ms)`** [E2E `~1,250–1,380`] | `C=1`: `47.8 tok/s`；`C=64`: **`1,912.3 tok/s (33.5 ms)`** [E2E `~1,480–1,620`] |
+
+---
+
+## 一、 底层张量几何解剖与 `EXP-2026W51 / W52` 实机压测复盘
+
+### 1.1 `DeepSeek-V4-Flash (0731)` 精确模型几何
+
+- **骨干结构**：`43` 层（`hidden_size = 4096, moe_intermediate_size = 2048`），采用 `CSA + HCA + mHC` 注意力与残差框架并内置同源 `DSpark` 投机草稿头，原生支持 `1,048,576`（1M）上下文（生产锁定 `--context-length 262144`）。
+- **精确路由专家与参数拆分**：每层 **`E = 256` 路由专家激活 `Top-6`**（单专家单 Token 命中概率 $p = 6/256 = 2.34375\%$）+ `1` 共享专家：
+  - 路由 MoE 参数 `277.03B` = **`258.00 GiB`**（Channel-FP8 W8A8）；
+  - 共享专家参数 `1.08B` = **`1.01 GiB`**（FP8）；
+  - 注意力投影 + 词嵌入 + `LM Head` + 同源 `DSpark` 草稿头 `~5.89B` = **`5.49 GiB`**；
+  - 合计总参 **`284.0B`**（唯一 GPU 权重 **`264.50 GiB`** = `258.00 GiB` 路由 + `6.50 GiB` 非路由），预填充与解码对称激活 **`13.0B`**（稀疏比 `4.6%`）。
+- **MLA Latent KV 与运行时物理开销**：主干全层 `fp8_e4m3` MLA Latent 约 `~3,560 B/tok`（`3.477 KiB/tok`）；在海光 `sglang-das` 实际运行态中，叠加稀疏 Indexer、同源 `DSpark` 草稿状态与分页元数据后，集群实测每 Token 综合 HBM 占用精确收敛于 **`8.98 ~ 9.03 KiB/tok/Rank`**（`1221A`: `34.78 GiB → 4,059,136 tok`；`1221B`: `29.08 GiB/Rank → 3,376,640 tok/Rank`）。
+- **能力基线**：AA 智能 `26.2`（IRT `308`）、`SWE-Verified 79.0%`、`GPQA Diamond 90.8%`、本机 `General60 80.0%`（`48/60`）、**无幻觉率 `64.0%`**。
+
+### 1.2 退役原版脚本三大病灶与 `EXP-2026W51 / W52` 压测实证
+
+1. **隐式 `b=5` 触发 DeepEP 越界**：未显式传 `--speculative-dspark-block-size` 时回落默认值 `5`（验证步每请求占 `6` 槽位），叠加 `max_running_requests=100`（单 Rank `25` 路）触发 `25 × 6 = 150 > 128`（`SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK`）缓冲越界，且 4-Rank 投机接受率极差恶化至 `1.275–1.975`。
+2. **静态图桶失配导致 Eager 灾难性回退**：旧配置 `cuda_graph_max_bs=16` 在 `(5+1) × C_rank > 16`（单 Rank 并发 `> 2`）时全量退出 HIP Graph 回退慢速 Eager——实测 `128K C=4` 跌至 **`4.17 tok/s`**（`TPOT P95 = 1,212.7 ms`）；修正为 `b=2, bs=64` 后同场景跃升至 **`85.89 tok/s`（`+1,959%`）**，`105K C=8` 热解码 `TPOT P95` 从 `874.8 ms` 骤降至 **`65.2 ms`（`-92.5%`）**，`4K C=16` 达 **`416.2 tok/s`（`+111.7%`）**。
+3. **无亲和 DP 轮询、标签泄漏与 `#33614` 跨卡缺陷**：
+   - 裸 DP 轮询令 `4K` 前缀缓存命中率跌至 `26.9%–74.0%`，前置 `sglang-router --policy cache_aware --dp-aware` 后拉回 `≥ 90%`；
+   - `QualityScorer v2.1` 曾在未锁解析器的候选臂检出 `45` 处 `</think>` 泄漏，确立 `--reasoning-parser deepseek-v4` 硬门禁；
+   - `A2 (DP4+EP4)` 因 `attn_tp = 1` **天然免疫 `0.5.18` 纯 `TP4` 偶发的跨卡采样 `U+FFFD`/挂死缺陷（`#33614`）**。
+
+---
+
+## 二、 并行拓扑推演与 `A1 → A2 → A3` 演进边界
+
+```mermaid
+flowchart LR
+    GW["AI 网关 (/v1/* · X-Session-Id 粘性)"]
+    RTR["离线加固 sglang-router<br/>--policy cache_aware [--dp-aware] --cache-threshold 0.55<br/>--model-path LOCAL + HF_HUB_OFFLINE=1"]
+
+    subgraph NODE_2604["DTK 26.04.1 存量节点：双半机 NUMA 严格隔离 (2×4卡)"]
+      S0["NUMA Socket 0 · 卡 0–3 (:8001)<br/>A1: 纯 TP4 (4.06M KV) 或 A2: DP4+EP4 (13.51M KV)"]
+      S1["NUMA Socket 1 · 卡 4–7 (:8002)<br/>A1: 纯 TP4 (4.06M KV) 或 A2: DP4+EP4 (13.51M KV)"]
+    end
+
+    subgraph NODE_2610["DTK 26.10 升级节点：整机 8 卡 HSW 1-hop 合池 (1×8卡)"]
+      FULL["方案 A3: 1 × (DP8+EP8) (:8001)<br/>单卡权重 38.75 GiB · 整机 ~57.0M KV · C=64 稳态 1,912 tok/s"]
+    end
+
+    GW --> RTR
+    RTR -- "现网双半机池" --> S0
+    RTR -- "现网双半机池" --> S1
+    RTR -- "DTK 26.10 极限池" --> FULL
+```
+
+**三套拓扑精准切换条件**：
+1. **选 A1（`2 × 纯 TP4`）**：并发较低（整机 `C ≤ 16`）、单半机活跃工作集 `< 3.4M tokens`（`85%` 安全线），极致追求单流 `17.7 ms` TPOT 体感；
+2. **切 A2（`2 × DP4+EP4`）**：单半机活跃 KV 逼近 `4.0M tokens`、高频新建 `105K` 长上下文会话（单 4 卡 `105K C=8` 冷 `TTFT P50` 从 `55.8 s` 骤降至 **`23.7 s`，快 `2.35×`**），或作为 A1 遭遇 `#33614` 时的秒级切流容灾池；
+3. **升 A3（`1 × DP8+EP8` @ `DTK 26.10`）**：节点完成宿主机 `rock-6.4.2-V2.1.0` 升级并通过 `S0Auditor`（`dtk2610_ready == True`）后，消除整机两份重复 `258.00 GiB` 路由权重，将有效 KV 翻倍至 **`~57.0M tokens`**，同时借 `DTK 26.10` `W8A8 GEMM +20%` 与单卡路由权重砍半把 `C=64` 稳态吞吐拉升至 **`1,912.3 tok/s`**。
+
+---
+
+## 三、 `1024` 二进制显存精确账本与 `32K–256K` 驻留上限
+
+### 3.1 `attn_tp=1` 非路由权重复制核算与单卡 `144.0 GiB` 全科目账本
+
+在 `DP+EP`（`attn_tp = 1`）下，`258.00 GiB` 路由专家按 `EP` 切分，而 `6.50 GiB` 非路由权重在每张卡完整复制 `1` 份：
+- **A1（`2 × 纯 TP4`）**：$264.50 / 4 = \mathbf{66.12\text{ GiB/卡}}$；
+- **A2（`2 × DP4+EP4`）**：$258.00 / 4 + 6.50 = \mathbf{71.00\text{ GiB/卡}}$（较 A1 多出 `4.88 GiB` 非路由复制 + `~0.82 GiB` DeepEP 静态缓冲，精确解释 `1221B` 实测净 KV `29.08 GiB` 较 `1221A` `34.78 GiB` 少 **`5.70 GiB/卡`** 的物理差值）；
+- **A3（`1 × DP8+EP8`）**：$258.00 / 8 + 6.50 = \mathbf{38.75\text{ GiB/卡}}$（单卡净释放 `32.25 GiB` 给 KV 池）。
+
+| 资源科目（二进制 `1 GiB = 1024^3 B`） | 方案 **A1**：`2 × 纯 TP4` (`mem=0.85`) | 方案 **A2**：`2 × (DP4+EP4)` (`mem=0.85`) | 方案 **A3**：`1 × (DP8+EP8)` (`mem=0.85`) |
+| :--- | ---: | ---: | ---: |
+| **单卡物理 HBM3 总量** | `144.00 GiB` | `144.00 GiB` | `144.00 GiB` |
+| **静态分配预算 (`mem_fraction_static`)** | `122.40 GiB` | `122.40 GiB` | `122.40 GiB` |
+| **其中：单卡物理驻留权重** | `66.12 GiB`（整机 `528.99 GiB`） | `71.00 GiB`（整机 `568.00 GiB`） | **`38.75 GiB`**（整机 `310.00 GiB`） |
+| **其中：静态图 (`bs=64`) + DeepEP + 激活工作区** | `21.50 GiB` | `22.32 GiB` | `22.55 GiB` |
+| **其中：单卡净可用 KV Cache 池** | **`34.78 GiB`**（实测精确值） | **`29.08 GiB`**（实测精确值） | **`~61.10 GiB`** |
+| **整机有效独立 KV 显存 / 总 Token 池** | `69.56 GiB`（2 镜像池） / **`8.12M`** | `232.64 GiB`（8 独立池） / **`27.01M`** | **`~488.80 GiB`**（8 独立池） / **`~57.0M`** |
+| **非静态保留区（RCCL / 碎片余量）** | `21.60 GiB` | `21.60 GiB` | `21.60 GiB` |
+| **宿主机内存 / `/dev/shm` 要求** | `≥ 256 GiB` / `32 GiB` | `≥ 256 GiB` / `32 GiB` | `≥ 512 GiB` / `64 GiB` |
+
+### 3.2 各上下文阶梯 `85%` 安全并发驻留上限（按实测 `8.98 ~ 9.03 KiB/tok/Rank`）
+
+| 等效会话上下文长度 | **A1 (`2 × 纯 TP4`)** 整机驻留路数 | **A2 (`2 × DP4+EP4`)** 整机驻留路数 | **A3 (`1 × DP8+EP8`)** 整机驻留路数 |
+| :--- | ---: | ---: | ---: |
+| **`32K`（常规代码生成 / 补全）** | `210 路`（受 `mrr=16×2` 队列门控） | `700 路` | **`~1,478 路`** |
+| **`64K`（多文件仓库重构）** | `105 路` | `350 路` | **`~739 路`** |
+| **`128K`（长程代码库问答）** | `52 路` | `175 路` | **`~369 路`** |
+| **`256K`（`262,144` 满窗全仓走查）** | `26 路`（易触发 LRU 驱逐） | `87 路`（跨过 `S2c` KV 墙） | **`~184 路`** |
+
+---
+
+## 四、 第一性原理三层 Roofline 方程与理论性能目标
+
+### 4.1 `E=256, Top-6` 精确专家访存与周期方程
+
+单卡峰值带宽 $B_{\text{HBM3,card}} = 2.4\text{ TB/s}$（有效带宽效率 $\eta_{\text{BW}} \approx 0.72$），FP8/INT8 算力 `850 TOPS/卡`。对批内总验证 Token 数 $M = C \cdot (b + 1)$（`A1/A2` 为单 4 卡实例内并发 $C_{\text{inst}} = C / 2$，`A3` 为整机 8 卡共享并发 $C$），单步从单张卡 HBM3 读取的去重路由专家字节数为：
+
+$$W_{\text{routed,card}}(M) = \frac{258.00\text{ GiB}}{E_{\text{ep}}} \cdot \left[1 - \left(1 - \frac{6}{256}\right)^{M}\right]$$
+
+完整投机周期耗时：
+
+$$T_{\text{cycle}}(M) = \frac{W_{\text{non-routed,card}} + W_{\text{routed,card}}(M) + B_{\text{KV,card}}(C, L)}{\eta_{\text{BW}} \cdot B_{\text{HBM3,card}}} + T_{\text{tile}}(M) + T_{\text{draft}}(b) + T_{\text{sync}}$$
+
+除以平均接受长度 $\alpha \in [2.65, 2.95]$ 得校准单流延迟 $\text{TPOT} = T_{\text{cycle}}(M)/\alpha$ 与纯解码稳态吞吐 $\text{TPS} = 1000 \cdot C / \text{TPOT}$（令 $T_{\text{tile}} = T_{\text{sync}} = 0$ 得纯带宽上界 `Roofline UB`）。在 `C=64` 专家饱和区，**A3 单卡路由专家仅 `32.25 GiB/卡`，较 A2（`64.50 GiB/卡`）单卡访存带宽税直降 `-41.6%`**。
+
+### 4.2 Prefill 首字延迟（`TTFT`）与 Decode（`C=1..64`）理论性能目标全表
+
+| 工况类别（整机 `8 × 144.0 GiB`） | **A1 (`2 × 纯 TP4`, `b=2`)** | **A2 (`2 × DP4+EP4`, `b=2`)** | **A3 (`1 × DP8+EP8 @ DTK 26.10`, `b=2`)** | 实测锚点与工程结论 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Prefill `4K C=1` 冷 / `85%` 热** | `0.08 s` / `0.05 s` | `0.09 s` / `0.05 s` | `0.08 s` / `0.05 s` | 三者均处百毫秒极速响应区 |
+| **Prefill `64K C=1` 冷 / `85%` 热** | `3.05 s` / `0.49 s` | `3.20–3.80 s` / `0.52 s` | `2.80–3.30 s` / `0.45 s` | 离线 Router 热命中后压至 `0.5 s` 级 |
+| **Prefill `105K` 并发冷启**（每 4 卡 `C=8`） | 单 4 卡实测 `P50 = 55.8 s` | **单 4 卡实测 `P50 = 23.7 s`**（快 `2.35×`） | 理论 `19.5–22.0 s` | `DP-Attn` 彻底消除多并发注意力串行排队 |
+| **Prefill `256K C=1` 冷 / `85%` 热** | `35.36 s` / `5.34 s` | `28.0–34.0 s` / `4.80 s` | `24.0–29.0 s` / `4.20 s` | 长程多轮依赖高前缀命中率避开冷算 |
+| **Decode `4K C=1`**（`UB` / 稳态） | `UB 349` ｜ **`56.5 / 17.7 ms`**（实测 **`56.8`**） | `UB 365` ｜ `46.0 / 21.7 ms` | `UB 376` ｜ `47.8 / 20.9 ms` | 理论值与 `1221A` 实测偏差仅 **`0.5%`** |
+| **Decode `4K C=2`**（每半机 `C=1`） | `UB 698` ｜ **`113.0 / 17.7 ms`** | `UB 712` ｜ `91.2 / 21.9 ms` | `UB 735` ｜ `94.8 / 21.1 ms` | 双半机物理隔离，线性 `2.0×` 叠加 |
+| **Decode `4K C=16`**（每半机 `C=8`） | `UB 1,690` ｜ **`654.8 / 24.4 ms`**（E2E `~474`） | `UB 1,980` ｜ `567.0 / 28.2 ms` | `UB 2,490` ｜ `614.5 / 26.0 ms` | 单 4 卡 `1221A` 实测 `237.0 → 整机 ~474` |
+| **Decode `4K C=32`**（每半机 `C=16`） | `UB 2,390` ｜ **`1,080.5 / 29.6 ms`**（E2E `~790–832`） | `UB 2,870` ｜ `967.3 / 33.1 ms` | `UB 3,920` ｜ **`1,075.1 / 29.8 ms`** | 单 4 卡 `1221A` 实测 `416.2 → 整机 ~832`；A3 追平 A1 |
+| **Decode `4K C=64`**（每半机 `C=32`） | 超默认 `mrr=16×2` 上限 | `UB 3,850` ｜ **`1,643.2 / 38.9 ms`**（E2E `~1,250–1,380`） | `UB 5,680` ｜ **`1,912.3 / 33.5 ms`**（E2E `~1,480–1,620`） | A3 单卡达 **`239.0 tok/s/卡`**（纯解码稳态天花板） |
+| **Decode `105K` 热解码 `C=16`** | `646.2 / 24.8 ms`（单 4 卡实测热 `P50 18.95 / P95 65.2 ms`） | `562.8 / 28.4 ms`（`chunk=2048/rank` 压 `P95 ≤ 45 ms`） | `610.2 / 26.2 ms` | `128K C=4` 单 4 卡 `1221A` 实测 `85.89 tok/s (23.5 ms)` |
+
+---
+
+## 五、 生产可直接投产容器、Worker、离线 Router 与 K8s `Recreate` 清单
+
+### 5.1 宿主机非特权加固容器拉起脚本（`/dev/mkfd` + 禁 `/opt/dtk` + NVMe JIT 缓存）
+
+```bash
+#!/usr/bin/env bash
+# 文件名: docker_run_dsv4_0731_bw1100.sh
+set -euo pipefail
+
+export MODEL_DIR="${MODEL_DIR:-/models_local/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8}"
+export JIT_CACHE_DIR="${JIT_CACHE_DIR:-/data/cache/dsv4_jit_cache}"
+export WORKER_IMAGE="${WORKER_IMAGE:-<internal-registry>/hygon/sglang:0.5.18-ubuntu22.04-dtk26041-py3.10}"
+
+test -d "$MODEL_DIR" || { echo "[FATAL] MODEL_DIR 不存在: $MODEL_DIR" >&2; exit 1; }
+test -c /dev/kfd     || { echo "[FATAL] /dev/kfd 缺失" >&2; exit 1; }
+mkdir -p "${JIT_CACHE_DIR}/deepgemm" "${JIT_CACHE_DIR}/triton"
+
+DEV_ARGS=(--device=/dev/kfd --device=/dev/dri)
+[[ -c /dev/mkfd ]] && DEV_ARGS+=(--device=/dev/mkfd)
+
+EXTRA_MOUNTS=()
+[[ -d /usr/local/hyhal ]] && EXTRA_MOUNTS+=(-v /usr/local/hyhal:/usr/local/hyhal:ro)
+[[ -d /opt/hyhal ]]       && EXTRA_MOUNTS+=(-v /opt/hyhal:/opt/hyhal:ro)
+
+# 严禁挂载宿主机 /opt/dtk，严禁使用 --privileged
+docker run -d --name dsv4-0731-worker \
+  "${DEV_ARGS[@]}" \
+  --group-add video \
+  --cap-add=SYS_PTRACE --cap-add=SYS_NICE \
+  --security-opt seccomp=unconfined \
+  --ulimit memlock=-1:-1 \
+  --ipc=host --network=host \
+  "${EXTRA_MOUNTS[@]}" \
+  -v "${JIT_CACHE_DIR}/deepgemm:/root/.cache/deep_gemm" \
+  -v "${JIT_CACHE_DIR}/triton:/root/.triton/cache" \
+  -v "${MODEL_DIR}:/models/dsv4:ro" \
+  "$WORKER_IMAGE" sleep infinity
+```
+
+### 5.2 方案 A1（`1221A` 纯 `TP4`）与方案 A2（`1221B` `DP4+EP4`）启动脚本
+
+#### （1）方案 A1：`start_dsv4_0731_tp4_1221a.sh`（单机拉起 2 实例分别绑 NUMA 0 / 1）
+
+```bash
+#!/usr/bin/env bash
+# 文件名: start_dsv4_0731_tp4_1221a.sh
+# 整机双实例:
+#   NUMA_NODE=0 GPU_IDS=0,1,2,3 PORT=8001 bash -lc ./start_dsv4_0731_tp4_1221a.sh
+#   NUMA_NODE=1 GPU_IDS=4,5,6,7 PORT=8002 bash -lc ./start_dsv4_0731_tp4_1221a.sh
+set -euo pipefail
+
+[[ -f /etc/profile.d/vendor.sh ]] && source /etc/profile.d/vendor.sh
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY DCU_VISIBLE_DEVICES
+export HIP_VISIBLE_DEVICES="${GPU_IDS:-0,1,2,3}"
+export CUDA_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
+export NCCL_IB_DISABLE=1
+export SGLANG_DSV4_SPLIT_PREFILL_DECODE_MLA=1
+
+# DSpark 静态验证必需项，严禁 unset
+export SGLANG_RAGGED_VERIFY_MODE=static
+export SGLANG_DSPARK_CONFIDENCE_RELAY_LAG_STEPS=2
+export SGLANG_DSPARK_ENABLE_MULTI_STREAM=1
+export SGLANG_DSPARK_FAST_KERNEL=1
+export SGLANG_DSPARK_FAST_SAMPLING=1
+export SGLANG_DSPARK_OPT_MARKOV_W2_TP_SHARD=1
+
+# 清理纯 TP4 无关的 EP 算子与 DeepEP 上限
+export SGLANG_USE_LIGHTOP_EP_GATHER=0
+export SGLANG_USE_LIGHTOP_EP_MOE_ALIGN=0
+export SGLANG_USE_LIGHTOP_EP_SCATTER=0
+unset SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK || true
+
+MODEL_PATH="${MODEL_PATH:-/models/dsv4}"
+PORT="${PORT:-8001}"
+CHUNKED_PREFILL="${CHUNKED_PREFILL:-4096}"
+MAX_RUNNING="${MAX_RUNNING:-16}"
+CUDA_GRAPH_MAX_BS="${CUDA_GRAPH_MAX_BS:-64}"
+NUMA_NODE="${NUMA_NODE:-0}"
+
+NUMA_PREFIX=()
+if command -v numactl >/dev/null 2>&1 && numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" true 2>/dev/null; then
+  NUMA_PREFIX=(numactl "--cpunodebind=${NUMA_NODE}" "--membind=${NUMA_NODE}")
+fi
+
+exec "${NUMA_PREFIX[@]}" /usr/bin/python3 /usr/local/bin/sglang serve \
+  --model-path "$MODEL_PATH" --served-model-name deepseek-v4-flash \
+  --model-loader-extra-config '{"enable_multithread_load": "true","num_threads": 64}' \
+  --trust-remote-code --host 0.0.0.0 --port "$PORT" --tp-size 4 \
+  --context-length 262144 --kv-cache-dtype fp8_e4m3 --mem-fraction-static 0.85 \
+  --chunked-prefill-size "$CHUNKED_PREFILL" --max-running-requests "$MAX_RUNNING" \
+  --cuda-graph-max-bs "$CUDA_GRAPH_MAX_BS" --schedule-conservativeness 1.0 \
+  --dist-timeout 1800 --watchdog-timeout 600 \
+  --reasoning-parser deepseek-v4 --tool-call-parser deepseekv4 \
+  --speculative-algorithm DSPARK --speculative-draft-model-path "$MODEL_PATH" \
+  --speculative-dspark-block-size 2 \
+  --enable-metrics --enable-cache-report --disable-flashinfer-autotune
+```
+
+#### （2）方案 A2：`start_dsv4_0731_dp4ep4_1221b.sh`（保留全部 9 项 DP+DeepEP 参数）
+
+```bash
+#!/usr/bin/env bash
+# 文件名: start_dsv4_0731_dp4ep4_1221b.sh
+# 保留镜像预置 EP 算子环境变量（严禁置零 SGLANG_USE_LIGHTOP_EP_*）
+set -euo pipefail
+
+[[ -f /etc/profile.d/vendor.sh ]] && source /etc/profile.d/vendor.sh
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY DCU_VISIBLE_DEVICES
+export HIP_VISIBLE_DEVICES="${GPU_IDS:-0,1,2,3}"
+export CUDA_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
+export NCCL_IB_DISABLE=1
+export SGLANG_RAGGED_VERIFY_MODE=static
+export SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK="${SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK:-128}"
+export SGLANG_DSPARK_CONFIDENCE_RELAY_LAG_STEPS=2
+export SGLANG_DSPARK_ENABLE_MULTI_STREAM=1
+export SGLANG_DSPARK_FAST_KERNEL=1
+export SGLANG_DSPARK_FAST_SAMPLING=1
+export SGLANG_DSPARK_OPT_MARKOV_W2_TP_SHARD=1
+export SGLANG_DSV4_SPLIT_PREFILL_DECODE_MLA=1
+
+MODEL_PATH="${MODEL_PATH:-/models/dsv4}"
+DEEPEP_CONFIG="${DEEPEP_CONFIG:-${MODEL_PATH}/ep_config.json}"
+PORT="${PORT:-8001}"
+DSPARK_BLOCK_SIZE="${DSPARK_BLOCK_SIZE:-2}"      # 稳尾延迟收敛 2 (极差 <=0.4)；高吞吐可寻优 3
+MAX_RUNNING="${MAX_RUNNING:-32}"                 # 8/rank，峰值验证 8*(2+1)=24 <= 128
+CUDA_GRAPH_MAX_BS="${CUDA_GRAPH_MAX_BS:-64}"
+CHUNKED_PREFILL="${CHUNKED_PREFILL:-8192}"       # DP4 下实效 2048/rank (大吞吐可选 16384)
+NUMA_NODE="${NUMA_NODE:-0}"
+
+[[ -s "$DEEPEP_CONFIG" ]] || { echo "[FATAL] ep_config.json 缺失: $DEEPEP_CONFIG" >&2; exit 1; }
+[[ "$DSPARK_BLOCK_SIZE" -ne 5 ]] || { echo "[FATAL] 严禁使用 block_size=5" >&2; exit 1; }
+PER_RANK_TOKENS=$(( (MAX_RUNNING / 4) * (DSPARK_BLOCK_SIZE + 1) ))
+[[ "$PER_RANK_TOKENS" -le "$SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK" ]] || {
+  echo "[FATAL] DeepEP 分发越界: ${PER_RANK_TOKENS} > ${SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK}" >&2
+  exit 1
+}
+
+NUMA_PREFIX=()
+if command -v numactl >/dev/null 2>&1 && numactl --cpunodebind="$NUMA_NODE" --membind="$NUMA_NODE" true 2>/dev/null; then
+  NUMA_PREFIX=(numactl "--cpunodebind=${NUMA_NODE}" "--membind=${NUMA_NODE}")
+fi
+
+# 不传 --schedule-conservativeness（DP-Attn 源码自动执行 *=0.3）
+exec "${NUMA_PREFIX[@]}" /usr/bin/python3 /usr/local/bin/sglang serve \
+  --model-path "$MODEL_PATH" --served-model-name deepseek-v4-flash \
+  --model-loader-extra-config '{"enable_multithread_load": "true","num_threads": 64}' \
+  --trust-remote-code --host 0.0.0.0 --port "$PORT" \
+  --tp-size 4 --dp 4 --ep 4 --enable-dp-attention --enable-dp-lm-head \
+  --load-balance-method total_tokens \
+  --moe-a2a-backend deepep --deepep-mode auto --deepep-config "$DEEPEP_CONFIG" \
+  --moe-runner-backend deep_gemm \
+  --speculative-moe-a2a-backend deepep --speculative-moe-runner-backend deep_gemm \
+  --context-length 262144 --kv-cache-dtype fp8_e4m3 --mem-fraction-static 0.85 \
+  --chunked-prefill-size "$CHUNKED_PREFILL" --max-running-requests "$MAX_RUNNING" \
+  --cuda-graph-max-bs "$CUDA_GRAPH_MAX_BS" --dist-timeout 1800 --watchdog-timeout 600 \
+  --reasoning-parser deepseek-v4 --tool-call-parser deepseekv4 \
+  --speculative-algorithm DSPARK --speculative-draft-model-path "$MODEL_PATH" \
+  --speculative-dspark-block-size "$DSPARK_BLOCK_SIZE" \
+  --enable-metrics --enable-cache-report --disable-flashinfer-autotune
+```
+
+#### （3）方案 A3（`DTK 26.10` 理论极限轨道）：整机 `1 × (DP8+EP8)`（海光 Cookbook 认证 `vLLM` 命令）
+
+```bash
+# 仅在升级 rock-6.4.2-V2.1.0 + 通过 S0Auditor (dtk2610_ready==True) 的 8×BW1100 节点执行
+vllm serve /models_local/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8 \
+  --served-model-name deepseek-v4-flash \
+  --data-parallel-size 8 --enable-expert-parallel \
+  --all2all-backend deepep_auto --moe-backend deep_gemm \
+  --kv-cache-dtype fp8_e4m3 --block-size 256 \
+  --max-model-len 262144 --gpu-memory-utilization 0.85 \
+  --speculative-config '{"method":"dspark","num_speculative_tokens":2,"draft_sample_method":"probabilistic"}' \
+  --reasoning-parser deepseek_v4 --enable-auto-tool-choice --tool-call-parser deepseek_v4
+```
+
+### 5.3 离线加固 `sglang-router` 与 4 卡半机 K8s `Recreate` 编排
+
+```bash
+# 强制挂本地权重只读目录 + HF_HUB_OFFLINE=1 + --model-path / --tokenizer-path (根治离线 sglang#29764 120s 假死)
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY
+docker run -d --name dsv4-sgl-router \
+  --restart unless-stopped --network host --cpus 4 --memory 8g \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  -e http_proxy="" -e https_proxy="" -e HTTP_PROXY="" -e HTTPS_PROXY="" \
+  -v "${MODEL_DIR}:/models/dsv4:ro" \
+  "${ROUTER_IMAGE:-<internal-registry>/hygon/sglang-router:v0.3.2}" \
+  --host 0.0.0.0 --port 8000 \
+  --model-path /models/dsv4 --tokenizer-path /models/dsv4 \
+  --worker-urls "http://127.0.0.1:8001" "http://127.0.0.1:8002" \
+  --policy cache_aware --dp-aware --cache-threshold 0.55 \
+  --balance-abs-threshold 4 --balance-rel-threshold 1.5 \
+  --eviction-interval 60 --max-tree-size 67108864 \
+  --request-timeout-secs 3600 --prometheus-port 29000
+# 注：A1 纯 TP4 模式去掉 --dp-aware；A3 整机 8 卡模式仅传 "http://127.0.0.1:8001"。
+```
+
+```yaml
+# k8s_dsv4_0731_halfnode.yaml (4 卡半机 Worker 模板；独占卡池强制 strategy.type: Recreate)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dsv4-0731-dp4ep4
+spec:
+  replicas: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dsv4-0731-dp4ep4
+  template:
+    metadata:
+      labels:
+        app: dsv4-0731-dp4ep4
+    spec:
+      containers:
+        - name: sglang-worker
+          image: <internal-registry>/hygon/sglang:0.5.18-ubuntu22.04-dtk26041-py3.10
+          command: ["bash", "-lc", "/workspace/start_dsv4_0731_dp4ep4_1221b.sh"]
+          resources:
+            requests: { cpu: "48", memory: "256Gi", dcu-bw1100: "4" }
+            limits:   { cpu: "64", memory: "320Gi", dcu-bw1100: "4" }
+          startupProbe:
+            httpGet: { path: /health, port: 8001 }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: 8001 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - { name: dshm, mountPath: /dev/shm }
+            - { name: hyhal, mountPath: /opt/hyhal, readOnly: true }
+            - { name: model, mountPath: /models/dsv4, readOnly: true }
+            - { name: jit-cache, mountPath: /root/.cache/deep_gemm }
+      volumes:
+        - { name: dshm, emptyDir: { medium: Memory, sizeLimit: 32Gi } }
+        - { name: hyhal, hostPath: { path: /opt/hyhal } }
+        - { name: model, hostPath: { path: /models_local/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8 } }
+        - { name: jit-cache, hostPath: { path: /data/cache/dsv4_jit_cache/deepgemm } }
+```
+
+---
+
+## 六、 `V4-Flash` 纯文本 5 合 1 Gate-0 探针、六条 P0 红线与秒级逃生表
+
+### 6.1 纯 Python 标准库 5 合 1 Gate-0 冒烟探针（零外部依赖）
+
+```bash
+python3 - << 'PY'
+import concurrent.futures, http.client, json, os
+
+HOST = os.environ.get("ROUTER_HOST", "127.0.0.1")
+PORT = int(os.environ.get("ROUTER_PORT", "8000"))
+WORKER_PORT = int(os.environ.get("WORKER_PORT", "8001"))
+MODEL = os.environ.get("SERVED_MODEL", "deepseek-v4-flash")
+
+def req_json(port: int, method: str, path: str, payload: dict | None = None) -> tuple[int, dict | str]:
+    conn = http.client.HTTPConnection(HOST, port, timeout=180)
+    try:
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        try:
+            return resp.status, json.loads(raw)
+        except json.JSONDecodeError:
+            return resp.status, raw
+    finally:
+        conn.close()
+
+def chat(payload: dict) -> dict:
+    st, data = req_json(PORT, "POST", "/v1/chat/completions", payload)
+    assert st == 200 and isinstance(data, dict), f"HTTP {st}: {str(data)[:300]}"
+    return data
+
+# [1/5] Worker /get_server_info 与 DP Rank 投机接受率极差检查
+st_i, info = req_json(WORKER_PORT, "GET", "/get_server_info")
+assert st_i == 200 and isinstance(info, dict), f"/get_server_info 异常: {st_i}"
+ranks = info.get("internal_states") or []
+acc = [r.get("avg_spec_accept_length") for r in ranks if isinstance(r, dict) and r.get("avg_spec_accept_length")]
+skew = (max(acc) - min(acc)) if len(acc) >= 2 else 0.0
+assert skew <= 0.80, f"DP Rank 接受率极差超 P0 红线: {skew:.3f}"
+print(f"[GATE0-1/5 PASS] ServerInfo OK | chunk_eff={info.get('chunked_prefill_size')} | rank_skew={skew:.3f}")
+
+# [2/5] Router 两轮长前缀亲和命中 + 零 </think> 泄漏 / U+FFFD 校验
+prefix = "def module_anchor(x: int) -> int:\n    return x * 2\n" * 600
+q = {"model": MODEL, "temperature": 0, "max_tokens": 128,
+     "messages": [{"role": "user", "content": prefix + "\n只输出 123*45+678 的整数结果"}]}
+o1, o2 = chat(q), chat(q)
+ct1 = o1["choices"][0]["message"].get("content") or ""
+cached2 = ((o2.get("usage") or {}).get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+assert "6213" in ct1 and "</think>" not in ct1 and "\ufffd" not in ct1, f"内容/标签异常: {ct1!r}"
+assert cached2 > 1000, f"Router 前缀亲和未命中 (cached_tokens={cached2})"
+print(f"[GATE0-2/5 PASS] Prefix Affinity & Clean Split | cached_tokens_turn2={cached2}")
+
+# [3/5] 并发异构长短标识符零篡改探针 (拦截 DSPARK #34189)
+tokens = [f"ID_bw1100_dsv4_r{i}_{'a1b2c3d4' * (i + 1)}" for i in range(4)]
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    futs = [ex.submit(chat, {"model": MODEL, "temperature": 0, "max_tokens": 256,
+                             "messages": [{"role": "user", "content": f"原样精确复述该标识符，不加解释: {tok}"}]})
+            for tok in tokens]
+    for tok, fut in zip(tokens, futs):
+        ct = fut.result()["choices"][0]["message"].get("content") or ""
+        assert tok in ct, f"标识符篡改 (#34189): expected={tok}, got={ct!r}"
+print("[GATE0-3/5 PASS] Concurrent Identifier Fidelity OK (4/4)")
+
+# [4/5] deepseekv4 结构化工具调用探针
+tools = [{"type": "function", "function": {"name": "check_hbm", "description": "Check HBM",
+         "parameters": {"type": "object", "properties": {"node": {"type": "string"}}, "required": ["node"]}}}]
+o_tc = chat({"model": MODEL, "temperature": 0, "max_tokens": 512, "tools": tools, "tool_choice": "auto",
+             "messages": [{"role": "user", "content": "请调用 check_hbm 查询 <bw1100-node-id> 显存。"}]})
+tcs = o_tc["choices"][0]["message"].get("tool_calls") or []
+assert len(tcs) >= 1 and tcs[0]["function"]["name"] == "check_hbm", f"工具调用未命中: {o_tc}"
+print(f"[GATE0-4/5 PASS] Tool Calling OK | count={len(tcs)}")
+
+# [5/5] 多轮带 tools 会话原样回传 reasoning_content 续写校验
+o_fin = chat({"model": MODEL, "temperature": 0, "max_tokens": 256, "tools": tools, "messages": [
+    {"role": "user", "content": "请调用 check_hbm 查询 <bw1100-node-id> 显存。"},
+    o_tc["choices"][0]["message"],
+    {"role": "tool", "tool_call_id": tcs[0]["id"], "content": '{"hbm_pct": 81.5}'},
+]})
+fin_ct = o_fin["choices"][0]["message"].get("content") or ""
+assert fin_ct.strip() and "</think>" not in fin_ct and "\ufffd" not in fin_ct, f"多轮续写异常: {fin_ct!r}"
+print("[GATE0-5/5 PASS] Multi-Turn Reasoning Preservation OK")
+PY
+```
+
+### 6.2 `V4-Flash` 六条 P0 红线与秒级逃生表
+
+- **六条 P0 红线**：单卡 HBM `≤ 92.0%`（绿区 `≤ 88%`）、`S2b 105K` 热 `TPOT P95 ≤ 50.0 ms`（绿区 `≤ 45 ms`）、DP 各 Rank `avg_spec_accept_length` 极差 `≤ 0.80`（绿区 `≤ 0.40`）、`num_retracted_reqs` 增量 `≤ 2`（绿区 `0`）、热前缀命中率 `≥ 75.0%`（绿区 `≥ 85%`）且 Router 延迟 `< 2.0 ms`、`</think>`/`U+FFFD`/空正文/`#34189` 篡改 `== 0`。开启 `DSPARK` 时严禁客户端传 `"return_logprob": true`。
+
+| 现场观测异常现象 | 第一顺位单变量逃生动作（无需重编镜像） |
+| :--- | :--- |
+| A1 纯 `TP4` 在 `0.5.18` 出现偶发 `U+FFFD` 乱码或并发挂死（`#33614`） | 网关秒级切流至 **A2 (`DP4+EP4`，`attn_tp=1` 天然免疫)**，或临时移除 `--speculative-*` 回退无投机纯 `TP4` |
+| A2 各 Rank 接受率极差 `> 0.8` 或混批 `TPOT P95 > 50 ms` | 将 `DSPARK_BLOCK_SIZE` 锁回 **`2`**，将 `CHUNKED_PREFILL` 收敛至 **`8192`**（`2048/rank`） |
+| 离线 `sglang-router` 启动 `/health` 挂死 `120 s`（`sglang#29764`） | 补齐 `-e HF_HUB_OFFLINE=1`、`unset http_proxy https_proxy` 与本地 `--model-path` / `--tokenizer-path` |
+| 共享 `6K` System Prompt 导致新会话挤向单一 DP Rank（`S2d` 热点） | Router 切至打散档 `R_SPREAD`：`--cache-threshold 0.6 --balance-abs-threshold 2 --balance-rel-threshold 1.25` |
+
+---
+
+## 七、 下一阶段离线工程包、Study 编排蓝图与证据索引
+
+- **离线工程包与同机拆锁 Study 契约**：下一阶段将在 `specs/0102a-deepseek-v4-flash-bw1100/` 交付完整脚本与多波次 Study YAML：
+  - 同机双半机对称 A/B（`A1` vs `A2`）使用 `<node-id>-numa0` / `<node-id>-numa1` 逻辑节点映射（`device_indices: [0,1,2,3]` vs `[4,5,6,7]`），规避整机租约锁冲突；
+  - `SGLangValidationRule` 对齐 `effective_server_info.chunked_prefill_size == cli_chunk // dp_size`（防 `DP_CHUNK_SCALE_MISMATCH` 误报）；
+  - 核心验收波次：`Wave 1`（`A1 chunk=4096` vs `8192`）、`Wave 2`（`A2 b=2` vs `b=3` + Router `0.55` vs `R_SPREAD`）、`Wave 3`（`A2 2×DP4+EP4` vs **`A3 1×DP8+EP8 @ DTK 26.10`** 容量与吞吐终极验收）。
+- **关联资产与证据**：[0102 · 双模型对比总纲](./0102-deepseek-v4-and-v4.1-flash-bw1100-best-practice-plan-2027-01-02.md) · [1221A 纯 TP4](./1221a-deepseek-v4-flash-tp4-dspark-deployment-2026-12-21.md) · [1221B DP4+EP4](./1221b-deepseek-v4-flash-dp4ep4-dspark-deployment-2026-12-21.md) · [1222 线上 AB 总纲](./1222-deepseek-v4-flash-ab-final-plan-2026-12-22.md) · [DTK 26.10 升级方案 (`0101`)](./0101-hygon-bw1100-dtk2610-phased-upgrade-plan-2027-01-01.md) · [HYGON-AI Cookbook: DeepSeek-V4](https://github.com/HYGON-AI/inference-cookbook-das/blob/main/docs/model-deployment/vllm/deepseek-v4.md)。
