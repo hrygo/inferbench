@@ -1964,7 +1964,7 @@
             <div class="hero-actions" id="overview-hero-actions">
               <button class="btn btn--primary" type="button" data-view-target="compose">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
-                <span class="btn-label">新建实验</span>
+                <span class="btn-label">单次压测</span>
               </button>
               <button class="btn btn--secondary" type="button" data-view-target="nodes">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-server"></use></svg>
@@ -2065,6 +2065,7 @@
         </section>
 
         <section class="cluster-obs-strip" id="overview-telemetry-strip" aria-label="集群实时算力遥测" hidden></section>
+        <section id="overview-command-grid" class="ov-command-wrap" aria-label="双平台态势与行动中心" hidden></section>
 
         <nav class="overview-pipeline" aria-label="评测闭环快捷入口">
           <button class="pipeline-step" type="button" data-view-target="topology">
@@ -2758,10 +2759,20 @@
       <section id="view-nodes" class="app-view" data-view-panel="nodes" hidden>
         <section class="panel fleet-panel" id="fleet" aria-label="算力节点清单">
           <div class="fleet-toolbar">
-            <div id="node-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按节点状态筛选">
-              <button type="button" data-node-filter="all" aria-pressed="true">全部 <span data-node-count="all">0</span></button>
-              <button type="button" data-node-filter="online" aria-pressed="false">在线 <span data-node-count="online">0</span></button>
-              <button type="button" data-node-filter="offline" aria-pressed="false">离线 <span data-node-count="offline">0</span></button>
+            <div class="ledger-filter-group">
+              <div id="node-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按节点状态筛选">
+                <button type="button" data-node-filter="all" aria-pressed="true">全部 <span data-node-count="all">0</span></button>
+                <button type="button" data-node-filter="online" aria-pressed="false">在线 <span data-node-count="online">0</span></button>
+                <button type="button" data-node-filter="alert" aria-pressed="false">告警 <span data-node-count="alert">0</span></button>
+                <button type="button" data-node-filter="offline" aria-pressed="false">离线 <span data-node-count="offline">0</span></button>
+              </div>
+              <span class="filter-group-sep" aria-hidden="true"></span>
+              <div id="node-vendor-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按芯片架构筛选">
+                <button type="button" data-node-vendor="all" aria-pressed="true">全部架构 <span data-node-vendor-count="all">0</span></button>
+                <button type="button" data-node-vendor="hygon" aria-pressed="false">海光 <span data-node-vendor-count="hygon">0</span></button>
+                <button type="button" data-node-vendor="ascend" aria-pressed="false">昇腾 <span data-node-vendor-count="ascend">0</span></button>
+                <button type="button" data-node-vendor="other" aria-pressed="false" hidden>其他 <span data-node-vendor-count="other">0</span></button>
+              </div>
             </div>
             <span class="fleet-inline-summary" id="fleet-summary">等待载入节点</span>
           </div>
@@ -2815,6 +2826,7 @@
             </span>
             <strong>暂无符合条件的推理服务</strong>
             <span>可从全局拓扑自动同步，或手工登记外部网关 / 多机复合服务。</span>
+            <div class="empty-actions" id="services-empty-actions"></div>
           </div>
         </section>
       </section>
@@ -2829,7 +2841,7 @@
               <button type="button" class="seg-tab" data-topo-mode="nodes" aria-pressed="false">节点与容器</button>
               <button type="button" class="seg-tab" data-topo-mode="changes" aria-pressed="false">变更动态</button>
             </div>
-            <div class="topo-toolbar-controls">
+            <div id="topo-graph-controls" class="topo-toolbar-controls">
               <label class="topo-search-box">
                 <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
                 <span class="visually-hidden">搜索模型、节点或端口</span>
@@ -2842,6 +2854,21 @@
                 <option value="standalone">单机独立</option>
               </select>
               <span id="topo-filter-meta" class="topo-filter-meta"></span>
+            </div>
+            <div id="topo-changes-controls" class="topo-toolbar-controls" hidden>
+              <select id="topo-change-type-filter" class="topo-arch-select" aria-label="按变更类型筛选">
+                <option value="all">全部变更</option>
+                <option value="service">服务变更</option>
+                <option value="container">容器变更</option>
+                <option value="discovered">首次发现</option>
+              </select>
+              <select id="topo-change-window-filter" class="topo-arch-select" aria-label="按时间窗口筛选">
+                <option value="all">全部时间</option>
+                <option value="24h">近 24 小时</option>
+                <option value="7d">近 7 天</option>
+                <option value="30d">近 30 天</option>
+              </select>
+              <span id="topo-changes-meta" class="topo-filter-meta"></span>
             </div>
           </div>
           <div id="topo-cluster-tabs" class="topo-model-rail" role="group" aria-label="按模型分组筛选"></div>
@@ -3013,9 +3040,23 @@
                 <button type="button" data-event-filter="experiment" aria-pressed="false">实验 <span data-ev-count="experiment">0</span></button>
                 <button type="button" data-event-filter="node" aria-pressed="false">节点 <span data-ev-count="node">0</span></button>
                 <button type="button" data-event-filter="export" aria-pressed="false">导出 <span data-ev-count="export">0</span></button>
+                <button type="button" data-event-filter="system" aria-pressed="false">系统 <span data-ev-count="system">0</span></button>
               </div>
-              <span class="event-count" id="events-count">0 / 100 条</span>
+              <div class="activity-toolbar-right">
+                <label class="search-box activity-search-box">
+                  <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                  <span class="visually-hidden">搜索动态事件</span>
+                  <input id="activity-search" type="search" placeholder="搜索事件、节点或实验…" autocomplete="off" spellcheck="false" />
+                </label>
+                <div class="activity-export-btns">
+                  <button class="btn btn--ghost btn--small" id="btn-activity-export-jsonl" type="button">导出 JSONL</button>
+                  <button class="btn btn--ghost btn--small" id="btn-activity-export-csv" type="button">导出 CSV</button>
+                </div>
+                <span class="event-count" id="events-count">0 / 100 条</span>
+              </div>
             </div>
+
+            <div id="activity-histogram" class="activity-histogram" aria-label="事件密度分布"></div>
 
             <div id="events-timeline" class="event-timeline" aria-live="polite" aria-relevant="additions">
               <p class="empty-note">等待控制面推送事件。</p>
@@ -3036,6 +3077,10 @@
               <strong>凭据边界</strong>
               <p>令牌仅保存在当前标签页会话中，关闭即自动清除。</p>
             </div>
+            <button class="btn btn--ghost btn--block" id="btn-activity-reconnect-sse" type="button" hidden>
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+              <span class="btn-label">立即重连事件流</span>
+            </button>
             <button class="btn btn--secondary btn--block" id="btn-activity-connect" type="button">
               <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
               <span class="btn-label">更换访问令牌</span>
@@ -3974,6 +4019,54 @@
     </div>
   </dialog>
 
+  <!-- Dialog 6c: Confirm Service Cache Flush -->
+  <dialog id="service-flush-dialog" class="action-dialog modal--sm" data-tone="warn" closedby="any" aria-labelledby="service-flush-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-refresh"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <p class="dialog-kicker">二次确认 · 在线清理缓存</p>
+            <h2 id="service-flush-title">确认清理服务缓存？</h2>
+          </div>
+        </div>
+        <button class="dialog-close-btn" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body modal-body--compact">
+        <p class="action-copy" id="service-flush-copy">清理引擎 Prefix/KV 缓存将导致短暂冷态首字升高；受节点租约保护，若存在活跃实验将返回冲突提示。</p>
+        <dl id="service-flush-facts" class="action-facts"></dl>
+        <p id="service-flush-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-service-flush-cancel" type="button">取消</button>
+          <button class="btn btn--primary btn--small" id="btn-service-flush-submit" type="button">确认清理缓存</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Dialog 6d: Service Detail & Probe Drawer (480px) -->
+  <dialog id="service-detail-dialog" class="detail-dialog detail-dialog--drawer" closedby="any" aria-labelledby="svc-detail-title">
+    <div class="detail-shell">
+      <div class="detail-header">
+        <div class="detail-header-copy">
+          <h2 id="svc-detail-title">服务详情</h2>
+          <div id="svc-detail-meta" class="detail-meta"></div>
+        </div>
+        <button class="dialog-close-btn" id="btn-close-svc-detail" type="button" aria-label="关闭服务详情">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </div>
+      <div class="detail-actionbar" id="svc-detail-actions"></div>
+      <div class="detail-scroll-body" id="svc-detail-body"></div>
+    </div>
+  </dialog>
+
   <!-- Dialog 7: Account, Remote API Onboarding & User Management Workbench -->
   <dialog class="action-dialog modal--xl users-dialog" id="users-dialog" closedby="any" aria-labelledby="users-dialog-title">
     <div class="modal-shell users-dialog-shell">
@@ -4829,6 +4922,7 @@
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20270102w1"></script>
   <script src="./app-command-palette.js?v=20270102w1"></script>
+  <script src="./app-fleet-visuals.js?v=20270102w2"></script>
   <script src="./app-refresh-dom.js?v=20261227r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
   <script src="./app-blueprint.js?v=20261229r15"></script>

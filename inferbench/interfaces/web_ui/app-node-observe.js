@@ -623,20 +623,14 @@ function renderNodeObserveDrawer(obs, tel) {
   const aggGroups = aggregateObsEvents(events);
   const eventMeta = events.length ? (aggGroups.length + " 类 · " + events.length + " 次") : "无异常";
 
-  bodyEl.innerHTML =
-    collectorAlert +
-    '<section class="obs-section">' +
-      '<div class="obs-section-head"><h3 class="panel-mini-title">硬件与推理引擎趋势</h3><span class="obs-section-meta">' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span></div>' +
-      '<div data-node-obs-charts="1">' + renderNodeObserveCharts(samples) + '</div>' +
-    '</section>' +
-    '<section class="obs-section">' +
-      '<div class="obs-section-head"><h3 class="panel-mini-title">单卡硬件矩阵</h3><span class="obs-section-meta' + (cards.length && healthyCards < cards.length ? ' is-danger' : '') + '">' + esc(cardMeta) + '</span></div>' +
-      renderCardHardwareMatrix(cards) +
-    '</section>' +
-    '<div class="obs-two-col">' +
-      renderNodeProcessesPanel(obs ? obs.processes : [], obs ? obs.models : []) +
-      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (aggGroups.some((g) => g.severity === "critical") ? " is-danger" : (aggGroups.some((g) => g.severity === "warn") ? " is-warn" : "")) + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
-    '</div>';
+  const s0Html = typeof renderS0PreflightMatrixHtml === "function"
+    ? renderS0PreflightMatrixHtml(obs, typeof getNodeTopologySummary === "function" ? getNodeTopologySummary(node.node_id) : null) : "";
+  bodyEl.innerHTML = collectorAlert +
+    '<section class="obs-section"><div class="obs-section-head"><h3 class="panel-mini-title">硬件与推理引擎趋势</h3><span class="obs-section-meta">' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span></div><div data-node-obs-charts="1">' + renderNodeObserveCharts(samples) + '</div></section>' +
+    '<section class="obs-section"><div class="obs-section-head"><h3 class="panel-mini-title">单卡硬件矩阵</h3><span class="obs-section-meta' + (cards.length && healthyCards < cards.length ? ' is-danger' : '') + '">' + esc(cardMeta) + '</span></div>' + renderCardHardwareMatrix(cards) + '</section>' +
+    s0Html +
+    '<div class="obs-two-col">' + renderNodeProcessesPanel(obs ? obs.processes : [], obs ? obs.models : []) +
+    '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (aggGroups.some((g) => g.severity === "critical") ? " is-danger" : (aggGroups.some((g) => g.severity === "warn") ? " is-warn" : "")) + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div></div>';
 }
 
 async function openNodeObserveDialog(nodeId) {
@@ -723,6 +717,8 @@ async function fetchAndRenderClusterOverviewStrip() {
   try {
     const data = await fetchJson("/v1/observability/overview");
     if (!data) return;
+    if (typeof state !== "undefined") state.overviewTelemetry = data;
+    if (typeof state !== "undefined" && state.view === "overview" && typeof renderOverview === "function") renderOverview();
     const hbmText = data.hbm_total_gib
       ? (formatNumber(data.hbm_used_gib, 0) + " / " + formatNumber(data.hbm_total_gib, 0) + " GiB")
       : "—";
@@ -774,6 +770,11 @@ function wireNodeObserveEvents() {
   }
   const refBtn = $("btn-node-obs-refresh");
   if (refBtn) refBtn.addEventListener("click", () => { void refreshNodeObserveDialog(); });
+  const bodySlot = $("node-obs-body");
+  if (bodySlot) bodySlot.addEventListener("click", (ev) => {
+    const pf = ev.target instanceof Element ? ev.target.closest("[data-preflight]") : null;
+    if (pf && typeof runPreflight === "function") void runPreflight(pf);
+  });
   const samplerBtn = $("btn-node-obs-sampler");
   if (samplerBtn) {
     samplerBtn.addEventListener("click", async () => {

@@ -179,3 +179,244 @@ function buildServiceHealthView(svc, nodesList) {
 
   return { level: ev.level, cardClass, alertTagHtml, telemetryRowHtml, reasons: ev.reasons };
 }
+
+function buildServiceTopologyBadgesHtml(svc) {
+  if (!svc || typeof svc !== "object") return "";
+  const badges = [];
+  const snap = svc.discovered_snapshot && typeof svc.discovered_snapshot === "object" ? svc.discovered_snapshot : {};
+  const members = Array.isArray(svc.members) ? svc.members : [];
+  const roles = new Set();
+  members.forEach((m) => { if (m && m.role) roles.add(String(m.role).toLowerCase()); });
+  if (roles.has("prefill")) badges.push('<span class="svc-tag svc-role-badge is-prefill">Prefill</span>');
+  if (roles.has("decode")) badges.push('<span class="svc-tag svc-role-badge is-decode">Decode</span>');
+  if (roles.has("router")) badges.push('<span class="svc-tag svc-role-badge is-router">Router</span>');
+  if (!roles.size && String(svc.target_kind || "") !== "gateway") {
+    badges.push('<span class="svc-tag svc-role-badge is-standalone">Standalone</span>');
+  }
+  const par = svc.parallelism || snap.parallelism || (members[0] && members[0].parallelism) || null;
+  if (par && typeof par === "object") {
+    const bits = [];
+    if (Number(par.tp_size) > 1) bits.push("TP" + par.tp_size);
+    if (Number(par.pp_size) > 1) bits.push("PP" + par.pp_size);
+    if (Number(par.dp_size) > 1) bits.push("DP" + par.dp_size);
+    if (Number(par.ep_size) > 1) bits.push("EP" + par.ep_size);
+    if (bits.length) badges.push('<span class="svc-tag svc-par-badge">' + _svcHelperEscape(bits.join("·")) + '</span>');
+  }
+  return badges.join("");
+}
+
+function buildServiceLockHtml(svc) {
+  if (!svc || typeof svc !== "object") return '<span class="svc-tag svc-tag--idle">空闲</span>';
+  const lockState = String(svc.lock_state || "").toLowerCase();
+  const lockHolder = String(svc.lock_holder || "").trim();
+  const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
+  if (lockState === "exclusive" || lockState === "scoped" || leases.length > 0) {
+    const firstLease = leases[0] || {};
+    const holder = lockHolder || String(firstLease.owner_name || firstLease.holder || firstLease.run_id || "active");
+    const runId = String(firstLease.experiment_id || firstLease.run_id || "");
+    const firstNode = Array.isArray(svc.members) && svc.members[0] ? String(svc.members[0].node_id || "") : "";
+    const modeLabel = lockState === "scoped" ? "分卡锁" : "整机锁";
+    return '<button type="button" class="svc-tag svc-tag--busy svc-lock-chip" data-svc-lock-jump="' + _svcHelperEscape(runId) + '" data-svc-lock-node="' + _svcHelperEscape(firstNode) + '" title="点击定位持锁实验或宿主机">' +
+      _svcHelperEscape(modeLabel + " · " + holder) +
+    '</button>';
+  }
+  return '<span class="svc-tag svc-tag--idle">空闲 · 无锁</span>';
+}
+
+function buildServiceMemberLinksHtml(svc) {
+  const members = Array.isArray(svc && svc.members) ? svc.members : [];
+  if (!members.length) {
+    return '<span class="svc-attr-chip svc-attr-chip--muted">外部网关（无物理绑定）</span>';
+  }
+  const seen = new Set();
+  const unique = [];
+  members.forEach((m) => {
+    const nid = String((m && m.node_id) || "").trim();
+    if (!nid) return;
+    const devs = Array.isArray(m.physical_device_indices) && m.physical_device_indices.length
+      ? m.physical_device_indices
+      : (Array.isArray(m.allocated_devices) ? m.allocated_devices : []);
+    const key = nid + ":" + devs.join(",");
+    if (seen.has(key)) return;
+    seen.add(key);
+    unique.push({ nid, devs, role: String(m.role || "") });
+  });
+  return '<div class="card-chip-list card-chip-list--end">' + unique.slice(0, 4).map((m) => {
+    const devTxt = m.devs.length ? (" 卡[" + m.devs.slice(0, 4).join(",") + (m.devs.length > 4 ? "+" + (m.devs.length - 4) : "") + "]") : "";
+    const txt = m.nid + devTxt;
+    return '<button type="button" class="svc-attr-chip svc-host-btn" data-svc-jump-node="' + _svcHelperEscape(m.nid) + '" title="跳转到算力节点 ' + _svcHelperEscape(m.nid) + '">' + _svcHelperEscape(txt) + '</button>';
+  }).join("") + (unique.length > 4 ? '<span class="svc-attr-chip svc-attr-chip--muted">+' + (unique.length - 4) + '</span>' : "") + '</div>';
+}
+
+function renderServicesEmptyActions(totalCount) {
+  const box = typeof $ === "function" ? $("services-empty-actions") : null;
+  if (!box) return;
+  const admin = typeof isAdmin === "function" ? isAdmin() : true;
+  if (totalCount > 0) {
+    box.innerHTML = '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-svc-filter">查看全部服务</button>';
+    const btn = $("btn-reset-svc-filter");
+    if (btn) btn.addEventListener("click", () => {
+      if (typeof SVC_STATE !== "undefined") SVC_STATE.filter = "all";
+      if (typeof renderServices === "function") renderServices();
+    });
+    return;
+  }
+  box.innerHTML =
+    '<button class="btn btn--primary btn--small" type="button" id="btn-empty-sync-svc">从拓扑同步</button>' +
+    (admin ? '<button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-svc">登记服务</button>' : '<span class="field-hint">请联系管理员手工登记外部网关服务。</span>');
+  const sb = $("btn-empty-sync-svc");
+  if (sb) sb.addEventListener("click", () => { if (typeof handleSyncServices === "function") void handleSyncServices(); });
+  const ab = $("btn-empty-add-svc");
+  if (ab) ab.addEventListener("click", () => { if (typeof openAddServiceDialog === "function") openAddServiceDialog(); });
+}
+
+let _pendingFlushServiceId = "";
+let _svcDialogsWired = false;
+
+function openServiceFlushDialog(serviceId) {
+  const list = typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  const svc = list.find((s) => String(s.service_id) === String(serviceId));
+  if (!svc) return;
+  _pendingFlushServiceId = String(svc.service_id);
+  const dlg = typeof $ === "function" ? $("service-flush-dialog") : null;
+  if (!dlg) return;
+  const loadMode = String(svc.target_kind || "") === "gateway" ? "remote" : "local_agent";
+  const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
+  const facts = [
+    ["服务名", String(svc.display_name || svc.service_id)],
+    ["服务 ID", String(svc.service_id)],
+    ["执行通道", loadMode === "remote" ? "远端控制面" : "节点本地 Agent"],
+    ["锁状态", leases.length ? ("存在 " + leases.length + " 个活跃租约（可能触发 409）") : (String(svc.lock_state || "idle") === "idle" ? "空闲 · 无锁" : String(svc.lock_state))],
+  ];
+  const factsEl = $("service-flush-facts");
+  if (factsEl) factsEl.innerHTML = facts.map(([k, v]) => "<dt>" + _svcHelperEscape(k) + "</dt><dd>" + _svcHelperEscape(v) + "</dd>").join("");
+  const errEl = $("service-flush-error");
+  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+  const submit = $("btn-service-flush-submit");
+  if (submit) { submit.disabled = false; submit.textContent = "确认清理缓存"; }
+  if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+async function confirmFlushServiceCache() {
+  const sid = _pendingFlushServiceId;
+  if (!sid) return;
+  const dlg = $("service-flush-dialog");
+  const errEl = $("service-flush-error");
+  const submit = $("btn-service-flush-submit");
+  const list = typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  const svcObj = list.find((s) => String(s.service_id) === sid);
+  const loadMode = svcObj && String(svcObj.target_kind || "") === "gateway" ? "remote" : "local_agent";
+  if (submit) { submit.disabled = true; submit.textContent = "清理中…"; }
+  if (errEl) errEl.hidden = true;
+  try {
+    const res = await fetchJson("/v1/services/" + encodeURIComponent(sid) + "/flush-cache", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Actor": "human" },
+      body: JSON.stringify({ load_mode: loadMode, verify_metrics: true, cooldown_sec: 0 }),
+    });
+    if (dlg && dlg.open) dlg.close();
+    _pendingFlushServiceId = "";
+    const st = String((res && res.status) || "ok");
+    const eps = Number((res && res.endpoint_count) || 0);
+    if (typeof showToast === "function") {
+      if (st === "ok") showToast("服务 " + sid + " 缓存已清空（" + eps + " 端点）", "ok");
+      else if (st === "unsupported") showToast("服务 " + sid + " 引擎暂不支持在线清缓存（已降级）", "warn");
+      else showToast("服务 " + sid + " 缓存清理未完全通过（status=" + st + "）", "error");
+    }
+  } catch (err) {
+    const msg = typeof friendlyError === "function" ? friendlyError(err) : String(err && err.message || err);
+    if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+    if (typeof showToast === "function") showToast("清理缓存失败：" + msg, "error");
+  } finally {
+    if (submit) { submit.disabled = false; submit.textContent = "确认清理缓存"; }
+  }
+}
+
+function openServiceDetailDrawer(serviceId) {
+  const list = typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  const svc = list.find((s) => String(s.service_id) === String(serviceId));
+  const dlg = typeof $ === "function" ? $("service-detail-dialog") : null;
+  if (!svc || !dlg) return;
+  const sid = String(svc.service_id || "");
+  const name = String(svc.display_name || svc.name || sid);
+  const titleEl = $("svc-detail-title");
+  const metaEl = $("svc-detail-meta");
+  const actionsEl = $("svc-detail-actions");
+  const bodyEl = $("svc-detail-body");
+  if (titleEl) titleEl.textContent = name;
+  if (metaEl) {
+    metaEl.innerHTML =
+      '<span class="svc-tag svc-tag--accent">' + _svcHelperEscape(sid) + '</span>' +
+      buildServiceTopologyBadgesHtml(svc) +
+      buildServiceLockHtml(svc);
+  }
+  if (actionsEl) {
+    actionsEl.innerHTML =
+      '<button class="btn btn--primary btn--small" type="button" data-svc-drawer-compose="' + _svcHelperEscape(sid) + '">以此服务发起压测</button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-svc-drawer-study="' + _svcHelperEscape(sid) + '">发起对照</button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-svc-drawer-topo="1">定位集群拓扑</button>' +
+      '<span class="svc-action-sep" aria-hidden="true"></span>' +
+      '<button class="btn btn--ghost btn--small" type="button" data-svc-drawer-flush="' + _svcHelperEscape(sid) + '">清理缓存</button>';
+  }
+  const urls = _svcHelperEntryUrls(svc);
+  const models = Array.isArray(svc.models) ? svc.models.filter(Boolean) : [];
+  const members = Array.isArray(svc.members) ? svc.members : [];
+  const hv = buildServiceHealthView(svc, typeof state !== "undefined" ? state.nodes : []);
+  const urlRows = urls.length
+    ? urls.map((u) => '<div class="svc-drawer-ep"><code>' + _svcHelperEscape(u) + '</code><button class="btn btn--ghost btn--small" type="button" data-svc-copy-url="' + _svcHelperEscape(u) + '">复制</button></div>').join("")
+    : '<p class="empty-note">暂无可用入口地址</p>';
+  const memberRows = members.length
+    ? members.map((m) => {
+        const nid = String(m.node_id || "");
+        const devs = Array.isArray(m.physical_device_indices) && m.physical_device_indices.length ? m.physical_device_indices.join(", ") : "—";
+        return '<div class="svc-drawer-member"><div><strong>' + _svcHelperEscape(nid) + '</strong><span>角色 ' + _svcHelperEscape(m.role || "unified") + ' · 卡 [' + _svcHelperEscape(devs) + ']</span></div><button class="btn btn--secondary btn--small" type="button" data-svc-jump-node="' + _svcHelperEscape(nid) + '">定位节点</button></div>';
+      }).join("")
+    : '<p class="empty-note">外部网关模式，无绑定成员节点。</p>';
+  if (bodyEl) {
+    bodyEl.innerHTML =
+      '<section class="obs-section"><h3 class="panel-mini-title">模型与入口端点</h3><p class="field-hint">模型：' + _svcHelperEscape(models.join(", ") || "—") + '</p>' + urlRows + '</section>' +
+      '<section class="obs-section"><h3 class="panel-mini-title">成员节点与物理卡归属</h3>' + memberRows + '</section>' +
+      (hv.telemetryRowHtml ? '<section class="obs-section"><h3 class="panel-mini-title">成员健康快照</h3><dl class="service-card-specs">' + hv.telemetryRowHtml + '</dl></section>' : "");
+  }
+  if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+function wireServiceDetailAndFlushDialogs() {
+  if (_svcDialogsWired || typeof document === "undefined") return;
+  _svcDialogsWired = true;
+  const fDlg = typeof $ === "function" ? $("service-flush-dialog") : null;
+  if (fDlg) {
+    if (typeof bindDialogLightDismiss === "function") bindDialogLightDismiss(fDlg, () => true);
+    const fCancel = $("btn-service-flush-cancel");
+    if (fCancel) fCancel.addEventListener("click", () => { _pendingFlushServiceId = ""; fDlg.close(); });
+    const fSubmit = $("btn-service-flush-submit");
+    if (fSubmit) fSubmit.addEventListener("click", () => { void confirmFlushServiceCache(); });
+  }
+  const dDlg = typeof $ === "function" ? $("service-detail-dialog") : null;
+  if (dDlg) {
+    if (typeof bindDialogLightDismiss === "function") bindDialogLightDismiss(dDlg, () => true);
+    const dClose = $("btn-close-svc-detail");
+    if (dClose) dClose.addEventListener("click", () => { dDlg.close(); });
+    dDlg.addEventListener("click", (ev) => {
+      const el = ev.target instanceof Element ? ev.target : null;
+      if (!el) return;
+      const cp = el.closest("[data-svc-copy-url]");
+      if (cp && typeof copyTextWithToast === "function") { copyTextWithToast(cp.getAttribute("data-svc-copy-url"), "入口地址"); return; }
+      const jmp = el.closest("[data-svc-jump-node]");
+      if (jmp) {
+        const nid = jmp.getAttribute("data-svc-jump-node") || "";
+        dDlg.close();
+        if (typeof setActiveHandoff === "function") setActiveHandoff("nodes", { from: "services", node_id: nid });
+        if (typeof highlightNode === "function") highlightNode(nid);
+        return;
+      }
+      const comp = el.closest("[data-svc-drawer-compose]");
+      if (comp) { dDlg.close(); if (typeof launchComposeFromService === "function") launchComposeFromService(comp.getAttribute("data-svc-drawer-compose")); return; }
+      const st = el.closest("[data-svc-drawer-study]");
+      if (st) { dDlg.close(); if (typeof navigateToCreateStudy === "function") navigateToCreateStudy({ service_id: st.getAttribute("data-svc-drawer-study") }); return; }
+      if (el.closest("[data-svc-drawer-topo]")) { dDlg.close(); if (typeof setView === "function") setView("topology"); return; }
+      const fl = el.closest("[data-svc-drawer-flush]");
+      if (fl) { dDlg.close(); openServiceFlushDialog(fl.getAttribute("data-svc-drawer-flush")); }
+    });
+  }
+}

@@ -24,13 +24,46 @@ const EVENT_TYPE_META = {
   lease_renew_warning: { label: "租约告警", cat: "node" },
   lease_renewed: { label: "租约恢复", cat: "node" },
   node_registered: { label: "节点注册", cat: "node" },
+  node_heartbeat: { label: "节点心跳", cat: "node" },
+  node_online: { label: "节点上线", cat: "node" },
+  node_offline: { label: "节点离线", cat: "node" },
+  node_updated: { label: "节点更新", cat: "node" },
   node_deleted: { label: "节点移除", cat: "node" },
   preflight_collected: { label: "S0 预检", cat: "node" },
   topology_changed: { label: "拓扑变更", cat: "node" },
+  service_created: { label: "服务登记", cat: "node" },
+  service_updated: { label: "服务更新", cat: "node" },
+  service_deleted: { label: "服务移除", cat: "node" },
+  service_archived: { label: "服务归档", cat: "node" },
+  service_synced: { label: "服务同步", cat: "node" },
+  service_rediscovered: { label: "服务重发现", cat: "node" },
+  study_created: { label: "创建对照实验", cat: "experiment" },
+  study_started: { label: "启动对照实验", cat: "experiment" },
+  study_gate_waiting: { label: "切臂门禁待确认", cat: "experiment" },
+  study_gate_approved: { label: "切臂门禁已放行", cat: "experiment" },
+  study_arm_started: { label: "实验臂启动", cat: "experiment" },
+  study_arm_completed: { label: "实验臂完成", cat: "experiment" },
+  study_arm_failed: { label: "实验臂失败", cat: "experiment" },
+  study_completed: { label: "对照实验完成", cat: "experiment" },
+  study_promoted: { label: "对照方案采纳", cat: "experiment" },
+  study_rolled_back: { label: "对照方案回滚", cat: "experiment" },
+  study_aborted: { label: "对照实验中止", cat: "experiment" },
+  study_waiver_approved: { label: "门禁豁免已批", cat: "experiment" },
   node_deploy_started: { label: "Agent 部署", cat: "node" },
   node_deploy_completed: { label: "部署完成", cat: "node" },
   export_created: { label: "快照导出", cat: "export" },
   snapshot_imported: { label: "快照导入", cat: "export" },
+  mirror_exported: { label: "镜像导出", cat: "export" },
+  mirror_staged: { label: "镜像暂存", cat: "export" },
+  mirror_imported: { label: "镜像导入", cat: "export" },
+  mirror_deleted: { label: "镜像清理", cat: "export" },
+  user_created: { label: "创建用户", cat: "system" },
+  user_updated: { label: "更新用户", cat: "system" },
+  user_deleted: { label: "删除用户", cat: "system" },
+  token_rotated: { label: "轮换令牌", cat: "system" },
+  enroll_code_created: { label: "签发注册码", cat: "system" },
+  enroll_code_revoked: { label: "作废注册码", cat: "system" },
+  sse_reconnected: { label: "事件流重连", cat: "system" },
   installer_package_uploaded: { label: "更新包上传", cat: "system" },
   installer_package_deleted: { label: "删除平台更新包", cat: "system" },
   agent_package_uploaded: { label: "Agent 包上传", cat: "node" },
@@ -46,6 +79,7 @@ const EVENT_TYPE_META = {
 
 let activityItems = [];
 let activityFilter = "all";
+let activitySearchQuery = "";
 let activityPaused = false;
 let activityUnread = 0;
 
@@ -54,8 +88,13 @@ function initActivityUi() {
   ui.eventsLog = $("events-log");
   ui.eventsCount = $("events-count");
   ui.eventFilters = $("event-filters");
+  ui.activitySearch = $("activity-search");
+  ui.activityHistogram = $("activity-histogram");
   ui.btnEventsPause = $("btn-events-pause");
   ui.btnEventsClear = $("btn-events-clear");
+  ui.btnActivityExportJsonl = $("btn-activity-export-jsonl");
+  ui.btnActivityExportCsv = $("btn-activity-export-csv");
+  ui.btnActivityReconnectSse = $("btn-activity-reconnect-sse");
   ui.sseStatusPill = $("sse-status-pill");
   ui.navSseDot = $("nav-sse-dot");
   ui.navActivityBadge = $("nav-activity-badge");
@@ -71,6 +110,7 @@ function setSseStatus(status) {
   }
   if (ui.diagnosticsSse) ui.diagnosticsSse.textContent = label;
   if (ui.navSseDot) ui.navSseDot.hidden = status !== "open";
+  if (ui.btnActivityReconnectSse) ui.btnActivityReconnectSse.hidden = status !== "reconnecting";
 }
 
 function clearActivityUnread() {
@@ -79,11 +119,12 @@ function clearActivityUnread() {
 }
 
 function classifyEvent(parsed) {
-  const type = String((parsed && parsed.type) || "event");
+  const type = String((parsed && parsed.type) || "").trim();
+  if (!type || type === "event" || type === "raw") return { label: "系统通知", cat: "system" };
   if (EVENT_TYPE_META[type]) return EVENT_TYPE_META[type];
-  if (type.includes("exp") || type.includes("stage") || type.includes("job") || type.includes("run")) return { label: type, cat: "experiment" };
-  if (type.includes("node") || type.includes("preflight") || type.includes("deploy") || type.includes("upgrade_rollout") || type.includes("upgrade_node")) return { label: type, cat: "node" };
-  if (type.includes("export")) return { label: type, cat: "export" };
+  if (type.includes("study") || type.includes("exp") || type.includes("stage") || type.includes("job") || type.includes("run")) return { label: type, cat: "experiment" };
+  if (type.includes("node") || type.includes("service") || type.includes("preflight") || type.includes("deploy") || type.includes("upgrade_rollout") || type.includes("upgrade_node")) return { label: type, cat: "node" };
+  if (type.includes("export") || type.includes("mirror") || type.includes("snapshot")) return { label: type, cat: "export" };
   return { label: type, cat: "system" };
 }
 
@@ -102,11 +143,15 @@ function resolveEventSummary(item) {
     const stageText = _activityStageLabel(item.stageName, item.atomId);
     return stageText ? (title + " · " + stageText) : title;
   }
-  if (item.nodeId) return item.nodeId;
+  if (item.studyId) return "对照实验 " + item.studyId;
+  if (item.serviceId) return "推理服务 " + item.serviceId;
+  if (item.nodeId) return "节点 " + item.nodeId + (Number(item.coalescedCount || 1) > 1 ? ("（已合并 " + item.coalescedCount + " 次）") : "");
   if (item.rolloutId) return "批次 " + item.rolloutId;
   if (item.upgradeId) return "平台升级 " + item.upgradeId;
   if (item.filename) return item.filename;
-  return item.status ? ("状态 " + item.status) : item.type;
+  if (item.message) return String(item.message).slice(0, 120);
+  if (item.status) return "状态 " + item.status;
+  return item.type && item.type !== "event" && item.type !== "raw" ? item.type : "控制面状态更新";
 }
 
 function pushActivityEvent(raw) {
@@ -138,6 +183,10 @@ function pushActivityEvent(raw) {
     stageName: parsed && parsed.stage_name ? String(parsed.stage_name) : "",
     atomId: parsed && parsed.atom_id ? String(parsed.atom_id) : "",
     nodeId: parsed && parsed.node_id ? String(parsed.node_id) : "",
+    serviceId: parsed && parsed.service_id ? String(parsed.service_id) : "",
+    studyId: parsed && parsed.study_id ? String(parsed.study_id) : "",
+    message: parsed && (parsed.message || parsed.summary) ? String(parsed.message || parsed.summary) : "",
+    coalescedCount: Math.max(1, Number((parsed && parsed.coalesced_count) || 1)),
     rolloutId: parsed && parsed.rollout_id ? String(parsed.rollout_id) : "",
     upgradeId: parsed && parsed.upgrade_id ? String(parsed.upgrade_id) : "",
     filename: parsed && parsed.filename ? String(parsed.filename) : "",
@@ -161,9 +210,10 @@ function pushActivityEvent(raw) {
 }
 
 function updateActivityCounts() {
-  const counts = { all: activityItems.length, experiment: 0, node: 0, export: 0 };
+  const counts = { all: activityItems.length, experiment: 0, node: 0, export: 0, system: 0 };
   for (const it of activityItems) {
-    if (counts[it.cat] !== undefined) counts[it.cat] += 1;
+    const k = counts[it.cat] !== undefined ? it.cat : "system";
+    counts[k] += 1;
   }
   if (ui.eventFilters) {
     ui.eventFilters.querySelectorAll("button[data-event-filter]").forEach((btn) => {
@@ -176,6 +226,7 @@ function updateActivityCounts() {
   if (ui.eventsCount) {
     ui.eventsCount.textContent = activityItems.length + " / " + MAX_ACTIVITY_ITEMS + " 条" + (activityPaused ? "（已暂停）" : "");
   }
+  return counts;
 }
 
 const ACTIVITY_STAGE_TYPES = new Set(["stage_running", "stage_progress", "stage_completed", "stage_failed"]);
@@ -186,14 +237,18 @@ function groupActivityEvents(items) {
   const groups = [];
   for (const it of list) {
     const isStageBurst = Boolean(it.experimentId && ACTIVITY_STAGE_TYPES.has(it.type));
+    const isHbFold = Boolean(it.nodeId && (it.type === "node_heartbeat" || it.type === "node_registered"));
     const groupKey = isStageBurst
       ? ("exp-stage::" + it.experimentId)
-      : (it.cat + "::" + it.type + "::" + (it.experimentId || it.nodeId || it.filename || ""));
+      : (isHbFold ? ("hb::" + it.type + "::" + it.nodeId) : (it.cat + "::" + it.type + "::" + (it.experimentId || it.studyId || it.serviceId || it.nodeId || it.filename || "")));
     const prev = groups.length ? groups[groups.length - 1] : null;
-    if (prev && prev.key === groupKey) {
+    const withinWindow = prev && prev.items.length ? Math.abs(new Date(prev.items[prev.items.length - 1].ts).getTime() - new Date(it.ts).getTime()) <= 5 * 60 * 1000 : false;
+    const hits = Math.max(1, Number(it.coalescedCount || 1));
+    if (prev && prev.key === groupKey && (isStageBurst || isHbFold || withinWindow)) {
       prev.items.push(it);
+      prev.totalHits += hits;
     } else {
-      groups.push({ key: groupKey, isStageBurst, items: [it] });
+      groups.push({ key: groupKey, isStageBurst, isHbFold, totalHits: hits, items: [it] });
     }
   }
   return groups;
@@ -231,11 +286,13 @@ function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
   if (count === 1) {
     let pretty = head.raw;
     try { pretty = JSON.stringify(JSON.parse(head.raw), null, 2); } catch (e) { /* keep raw */ }
+    const cHits = Math.max(1, Number(head.coalescedCount || 1));
+    const cPill = cHits > 1 ? ('<span class="ev-group-pill">已聚合 ×' + esc(cHits) + '</span>') : "";
     return '<article class="ev-card" data-cat="' + esc(head.cat) + '">' +
       '<div class="ev-cat-bar" aria-hidden="true"></div>' +
       '<div class="ev-body">' +
         '<div class="ev-top">' +
-          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(head.label) + '</span><span class="ev-summary">' + esc(resolveEventSummary(head)) + '</span></div>' +
+          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(head.label) + '</span><span class="ev-summary">' + esc(resolveEventSummary(head)) + '</span>' + cPill + '</div>' +
           '<time class="ev-time" title="' + esc(formatFullTime(head.ts)) + '">' + esc(formatClock(head.ts)) + '</time>' +
         '</div>' +
         '<div class="ev-meta">' +
@@ -277,7 +334,7 @@ function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
         '<div class="ev-title-group">' +
           '<span class="ev-type-badge">' + esc(badgeLabel) + '</span>' +
           '<span class="ev-summary">' + esc(titleText) + '</span>' +
-          '<span class="ev-group-pill">×' + esc(count) + '</span>' +
+          '<span class="ev-group-pill">已聚合 ×' + esc(group.totalHits || count) + '</span>' +
         '</div>' +
         '<time class="ev-time" title="' + esc(formatFullTime(head.ts)) + '">' + esc(timeRange) + '</time>' +
       '</div>' +
@@ -291,12 +348,36 @@ function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
   '</article>';
 }
 
+function _filteredActivityItems() {
+  const q = String(activitySearchQuery || "").trim().toLowerCase();
+  return activityItems.filter((it) => {
+    if (activityFilter !== "all" && it.cat !== activityFilter) return false;
+    if (!q) return true;
+    const hay = [it.label, resolveEventSummary(it), it.nodeId, it.experimentId, it.serviceId, it.studyId, it.actor, it.type].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+}
+
 function renderActivityTimeline() {
   if (!ui.eventsTimeline) return;
   updateActivityCounts();
-  const visible = activityFilter === "all" ? activityItems : activityItems.filter((it) => it.cat === activityFilter);
+  if (ui.activityHistogram) {
+    const hHtml = typeof renderActivityDensityHistogramSvg === "function" ? renderActivityDensityHistogramSvg(activityItems) : "";
+    if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.activityHistogram, hHtml);
+    else ui.activityHistogram.innerHTML = hHtml;
+  }
+  const visible = _filteredActivityItems();
   if (!visible.length) {
-    ui.eventsTimeline.innerHTML = '<p class="empty-note">' + (activityItems.length ? "当前筛选类别暂无事件。" : "等待控制面推送事件。") + '</p>';
+    const hasFilter = activityItems.length > 0 && (activityFilter !== "all" || Boolean(activitySearchQuery.trim()));
+    ui.eventsTimeline.innerHTML = hasFilter
+      ? '<div class="empty-state"><strong>当前筛选无匹配事件</strong><span>尝试调整分类或关键词。</span><div class="empty-actions"><button type="button" class="btn btn--secondary btn--small" id="btn-reset-activity-filter">清空筛选条件</button></div></div>'
+      : '<p class="empty-note">' + (activityItems.length ? "当前筛选类别暂无事件。" : "等待控制面推送事件。") + '</p>';
+    const rb = $("btn-reset-activity-filter");
+    if (rb) rb.addEventListener("click", () => {
+      activityFilter = "all"; activitySearchQuery = "";
+      if (ui.activitySearch) ui.activitySearch.value = "";
+      renderActivityTimeline();
+    });
     return;
   }
   const liveNodeIds = new Set(state.nodes.map((n) => String(n.node_id)));
@@ -324,6 +405,27 @@ function wireActivityEvents() {
     activityFilter = btn.getAttribute("data-event-filter") || "all";
     renderActivityTimeline();
   });
+  if (ui.activitySearch) {
+    ui.activitySearch.addEventListener("input", () => {
+      activitySearchQuery = ui.activitySearch.value || "";
+      renderActivityTimeline();
+    });
+  }
+  if (ui.btnActivityExportJsonl) {
+    ui.btnActivityExportJsonl.addEventListener("click", () => {
+      if (typeof downloadRedactedActivityFile === "function") downloadRedactedActivityFile(_filteredActivityItems(), "jsonl");
+    });
+  }
+  if (ui.btnActivityExportCsv) {
+    ui.btnActivityExportCsv.addEventListener("click", () => {
+      if (typeof downloadRedactedActivityFile === "function") downloadRedactedActivityFile(_filteredActivityItems(), "csv");
+    });
+  }
+  if (ui.btnActivityReconnectSse) {
+    ui.btnActivityReconnectSse.addEventListener("click", () => {
+      if (typeof connectSSE === "function") void connectSSE();
+    });
+  }
   ui.btnEventsPause.addEventListener("click", () => {
     activityPaused = !activityPaused;
     ui.btnEventsPause.setAttribute("aria-pressed", activityPaused ? "true" : "false");
@@ -354,4 +456,19 @@ function wireActivityEvents() {
       if (state.view === "activity" && activityItems.length) renderActivityTimeline();
     });
   }
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__activityTest = {
+    classifyEvent,
+    resolveEventSummary,
+    pushActivityEvent,
+    updateActivityCounts,
+    groupActivityEvents,
+    setFilter: (f) => { activityFilter = f; },
+    setSearch: (q) => { activitySearchQuery = q; },
+    getItems: () => activityItems,
+    clearItems: () => { activityItems = []; },
+    getFiltered: _filteredActivityItems,
+  };
 }

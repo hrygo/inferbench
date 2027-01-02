@@ -244,6 +244,7 @@ function renderServices() {
   if (!filtered.length) {
     grid.innerHTML = "";
     empty.hidden = false;
+    if (typeof renderServicesEmptyActions === "function") renderServicesEmptyActions(all.length);
     return;
   }
   empty.hidden = true;
@@ -334,13 +335,14 @@ function renderServices() {
       '<div class="service-card-tags">' +
         '<span class="svc-tag svc-tag--accent">' + esc(topoLabel) + '</span>' +
         (showKindTag ? '<span class="svc-tag">' + esc(kindLabel) + '</span>' : '') +
+        (typeof buildServiceTopologyBadgesHtml === "function" ? buildServiceTopologyBadgesHtml(svc) : '') +
         '<span class="svc-tag" title="隔离策略: ' + esc(policyRaw) + '">' + esc(policyLabel) + '</span>' +
-        leaseHtml + hv.alertTagHtml +
+        (typeof buildServiceLockHtml === "function" ? buildServiceLockHtml(svc) : leaseHtml) + hv.alertTagHtml +
       '</div>' +
       '<dl class="service-card-specs">' +
         '<div class="service-spec-row"><dt>模型</dt><dd>' + modelHtml + '</dd></div>' +
         '<div class="service-spec-row"><dt>入口地址</dt><dd>' + urlHtml + '</dd></div>' +
-        '<div class="service-spec-row service-spec-row--chips"><dt>物理卡归属</dt><dd class="service-attr-list">' + _svcDeviceAttributionHtml(svc) + '</dd></div>' +
+        '<div class="service-spec-row service-spec-row--chips"><dt>物理卡归属</dt><dd class="service-attr-list">' + (typeof buildServiceMemberLinksHtml === "function" ? buildServiceMemberLinksHtml(svc) : _svcDeviceAttributionHtml(svc)) + '</dd></div>' +
         hv.telemetryRowHtml +
       '</dl>' +
       '<footer class="service-card-actions">' +
@@ -348,10 +350,12 @@ function renderServices() {
           iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">以此服务发起压测</span>' +
         '</button>' +
         '<div class="service-card-sub-actions">' +
+          '<button class="btn btn--secondary btn--small" type="button" data-svc-detail="' + esc(sid) + '">详情</button>' +
           '<button class="btn btn--secondary btn--small" type="button" data-svc-study="' + esc(sid) + '">发起对照</button>' +
-          '<button class="btn btn--secondary btn--small" type="button" data-svc-flush-cache="' + esc(sid) + '">清理缓存</button>' +
           editBtn +
           actionBtn +
+          '<span class="svc-action-sep" aria-hidden="true"></span>' +
+          '<button class="btn btn--ghost btn--small" type="button" data-svc-flush-cache="' + esc(sid) + '">清理缓存</button>' +
         '</div>' +
       '</footer>' +
     '</article>';
@@ -673,6 +677,7 @@ async function confirmDeleteService() {
 }
 
 function wireServicesEvents() {
+  if (typeof wireServiceDetailAndFlushDialogs === "function") wireServiceDetailAndFlushDialogs();
   const syncBtn = _svcEl("btn-sync-services");
   if (syncBtn) syncBtn.addEventListener("click", () => { void handleSyncServices(); });
   const addBtn = _svcEl("btn-open-add-service");
@@ -728,33 +733,33 @@ function wireServicesEvents() {
         launchComposeFromService(compBtn.getAttribute("data-svc-compose"));
         return;
       }
+      const detBtn = el.closest("[data-svc-detail]");
+      if (detBtn && typeof openServiceDetailDrawer === "function") {
+        openServiceDetailDrawer(detBtn.getAttribute("data-svc-detail"));
+        return;
+      }
+      const jmpNode = el.closest("[data-svc-jump-node]");
+      if (jmpNode) {
+        const nid = String(jmpNode.getAttribute("data-svc-jump-node") || "");
+        if (typeof setActiveHandoff === "function") setActiveHandoff("nodes", { from: "services", node_id: nid });
+        if (typeof highlightNode === "function") highlightNode(nid);
+        return;
+      }
+      const lockJmp = el.closest("[data-svc-lock-jump]");
+      if (lockJmp) {
+        const rid = String(lockJmp.getAttribute("data-svc-lock-jump") || "");
+        const nid = String(lockJmp.getAttribute("data-svc-lock-node") || "");
+        if (rid && typeof loadExperimentDetail === "function") { void loadExperimentDetail(rid); return; }
+        if (nid && typeof highlightNode === "function") {
+          if (typeof setActiveHandoff === "function") setActiveHandoff("nodes", { from: "services", node_id: nid });
+          highlightNode(nid);
+        }
+        return;
+      }
       const flushBtn = el.closest("[data-svc-flush-cache]");
       if (flushBtn) {
         const sid = String(flushBtn.getAttribute("data-svc-flush-cache") || "").trim();
-        if (!sid) return;
-        const svcObj = (SVC_STATE.items || []).find((s) => String(s.service_id) === sid);
-        const loadMode = svcObj && String(svcObj.target_kind || "") === "gateway" ? "remote" : "local_agent";
-        flushBtn.disabled = true;
-        flushBtn.textContent = "清理中…";
-        fetchJson("/v1/services/" + encodeURIComponent(sid) + "/flush-cache", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Actor": "human" },
-          body: JSON.stringify({ load_mode: loadMode, verify_metrics: true, cooldown_sec: 0 }),
-        })
-          .then((res) => {
-            const st = String((res && res.status) || "ok");
-            const eps = Number((res && res.endpoint_count) || 0);
-            if (st === "ok") showToast("服务 " + sid + " 缓存已清空（" + eps + " 端点）", "ok");
-            else if (st === "unsupported") showToast("服务 " + sid + " 引擎暂不支持在线清缓存（已降级）", "warn");
-            else showToast("服务 " + sid + " 缓存清理未完全通过（status=" + st + "）", "error");
-          })
-          .catch((err) => showToast("清理缓存失败：" + friendlyError(err), "error"))
-          .finally(() => {
-            if (flushBtn.isConnected) {
-              flushBtn.disabled = false;
-              flushBtn.textContent = "清理缓存";
-            }
-          });
+        if (sid && typeof openServiceFlushDialog === "function") openServiceFlushDialog(sid);
         return;
       }
       const editBtn = el.closest("[data-svc-edit]");

@@ -47,6 +47,8 @@ let topoSubView = "graph"; // graph | nodes | changes
 let topoModelFilter = "all";
 let topoArchFilter = "all"; // all | pd | router | standalone
 let topoSearchQuery = "";
+let topoChangeTypeFilter = "all";
+let topoChangeWindowFilter = "all";
 let topoSelectedInstanceId = "";
 let topoRefreshBusy = false;
 let topoLoadError = "";
@@ -55,6 +57,11 @@ function initTopologyUi() {
   ui.topoSummary = $("topo-summary");
   ui.topoClusterTabs = $("topo-cluster-tabs");
   ui.topoModeTabs = $("topo-mode-tabs");
+  ui.topoGraphControls = $("topo-graph-controls");
+  ui.topoChangesControls = $("topo-changes-controls");
+  ui.topoChangeTypeFilter = $("topo-change-type-filter");
+  ui.topoChangeWindowFilter = $("topo-change-window-filter");
+  ui.topoChangesMeta = $("topo-changes-meta");
   ui.topoSearch = $("topo-search");
   ui.topoArchSelect = $("topo-arch-filter");
   ui.topoFilterMeta = $("topo-filter-meta");
@@ -122,10 +129,13 @@ function renderTopoSummary() {
     ["Metrics 端点", s.metrics_endpoint_count || 0, (s.exporter_count || 0) + " Exporter"],
     [freshKpiLabel, freshKpiVal, freshKpiSub]
   ];
-  ui.topoSummary.innerHTML = cells.map(([label, val, sub]) => {
+  ui.topoSummary.innerHTML = cells.map(([label, val, sub], idx) => {
     let kpiCls = "";
     if (staleCount > 0 && label === "过期 / 未探测") kpiCls = (nodeTotal > 0 && staleCount >= Math.ceil(nodeTotal / 2)) ? " is-danger" : " is-warn";
     else if (agingCount > 0 && label === "老化节点") kpiCls = " is-warn";
+    if (idx === 5 && (staleCount > 0 || agingCount > 0)) {
+      return '<button type="button" class="topo-kpi topo-kpi--btn' + kpiCls + '" data-topo-jump-aging="1" title="点击跳转到节点与容器页签重探"><span>' + esc(label) + '</span><strong class="tabular">' + esc(val) + '</strong><small>' + esc(sub) + '</small></button>';
+    }
     return '<div class="topo-kpi' + kpiCls + '"><span>' + esc(label) + '</span><strong class="tabular">' + esc(val) + '</strong><small>' + esc(sub) + '</small></div>';
   }).join("");
 }
@@ -349,7 +359,7 @@ function renderTopoInspector() {
   const lgHtml = lgEps.map((ep) =>
     '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--running">发压</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
     '<div class="topo-ep-btns topo-ep-btns--pair">' +
-      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc(modelTitle) + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入新建实验</button>' +
+      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc(modelTitle) + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入单次压测</button>' +
       '<button class="btn btn--secondary btn--small" type="button" data-topo-study-node="' + esc(inst.node_id) + '" data-topo-study-url="' + esc(ep.url) + '">发起对照</button>' +
       '<button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
     '</div></div>'
@@ -381,26 +391,45 @@ function renderTopoInspector() {
 function renderTopoSubpanel() {
   if (!ui.topoSubpanel) return;
   if (topoSubView === "nodes") {
-    const nodes = (topoData && Array.isArray(topoData.nodes)) ? topoData.nodes : [];
+    const rawNodes = (topoData && Array.isArray(topoData.nodes)) ? topoData.nodes : [];
     const containers = (topoData && Array.isArray(topoData.containers)) ? topoData.containers : [];
-    ui.topoSubpanel.innerHTML = nodes.map((n) => {
+    const allInsts = (topoData && Array.isArray(topoData.instances)) ? topoData.instances : [];
+    const agingNodes = rawNodes.filter((n) => n && (n.freshness === "aging" || n.freshness === "stale"));
+    const admin = typeof isAdmin === "function" ? isAdmin() : true;
+    const agingBanner = agingNodes.length
+      ? '<div class="topo-aging-banner"><span>检测到 <strong>' + esc(agingNodes.length) + '</strong> 台节点拓扑老化/过期：' + esc(agingNodes.slice(0, 4).map((n) => n.node_id).join("、")) + '</span>' +
+        (admin ? '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-aging="1">一键重探老化节点</button>' : '') + '</div>'
+      : "";
+    const q = topoSearchQuery.trim().toLowerCase();
+    const nodes = q ? rawNodes.filter((n) => {
       const cList = containers.filter((c) => c.node_id === n.node_id);
+      const hay = [n.node_id, n.host_ip, cList.map((c) => [c.k8s_pod_name, c.name, c.k8s_namespace, c.image].join(" ")).join(" ")].join(" ").toLowerCase();
+      return hay.includes(q);
+    }) : rawNodes;
+    if (ui.topoFilterMeta) ui.topoFilterMeta.textContent = nodes.length === rawNodes.length ? ("共 " + rawNodes.length + " 节点") : ("显示 " + nodes.length + " / " + rawNodes.length);
+    ui.topoSubpanel.innerHTML = agingBanner + (nodes.map((n) => {
+      const cList = containers.filter((c) => c.node_id === n.node_id);
+      const nodeInsts = allInsts.filter((it) => String(it.node_id || "") === String(n.node_id || ""));
       const hw = n.hardware || {};
       const k8s = n.k8s || {};
+      const stateNode = (typeof state !== "undefined" && Array.isArray(state.nodes)) ? state.nodes.find((x) => String(x.node_id) === String(n.node_id)) : null;
+      const totalCards = Number((stateNode && stateNode.card_count) || hw.card_count || 0);
       const restartTotal = cList.reduce((acc, c) => acc + Number(c.restart_count || 0), 0);
       const cRows = cList.length ? (
         '<details class="topo-node-disclosure"' + (nodes.length <= 2 || restartTotal > 0 ? " open" : "") + '>' +
           '<summary class="topo-group-summary"><span class="topo-group-title">容器工作负载</span><span class="topo-group-meta">' + esc(cList.length) + ' 个容器' + (restartTotal > 0 ? (" · 重启 " + restartTotal + " 次") : "") + '</span></summary>' +
-          '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr><th>容器 / Pod</th><th>命名空间</th><th>运行时</th><th>设备</th><th>重启</th></tr></thead><tbody>' +
+          '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr><th>容器 / Pod</th><th>命名空间</th><th>运行时</th><th>PID / 端口</th><th>物理卡槽</th><th>重启</th></tr></thead><tbody>' +
           cList.map((c) => {
             const rc = Number(c.restart_count || 0);
             const rcHtml = rc >= 5 ? ('<span class="topo-restart-pill is-danger">' + esc(rc) + '</span>') : (rc > 0 ? ('<span class="topo-restart-pill is-warn">' + esc(rc) + '</span>') : esc(rc));
-            return '<tr><td><strong>' + esc(c.k8s_pod_name || c.name) + '</strong><br><small>' + esc(_shorten(c.image, 44)) + '</small></td><td>' + esc(c.k8s_namespace || "—") + '</td><td>' + esc(c.runtime) + '</td><td>' + esc((c.allocated_devices || []).join(", ") || "—") + '</td><td>' + rcHtml + '</td></tr>';
+            const attr = typeof renderContainerGpuSlotBar === "function"
+              ? renderContainerGpuSlotBar(c, nodeInsts, totalCards)
+              : { pidPortHtml: "—", gpuHtml: esc((c.allocated_devices || []).join(", ") || "—") };
+            return '<tr><td><strong>' + esc(c.k8s_pod_name || c.name) + '</strong><br><small>' + esc(_shorten(c.image, 44)) + '</small></td><td>' + esc(c.k8s_namespace || "—") + '</td><td>' + esc(c.runtime) + '</td><td>' + attr.pidPortHtml + '</td><td>' + attr.gpuHtml + '</td><td>' + rcHtml + '</td></tr>';
           }).join("") +
           '</tbody></table></div>' +
         '</details>'
       ) : '<p class="empty-note">未探测到容器工作负载。</p>';
-      const stateNode = (typeof state !== "undefined" && Array.isArray(state.nodes)) ? state.nodes.find((x) => String(x.node_id) === String(n.node_id)) : null;
       const nh = (stateNode && typeof ibEvaluateNodeHealth === "function") ? ibEvaluateNodeHealth(stateNode) : null;
       const ndCls = (nh && nh.level === "danger") || n.freshness === "stale" ? " is-health-danger" : ((nh && nh.level === "warn") || n.freshness === "aging" ? " is-health-warn" : "");
       return '<article class="panel topo-node-detail' + ndCls + '"><div class="topo-cluster-head"><div><h3>' + esc(n.node_id) + ' <span class="badge badge--' + (n.freshness === "fresh" ? "completed" : (n.freshness === "aging" ? "draft" : "offline")) + '">' + esc(FRESH_LABELS[n.freshness] || n.freshness) + '</span></h3>' +
@@ -412,12 +441,27 @@ function renderTopoSubpanel() {
           const subFull = rdmaInfo ? sub.replace("RDMA " + rdmaInfo.text, "RDMA " + rdmaInfo.fullText) : sub;
           return '<p class="topo-cluster-sub" title="' + esc(subFull) + '">' + esc(sub) + '</p></div>';
         })() +
-        (typeof isAdmin === "function" && !isAdmin() ? "" : '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-node="' + esc(n.node_id) + '">重探节点</button>') + '</div>' + cRows + '</article>';
-    }).join("") || '<p class="empty-note">暂无节点数据。</p>';
+        (!admin ? "" : '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-node="' + esc(n.node_id) + '">重探节点</button>') + '</div>' + cRows + '</article>';
+    }).join("") || '<p class="empty-note">暂无匹配节点数据。</p>');
     return;
   }
-  const events = (topoData && Array.isArray(topoData.recent_changes)) ? topoData.recent_changes : [];
-  if (!events.length) { ui.topoSubpanel.innerHTML = '<p class="empty-note">暂无拓扑变更记录。</p>'; return; }
+  const allEvents = (topoData && Array.isArray(topoData.recent_changes)) ? topoData.recent_changes : [];
+  const winMs = topoChangeWindowFilter === "24h" ? 86400000 : (topoChangeWindowFilter === "7d" ? 7 * 86400000 : (topoChangeWindowFilter === "30d" ? 30 * 86400000 : 0));
+  const nowMs = Date.now();
+  const events = allEvents.filter((ev) => {
+    const ct = String((ev && ev.change_type) || "");
+    if (topoChangeTypeFilter === "service" && !ct.startsWith("service")) return false;
+    if (topoChangeTypeFilter === "container" && !ct.startsWith("container")) return false;
+    if (topoChangeTypeFilter === "discovered" && ct !== "topology_discovered") return false;
+    if (winMs > 0) {
+      const t = new Date(ev && ev.ts ? ev.ts : 0).getTime();
+      if (!Number.isNaN(t) && nowMs - t > winMs) return false;
+    }
+    return true;
+  });
+  if (ui.topoChangesMeta) ui.topoChangesMeta.textContent = events.length === allEvents.length ? ("共 " + allEvents.length + " 条") : ("显示 " + events.length + " / " + allEvents.length);
+  if (!events.length) { ui.topoSubpanel.innerHTML = '<p class="empty-note">' + (allEvents.length ? "当前筛选条件下无变更记录。" : "暂无拓扑变更记录。") + '</p>'; return; }
+  const histHtml = typeof renderTopoChangesHistogramSvg === "function" ? renderTopoChangesHistogramSvg(events) : "";
   const renderChange = (ev) =>
     '<article class="ev-card" data-cat="node"><div class="ev-cat-bar"></div><div class="ev-body"><div class="ev-top"><div class="ev-title-group"><span class="ev-type-badge">' + esc(CHANGE_TYPE_LABELS[ev.change_type] || ev.change_type) + '</span><span class="ev-summary">' + esc(ev.summary) + '</span></div><time class="ev-time">' + esc(formatClock(ev.ts)) + '</time></div><div class="ev-meta"><span>节点 ' + esc(ev.node_id) + '</span><span>' + esc(ev.entity_id) + '</span></div></div></article>';
   const byNode = new Map();
@@ -426,7 +470,7 @@ function renderTopoSubpanel() {
     if (!byNode.has(nid)) byNode.set(nid, []);
     byNode.get(nid).push(ev);
   });
-  ui.topoSubpanel.innerHTML = '<div class="topo-change-list">' + Array.from(byNode.entries()).map(([nid, items], gIdx) => {
+  ui.topoSubpanel.innerHTML = histHtml + '<div class="topo-change-list">' + Array.from(byNode.entries()).map(([nid, items], gIdx) => {
     const head = items.slice(0, 6);
     const rest = items.slice(6);
     const more = rest.length
@@ -449,7 +493,11 @@ function renderTopologyView() {
     });
   }
   const showGraph = topoSubView === "graph";
+  const showChanges = topoSubView === "changes";
   if (ui.topoClusterTabs) ui.topoClusterTabs.hidden = !showGraph;
+  if (ui.topoGraphControls) ui.topoGraphControls.hidden = showChanges;
+  if (ui.topoArchSelect) ui.topoArchSelect.hidden = !showGraph;
+  if (ui.topoChangesControls) ui.topoChangesControls.hidden = !showChanges;
   if (ui.topoCanvas) ui.topoCanvas.parentElement.hidden = !showGraph;
   if (ui.topoSubpanel) ui.topoSubpanel.hidden = showGraph;
   if (showGraph) {
@@ -502,8 +550,9 @@ function applyTopologyToCompose(url, nodeId, model, clusterId) {
   if (ui.qpModel && model) ui.qpModel.value = model;
   if (typeof resetFlowForChoiceChange === "function") resetFlowForChoiceChange();
   if (typeof syncJourney === "function") syncJourney();
+  if (typeof setActiveHandoff === "function") setActiveHandoff("compose", { from: "topology", node_id: nodeId || "", model_id: model || "" });
   setView("compose");
-  showToast("已将拓扑入口带入新建实验", "ok");
+  showToast("已将拓扑入口带入单次压测", "ok");
 }
 
 function wireTopologyEvents() {
@@ -529,8 +578,20 @@ function wireTopologyEvents() {
   if (ui.topoSearch) {
     ui.topoSearch.addEventListener("input", () => {
       topoSearchQuery = ui.topoSearch.value || "";
-      renderTopoGraphPanel();
-      renderTopoInspector();
+      if (topoSubView === "graph") { renderTopoGraphPanel(); renderTopoInspector(); }
+      else if (topoSubView === "nodes") { renderTopoSubpanel(); }
+    });
+  }
+  if (ui.topoChangeTypeFilter) {
+    ui.topoChangeTypeFilter.addEventListener("change", () => {
+      topoChangeTypeFilter = ui.topoChangeTypeFilter.value || "all";
+      renderTopoSubpanel();
+    });
+  }
+  if (ui.topoChangeWindowFilter) {
+    ui.topoChangeWindowFilter.addEventListener("change", () => {
+      topoChangeWindowFilter = ui.topoChangeWindowFilter.value || "all";
+      renderTopoSubpanel();
     });
   }
   if (ui.topoArchSelect) {
@@ -565,6 +626,21 @@ function wireTopologyEvents() {
       if (el.closest("[data-topo-open-services]")) { setView("services"); return; }
       const sel = el.closest("[data-topo-select]");
       if (sel) { topoSelectedInstanceId = sel.getAttribute("data-topo-select"); renderTopoGraphPanel(); renderTopoInspector(); return; }
+      if (el.closest("[data-topo-jump-aging]")) { topoSubView = "nodes"; renderTopologyView(); return; }
+      const rfa = el.closest("[data-topo-refresh-aging]");
+      if (rfa) {
+        const list = ((topoData && Array.isArray(topoData.nodes)) ? topoData.nodes : []).filter((n) => n && (n.freshness === "aging" || n.freshness === "stale"));
+        if (!list.length) return;
+        rfa.disabled = true; setBtnLabel(rfa, "重探中…");
+        Promise.allSettled(list.map((n) => fetchJson("/v1/nodes/" + encodeURIComponent(n.node_id) + "/topology/refresh", { method: "POST" })))
+          .then((res) => {
+            const ok = res.filter((x) => x.status === "fulfilled").length;
+            showToast("老化节点重探完成：" + ok + " / " + list.length + " 成功", ok === list.length ? "ok" : "error");
+            return loadGlobalTopology();
+          })
+          .finally(() => { if (rfa.isConnected) { rfa.disabled = false; setBtnLabel(rfa, "一键重探老化节点"); } });
+        return;
+      }
       const rfn = el.closest("[data-topo-refresh-node]");
       if (rfn) {
         const nid = rfn.getAttribute("data-topo-refresh-node");

@@ -236,6 +236,12 @@ function renderSparklineCard(title, valueText, points, opts) {
     threshSvg = '<line class="sparkline-threshold" x1="0" y1="' + ty + '" x2="' + w + '" y2="' + ty + '" />';
   }
   const fmt = o.unit ? ((x) => formatNumber(x, o.decimals !== undefined ? o.decimals : 1) + o.unit) : ((x) => formatNumber(x, 1));
+  const minRaw = Math.min.apply(null, nums);
+  const maxRaw = Math.max.apply(null, nums);
+  const isFlat = Math.abs(maxRaw - minRaw) < 1e-6;
+  const footHtml = isFlat
+    ? '<div class="sparkline-foot sparkline-foot--flat"><span>稳定 ' + esc(fmt(minRaw)) + '</span></div>'
+    : '<div class="sparkline-foot"><span>' + esc(fmt(minRaw)) + '</span><span>' + esc(fmt(maxRaw)) + '</span></div>';
   const gid = "sg_" + sparkKey.replace(/[^a-zA-Z0-9_-]/g, "_");
   return '<div class="sparkline-card" data-tone="' + esc(tone) + '" data-spark-key="' + esc(sparkKey) + '">' +
     '<div class="sparkline-head"><span class="sparkline-title" title="' + esc(title) + '">' + esc(title) + '</span><strong class="sparkline-value" title="' + esc(valueText) + '">' + esc(valueText) + '</strong></div>' +
@@ -249,7 +255,7 @@ function renderSparklineCard(title, valueText, points, opts) {
       '<path class="sparkline-line" d="' + linePath + '" />' +
       '<circle class="sparkline-dot" cx="' + last[0] + '" cy="' + last[1] + '" r="2.6" />' +
     '</svg>' +
-    '<div class="sparkline-foot"><span>' + esc(fmt(Math.min.apply(null, nums))) + '</span><span>' + esc(fmt(Math.max.apply(null, nums))) + '</span></div>' +
+    footHtml +
   '</div>';
 }
 

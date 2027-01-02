@@ -304,3 +304,47 @@ function _observeTopoTrunkAlignment(rootEl) {
   const api = _topoSwimlaneApi();
   if (api) api.observeTrunkAlignment(rootEl);
 }
+
+function renderContainerGpuSlotBar(container, nodeInsts, totalCards) {
+  const c = container || {};
+  const insts = Array.isArray(nodeInsts) ? nodeInsts : [];
+  const rawDevs = Array.isArray(c.allocated_devices) ? c.allocated_devices : [];
+  const podName = String(c.k8s_pod_name || "").trim();
+  const cId = String(c.container_id || "").trim();
+  const matchedInsts = insts.filter((it) => {
+    if (!it) return false;
+    if (podName && String(it.k8s_pod_name || "").trim() === podName) return true;
+    if (cId && String(it.container_id || "").trim() === cId) return true;
+    return false;
+  });
+  const indices = [];
+  const addIdx = (val) => {
+    const m = String(val).match(/\d+/);
+    const n = m ? Number(m[0]) : NaN;
+    if (Number.isInteger(n) && n >= 0 && n < 64 && !indices.includes(n)) indices.push(n);
+  };
+  rawDevs.forEach(addIdx);
+  if (!indices.length) {
+    matchedInsts.forEach((it) => {
+      const fromHelper = _topoDeviceIndices(it);
+      if (fromHelper.length) fromHelper.forEach(addIdx);
+      else (Array.isArray(it.physical_device_indices) ? it.physical_device_indices : (Array.isArray(it.allocated_devices) ? it.allocated_devices : [])).forEach(addIdx);
+    });
+  }
+  indices.sort((a, b) => a - b);
+  const pids = matchedInsts.map((it) => it.pid).filter((v) => v !== undefined && v !== null);
+  const ports = [];
+  matchedInsts.forEach((it) => (Array.isArray(it.listen_ports) ? it.listen_ports : []).forEach((p) => { if (!ports.includes(p)) ports.push(p); }));
+  const pidPortHtml = (pids.length || ports.length)
+    ? '<span class="topo-pid-ports">' + esc([pids.length ? "PID " + pids.slice(0, 2).join(",") : "", ports.length ? ":" + ports.slice(0, 2).join(",:") : ""].filter(Boolean).join(" · ")) + '</span>'
+    : '<span class="field-hint">—</span>';
+  if (!indices.length) return { pidPortHtml, gpuHtml: '<span class="field-hint">—</span>' };
+  const maxSlot = Math.min(16, Math.max(Number(totalCards) || 0, indices[indices.length - 1] + 1, 1));
+  const active = new Set(indices);
+  const slots = Array.from({ length: maxSlot }, (_, i) => '<i class="' + (active.has(i) ? "is-on" : "") + '"></i>').join("");
+  const rangeText = _topoFormatGpuRange(indices) || ("GPU " + indices.join(","));
+  return {
+    pidPortHtml,
+    gpuHtml: '<div class="topo-gpu-mini-wrap" title="' + esc("物理卡槽：[" + indices.join(", ") + "]") + '"><span class="topo-gpu-mini-bar" aria-hidden="true">' + slots + '</span><span class="topo-gpu-mini-lbl">' + esc(rangeText) + '</span></div>',
+  };
+}
