@@ -257,12 +257,9 @@ async function fetchJson(url, options, tokenOverride) {
   }
   if (!resp.ok) {
     if (resp.status === 401 && typeof tokenOverride !== "string") {
-      setToken("");
-      state.connected = false;
-      state.currentRole = "";
-      try {
-        window.dispatchEvent(new CustomEvent("inferbench:auth-expired"));
-      } catch (err) { /* non-browser env */ }
+      const hadToken = Boolean(getToken());
+      setToken(""); state.connected = false; state.currentRole = "";
+      if (hadToken) { try { window.dispatchEvent(new CustomEvent("inferbench:auth-expired")); } catch (err) {} }
     }
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }

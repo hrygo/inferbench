@@ -152,9 +152,23 @@
     ).join("");
   }
 
+  function _hasLockedWinner(study) {
+    if (!study || typeof study !== "object") return false;
+    if (study.selected_winner_arm_id) return true;
+    if (Array.isArray(study.winner_arm_ids) && study.winner_arm_ids.length > 0) return true;
+    if (Array.isArray(study.tracks) && study.tracks.some((t) => Boolean(t && (t.winner_arm_id || t.winner_arm_label)))) return true;
+    return false;
+  }
+
+  function _isWinnerSelectionClosed(study, st) {
+    if (["PROMOTED", "ROLLED_BACK", "ABORTED", "ARCHIVED"].includes(st)) return true;
+    return st === "COMPLETED" && _hasLockedWinner(study);
+  }
+
   function _renderStudyMoreMenuHtml(study, st, portalReady) {
     const isActive = ["DRAFT", "PREFLIGHT", "RUNNING", "WAITING_GATE", "ANALYZING"].includes(st);
     const isTerminal = ["COMPLETED", "PROMOTED", "ABORTED", "ROLLED_BACK", "ARCHIVED"].includes(st);
+    const winnerClosed = _isWinnerSelectionClosed(study, st);
     const isMultiTrack = String(study.topology_mode || "") === "multi_track_tournament" || (Array.isArray(study.tracks) && study.tracks.length > 1);
     const item = (attr, val, icon, title, desc, opts) => {
       const o = opts || {};
@@ -173,7 +187,7 @@
     groups.push(["检查与审计", checkItems]);
 
     const evalItems = [];
-    if (isMultiTrack || (st !== "COMPLETED" && st !== "DRAFT")) {
+    if (!winnerClosed && (isMultiTrack || (st !== "COMPLETED" && st !== "DRAFT"))) {
       evalItems.push(item("data-study-modal", "select-winner", "spark", isMultiTrack ? "选定各轨胜出方案" : "选定胜出方案",
         isMultiTrack ? "指定单个探索轨的胜出候选方案" : "确认本轮对比的推荐方案", { disabled: st === "DRAFT" }));
     }
@@ -242,7 +256,14 @@
     else if (st === "PREFLIGHT" || st === "RUNNING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新进度", "", "refresh"), b("danger", "data-study-modal", "abort", "中止实验", "", "stop"));
     else if (st === "WAITING_GATE") btns.push(b("secondary", "data-study-modal", "waiver", "登记差异说明", "", "shield-check"), b("primary", "data-study-focus-gate", "1", "核验并放行", "", "verify"));
     else if (st === "ANALYZING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新状态", "", "refresh"));
-    else if (st === "COMPLETED") btns.push(expBtnHtml, b("secondary", "data-study-modal", "select-winner", "锁定胜出方案", "", "spark"));
+    else if (st === "COMPLETED") {
+      btns.push(expBtnHtml);
+      if (_hasLockedWinner(study)) {
+        btns.push('<span class="status-pill" data-tone="ok">已锁定胜出方案</span>');
+      } else {
+        btns.push(b("secondary", "data-study-modal", "select-winner", "锁定胜出方案", "", "spark"));
+      }
+    }
     else if (st === "PROMOTED") btns.push(expBtnHtml, b("danger", "data-study-modal", "rollback", "撤销发布", "", "refresh"));
     else btns.push(b("secondary", "data-study-direct", "validate", "重新检查配置", "", "verify"), expBtnHtml);
     if (st !== "COMPLETED" && st !== "PROMOTED" && !["FAILED", "ABORTED", "ARCHIVED", "ROLLED_BACK"].includes(st)) btns.push(expBtnHtml);
@@ -401,7 +422,9 @@
           const showRetry = canMutate && !readonlyMirror && ["FAILED", "BLOCKED"].includes(armSt);
           const showSkip = canMutate && !readonlyMirror && ["FAILED", "BLOCKED", "PENDING"].includes(armSt);
           const showPreflight = canMutate && !readonlyMirror && ["PENDING", "BLOCKED", "SWITCHING"].includes(armSt);
-          const showWin = canMutate && !readonlyMirror && armSt === "COMPLETED";
+          const studySt = String(study.status || "").toUpperCase();
+          const winnerClosed = _isWinnerSelectionClosed(study, studySt);
+          const showWin = canMutate && !readonlyMirror && armSt === "COMPLETED" && !winnerClosed && !winner;
           const live = (arm.experiment_id && opts && typeof opts.liveByExp === "function") ? opts.liveByExp(arm.experiment_id) : null;
           let armLiveHtml = "";
           if (!readonlyMirror && (armSt === "PREFLIGHT" || armSt === "EXECUTING")) {
@@ -437,7 +460,7 @@
       return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(formatTrackName(tName)) + '</span>' +
         (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control">决赛轮</span>' : '') +
         (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
-        (canMutate && !readonlyMirror ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">选定胜出方案</button>' : '') +
+        (canMutate && !readonlyMirror && !winner && !_isWinnerSelectionClosed(study, String(study.status || "").toUpperCase()) ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">选定胜出方案</button>' : '') +
         '</div>' + wavesHtml + '</div>';
     }).join("");
   }
@@ -574,9 +597,13 @@
     }).join("");
     const baseLabel = (baseRow && (baseRow.label || baseRow.arm_id)) || activeCard.baseline_arm_id || "—";
     const statTied = activeCard.verdict_detail && Array.isArray(activeCard.verdict_detail.stat_tied) ? activeCard.verdict_detail.stat_tied : [];
-    const finalVLabel = (activeCard.final_verdict === "INCONCLUSIVE" && statTied.length)
-      ? "性能持平（无统计显著差异）"
-      : (STUDY_VERDICT_LABELS[activeCard.final_verdict || "PENDING"] || activeCard.final_verdict);
+    const studyCtx = opts && opts.study ? opts.study : null;
+    const rawFinalV = String(activeCard.final_verdict || "PENDING").toUpperCase();
+    const finalVLabel = (_hasLockedWinner(studyCtx) && (rawFinalV === "INCONCLUSIVE" || rawFinalV === "PENDING"))
+      ? "已锁定胜出方案"
+      : ((rawFinalV === "INCONCLUSIVE" && statTied.length)
+        ? "性能持平（无统计显著差异）"
+        : (STUDY_VERDICT_LABELS[rawFinalV] || activeCard.final_verdict || "—"));
     const ciLabel = STUDY_CI_LABELS[activeCard.ci_status || "not_available"] || activeCard.ci_status;
     const rawWarns = Array.isArray(activeCard.comparability) ? activeCard.comparability : (Array.isArray(activeCard.warnings) ? activeCard.warnings : ((activeCard.verdict_detail && Array.isArray(activeCard.verdict_detail.warnings)) ? activeCard.verdict_detail.warnings : []));
     const coldWarns = rawWarns.filter((w) => w && String(w.code || "") === "COLD_STATE_UNVERIFIED_EXCLUDED");

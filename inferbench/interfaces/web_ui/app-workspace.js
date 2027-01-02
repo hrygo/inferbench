@@ -97,6 +97,23 @@ function resolveInitialView() {
   return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : "overview";
 }
 
+function resetSessionStateForTokenSwitch() {
+  state.nodes = [];
+  state.experiments = [];
+  state.health = null;
+  state.serverBlueprint = null;
+  state.lastDraftId = null;
+  state.activeDetailExpId = "";
+  state.activeDetailStatus = "";
+  if (typeof topoData !== "undefined") topoData = null;
+  if (typeof SVC_STATE !== "undefined" && SVC_STATE && Array.isArray(SVC_STATE.items)) SVC_STATE.items = [];
+  if (typeof eventSource !== "undefined" && eventSource) {
+    try { eventSource.close(); } catch (_e) {}
+    eventSource = null;
+  }
+  if (typeof resetSseCursor === "function") resetSseCursor();
+}
+
 function syncHeaderControls(target) {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
@@ -143,8 +160,13 @@ function setView(viewName, options) {
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
   if (target === "studies" && typeof loadStudies === "function") void loadStudies();
   if (target === "offline" && typeof applyOfflineRouteParams === "function" && !opts.skipOfflineSync) applyOfflineRouteParams();
+  if (typeof renderHandoffBar === "function") renderHandoffBar(target);
   if (!opts.skipHistory) {
-    const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
+    const curRaw = String(window.location.hash || "").replace(/^#/, "");
+    const curQIdx = curRaw.indexOf("?");
+    const curView = curQIdx >= 0 ? curRaw.slice(0, curQIdx) : curRaw;
+    const keepQuery = curView === target && curQIdx >= 0 ? curRaw.slice(curQIdx) : "";
+    const nextUrl = window.location.pathname + window.location.search + "#" + target + keepQuery;
     window.history.replaceState(null, "", nextUrl);
   }
   if (!opts.preserveScroll) window.scrollTo({ top: 0, behavior: "auto" });
@@ -179,10 +201,24 @@ function renderHealthFromState() {
   const mirrorLabel = h.active_mirror_batch
     ? (h.active_mirror_batch.bundle_label || h.active_mirror_batch.batch_id)
     : "待导入镜像";
-  ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
-  setHealthStatusText(isOffline
-    ? ("离线分析 · " + mirrorLabel)
-    : (isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知"))));
+  const hasAlert = nodeCount > 0 && (onlineNodes < nodeCount || state.nodes.some((n) => n.health === "warn" || n.health === "degraded"));
+  let pillCls = "status-pill--ok";
+  let pillTxt = "在线 · " + nodeCount + " 节点";
+  if (isOffline) {
+    pillCls = "status-pill--ok";
+    pillTxt = "离线分析 · " + mirrorLabel;
+  } else if (!isOk) {
+    pillCls = "status-pill--fail";
+    pillTxt = "降级 · " + (h.status || "未知");
+  } else if (nodeCount === 0) {
+    pillCls = "status-pill--warn";
+    pillTxt = "待接入 · 0 节点";
+  } else if (hasAlert) {
+    pillCls = "status-pill--warn";
+    pillTxt = "在线 · " + onlineNodes + "/" + nodeCount + " 节点 · 告警";
+  }
+  ui.healthPill.className = "status-pill " + pillCls;
+  setHealthStatusText(pillTxt);
   if (isOffline) {
     syncSidebarRuntime("offline", "离线镜像模式", mirrorLabel);
   } else if (isOk) {
@@ -509,6 +545,9 @@ async function attemptConnect(rawToken, auto) {
       fetchJson("/v1/me", {}, token).catch(() => null),
       fetchJson("/v1/experiments", {}, token).catch(() => [])
     ]);
+    const prevToken = getToken();
+    const tokenChanged = Boolean(state.connected && prevToken && prevToken !== token);
+    if (tokenChanged) resetSessionStateForTokenSwitch();
     setToken(token);
     state.connected = true;
     state.health = health;
@@ -519,18 +558,22 @@ async function attemptConnect(rawToken, auto) {
     ui.btnRefresh.disabled = false;
     ui.btnConnectBack.hidden = true;
     if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot is-ok";
-    const rawHashView = String(window.location.hash || "").replace(/^#/, "").split("?")[0];
-    const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, rawHashView);
+    const rawHashStr = String(window.location.hash || "").replace(/^#/, "").trim();
+    const parsedRoute = typeof parseHashRoute === "function" ? parseHashRoute(window.location.hash) : { view: rawHashStr.split("?")[0], params: {} };
+    const rawHashView = parsedRoute.view;
+    const hasHash = Boolean(rawHashStr) && Object.prototype.hasOwnProperty.call(VIEW_META, rawHashView);
     const isOfflineMode = String((health && health.runtime_mode) || "online").toLowerCase() === "offline";
     let offlineLandingTab = "";
-    if (!hasHash) {
-      if (isOfflineMode) {
+    if (isOfflineMode) {
+      if (!hasHash || rawHashView !== "offline") {
         state.view = "offline";
         offlineLandingTab = health && health.active_mirror_batch ? "history" : "import";
-      } else if (!auto) {
-        const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
-        state.view = hasOnline || !(typeof isAdmin === "function" && isAdmin()) ? "overview" : "nodes";
       }
+    } else if (!hasHash && !auto) {
+      state.view = "overview";
+    }
+    if (hasHash && parsedRoute.params && typeof setActiveHandoff === "function") {
+      setActiveHandoff(rawHashView, parsedRoute.params);
     }
     renderAll();
     if (offlineLandingTab && typeof navigateToOffline === "function") {
@@ -544,6 +587,8 @@ async function attemptConnect(rawToken, auto) {
     delete document.documentElement.dataset.boot;
     if (typeof loadServices === "function") void loadServices();
     if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
+    if (typeof InferBenchStudyScoring !== "undefined" && typeof InferBenchStudyScoring.ensurePresetsLoaded === "function") void InferBenchStudyScoring.ensurePresetsLoaded();
+    if (typeof loadRecentLocalExportsForStage === "function") void loadRecentLocalExportsForStage();
     void loadAtomCatalog();
     if (typeof applyHashDeepLink === "function" && hasHash) applyHashDeepLink();
     if (typeof initPlatformUpgradeMonitor === "function") void initPlatformUpgradeMonitor();
@@ -639,90 +684,8 @@ function wireWorkspaceEvents() {
   ui.btnActivityConnect.addEventListener("click", openConnectScreen);
   ui.btnConnectBack.addEventListener("click", () => { document.body.classList.remove("is-connect-view"); ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
   ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
-  ui.healthPill.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
-  const hideSidebarTooltip = () => {
-    if (!ui.sidebarTooltip) return;
-    ui.sidebarTooltip.classList.remove("is-visible");
-    ui.sidebarTooltip.hidden = true;
-  };
-  const showSidebarTooltip = (el) => {
-    if (!ui.sidebarTooltip || document.documentElement.dataset.sidebar !== "collapsed") return;
-    const text = el.getAttribute("data-tooltip");
-    if (!text) return;
-    const badge = el.querySelector(".nav-badge:not([hidden])");
-    const meta = badge && badge.textContent ? badge.textContent.trim() : "";
-    ui.sidebarTooltip.textContent = "";
-    const labelNode = document.createElement("span");
-    labelNode.textContent = text;
-    ui.sidebarTooltip.appendChild(labelNode);
-    if (meta) {
-      const metaNode = document.createElement("span");
-      metaNode.className = "sidebar-tooltip-meta";
-      metaNode.textContent = meta;
-      ui.sidebarTooltip.appendChild(metaNode);
-    }
-    const rect = el.getBoundingClientRect();
-    ui.sidebarTooltip.style.top = Math.round(rect.top + rect.height / 2) + "px";
-    ui.sidebarTooltip.hidden = false;
-    window.requestAnimationFrame(() => {
-      if (ui.sidebarTooltip && !ui.sidebarTooltip.hidden) ui.sidebarTooltip.classList.add("is-visible");
-    });
-  };
-
-  if (ui.btnSidebarToggle) {
-    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
-    const shortcutHint = isMac ? "⌘B" : "Ctrl+B";
-    const syncSidebarToggle = (collapsed) => {
-      document.documentElement.dataset.sidebar = collapsed ? "collapsed" : "expanded";
-      ui.btnSidebarToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
-      const label = collapsed ? "展开左侧菜单" : "收起左侧菜单";
-      ui.btnSidebarToggle.setAttribute("aria-label", label);
-      ui.btnSidebarToggle.title = label + " (" + shortcutHint + ")";
-      if (!collapsed) hideSidebarTooltip();
-    };
-    const toggleSidebar = () => {
-      const next = document.documentElement.dataset.sidebar !== "collapsed";
-      syncSidebarToggle(next);
-      try { window.localStorage.setItem("inferbench.sidebarCollapsed", next ? "1" : "0"); } catch (_e) {}
-    };
-    let savedCollapsed = false;
-    try { savedCollapsed = window.localStorage.getItem("inferbench.sidebarCollapsed") === "1"; } catch (_e) {}
-    syncSidebarToggle(savedCollapsed);
-    ui.btnSidebarToggle.addEventListener("click", toggleSidebar);
-    document.addEventListener("keydown", (ev) => {
-      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== "b") return;
-      const t = ev.target;
-      if (t instanceof Element && (t.matches("input, textarea, select") || t.isContentEditable)) return;
-      if (!state.connected) return;
-      ev.preventDefault();
-      toggleSidebar();
-    });
-  }
-
-  if (ui.sidebarRuntimeCard) {
-    ui.sidebarRuntimeCard.addEventListener("click", () => {
-      if (!state.connected) { openConnectScreen(); return; }
-      const mode = ui.sidebarRuntimeCard.dataset.mode;
-      setView(mode === "offline" ? "offline" : "activity");
-    });
-  }
-
-  const sidebarRoot = document.querySelector(".sidebar");
-  if (sidebarRoot) {
-    sidebarRoot.addEventListener("mouseover", (ev) => {
-      const target = ev.target instanceof Element ? ev.target.closest("[data-tooltip]") : null;
-      if (target) showSidebarTooltip(target);
-      else hideSidebarTooltip();
-    });
-    sidebarRoot.addEventListener("mouseleave", hideSidebarTooltip);
-    sidebarRoot.addEventListener("focusin", (ev) => {
-      const target = ev.target instanceof Element ? ev.target.closest("[data-tooltip]") : null;
-      if (target) showSidebarTooltip(target);
-    });
-    sidebarRoot.addEventListener("focusout", hideSidebarTooltip);
-    const sidebarScroll = sidebarRoot.querySelector(".sidebar-scroll");
-    if (sidebarScroll) sidebarScroll.addEventListener("scroll", hideSidebarTooltip, { passive: true });
-  }
+  ui.healthPill.addEventListener("click", () => { if (state.connected) setView(state.nodes.length === 0 ? "nodes" : "activity"); else openConnectScreen(); });
+  if (typeof wireSidebarCollapseAndTooltip === "function") wireSidebarCollapseAndTooltip();
 
   if (ui.sidebarNav) {
     ui.sidebarNav.addEventListener("keydown", (ev) => {

@@ -172,6 +172,7 @@
 
   async function ensurePresetsLoaded() {
     if (_state.presetsLoaded || typeof fetchJson !== "function") return _state.presets;
+    if (typeof getToken === "function" && !getToken()) return _state.presets;
     try {
       const res = await fetchJson("/v1/scoring-presets");
       if (res && Array.isArray(res.presets) && res.presets.length) {
@@ -544,7 +545,7 @@
     const view = _byId("view-studies");
     if (view && !view.dataset.scV2Wired) {
       view.dataset.scV2Wired = "1";
-      ensurePresetsLoaded();
+      if (typeof getToken === "function" && getToken()) ensurePresetsLoaded();
       view.addEventListener("click", (e) => {
         if (e.target.closest("[data-sc-toggle-sandbox]")) {
           _state.sandboxOpen = !_state.sandboxOpen;

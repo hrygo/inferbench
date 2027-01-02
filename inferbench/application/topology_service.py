@@ -754,6 +754,15 @@ class TopologyService:
             1 for c in clusters for ep in c.recommended_loadgen_endpoints if ep.get("recommended")
         )
         stale_nodes = sum(1 for n in out_nodes if n["freshness"] in ("stale", "missing"))
+        aging_nodes = sum(1 for n in out_nodes if n["freshness"] == "aging")
+        fresh_nodes = sum(1 for n in out_nodes if n["freshness"] == "fresh")
+        for n in out_nodes:
+            st, fr = str(n.get("status") or "").lower(), str(n.get("freshness") or "missing")
+            n["health"] = "offline" if st != "online" else ("degraded" if fr in ("stale", "missing") else ("warn" if fr == "aging" else "healthy"))
+        nh_map = {n["node_id"]: n["health"] for n in out_nodes}
+        for inst in all_instances:
+            ih = nh_map.get(inst.get("node_id", ""))
+            inst["health"] = "degraded" if ih in ("offline", "degraded") else ("warn" if ih == "warn" else "healthy")
         summary = {
             "node_count": len(out_nodes),
             "cluster_count": len(clusters),
@@ -767,6 +776,8 @@ class TopologyService:
             "recommended_loadgen_count": recommended_count,
             "metrics_endpoint_count": global_metrics_count,
             "stale_node_count": stale_nodes,
+            "aging_node_count": aging_nodes,
+            "fresh_node_count": fresh_nodes,
             "filtered_instance_count": filtered_instance_count,
         }
 

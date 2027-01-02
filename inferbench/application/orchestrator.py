@@ -2933,10 +2933,11 @@ class AutonomousRunUseCase:
         cache_cleanup_records: list[dict[str, Any]] | None = None,
         ignore_acceptance_criteria: bool = False,
     ) -> dict[str, Any]:
-        has_ignored_gate_fail = ignore_acceptance_criteria and any(
+        has_stage_fail = any(
             isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.FAIL.value
             for s in stage_summaries
         )
+        has_ignored_gate_fail = ignore_acceptance_criteria and has_stage_fail
         has_generic_scope = any(
             (isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.WARN.value)
             or (
@@ -2949,7 +2950,7 @@ class AutonomousRunUseCase:
         )
         if aborted:
             overall_verdict = "ABORTED"
-        elif not overall_ok:
+        elif not overall_ok or (has_stage_fail and not ignore_acceptance_criteria):
             overall_verdict = "FAIL"
         elif has_generic_scope or has_ignored_gate_fail:
             overall_verdict = "WARN"
@@ -2963,6 +2964,7 @@ class AutonomousRunUseCase:
         )
         summary: dict[str, Any] = {
             "overall_verdict": overall_verdict,
+            "ignore_acceptance_criteria": bool(ignore_acceptance_criteria),
             "semantic_scope": "generic" if has_generic_scope else "full",
             "atomic_semantic_passed": (overall_verdict == "PASS"),
             "stage_count": len(stage_summaries),

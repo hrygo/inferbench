@@ -1389,6 +1389,56 @@ class ControlPlaneService:
     def get_global_topology(self) -> dict[str, Any]:
         return self.topology.build_global_topology()
 
+    def _annotate_service_health(
+        self,
+        svc: dict[str, Any],
+        topo_by_node: Mapping[str, Mapping[str, Any]],
+        nodes_by_id: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        from inferbench.application.topology_service import _freshness_state
+
+        members = svc.get("members") or ()
+        member_node_ids = sorted(
+            {
+                str(m.get("node_id") or "").strip()
+                for m in members
+                if isinstance(m, Mapping) and str(m.get("node_id") or "").strip()
+            }
+        )
+        fresh_rank = {"fresh": 0, "aging": 1, "missing": 2, "stale": 3}
+        worst_fresh = "fresh"
+        has_offline = False
+        has_degraded_node = False
+        has_aging_node = False
+        for nid in member_node_ids:
+            node = nodes_by_id.get(nid)
+            node_status = node.status.value if node is not None else "offline"
+            if str(node_status).lower() != "online":
+                has_offline = True
+            rec = topo_by_node.get(nid)
+            if rec and rec.get("snapshot"):
+                nf, _ = _freshness_state(str(rec.get("received_at") or ""), node_status)
+            else:
+                nf = "missing"
+            if fresh_rank.get(nf, 0) > fresh_rank.get(worst_fresh, 0):
+                worst_fresh = nf
+            if nf in ("stale", "missing"):
+                has_degraded_node = True
+            elif nf == "aging":
+                has_aging_node = True
+
+        svc_status = str(svc.get("status") or "").lower()
+        if svc_status in ("stale", "archived") or has_offline or has_degraded_node:
+            health = "degraded"
+        elif has_aging_node:
+            health = "warn"
+        else:
+            health = "healthy"
+        out = dict(svc)
+        out["freshness"] = worst_fresh
+        out["health"] = health
+        return out
+
     def list_services(
         self,
         *,
@@ -1397,15 +1447,21 @@ class ControlPlaneService:
         status: str | None = None,
         node_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        return self.service_registry.list_services(
+        services = self.service_registry.list_services(
             source=source,
             target_kind=target_kind,
             status=status,
             node_id=node_id,
         )
+        topo_by_node = {r["node_id"]: r for r in self.repo.list_node_topologies()}
+        nodes_by_id = {n.node_id: n for n in self.fleet.list_nodes()}
+        return [self._annotate_service_health(svc, topo_by_node, nodes_by_id) for svc in services]
 
     def get_service(self, service_id: str) -> dict[str, Any]:
-        return self.service_registry.get_service(service_id)
+        svc = self.service_registry.get_service(service_id)
+        topo_by_node = {r["node_id"]: r for r in self.repo.list_node_topologies()}
+        nodes_by_id = {n.node_id: n for n in self.fleet.list_nodes()}
+        return self._annotate_service_health(svc, topo_by_node, nodes_by_id)
 
     def create_service(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         res = self.service_registry.create_service(payload)
@@ -1995,7 +2051,10 @@ class ControlPlaneService:
             return dict(rec)
 
     def list_nodes(self) -> list[dict[str, Any]]:
+        from inferbench.application.topology_service import _freshness_state
+
         snaps = {s["node_id"]: s for s in self.telemetry_store.list_node_snapshots()}
+        topo_by_node = {r["node_id"]: r for r in self.repo.list_node_topologies()}
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.repo.purge_expired_leases(now_iso)
         self.service_repo.purge_expired_lease_scopes(now_iso)
@@ -2009,6 +2068,8 @@ class ControlPlaneService:
                 d["active_lease"] = lease.to_dict()
                 d["lease_holder"] = lease.owner_name or lease.holder
                 d["lease_expires_at"] = lease.expires_at
+                d["lock_state"] = "exclusive"
+                d["lock_holder"] = d["lease_holder"]
                 active_run_id = lease.run_id
             elif scopes:
                 d["active_lease"] = scopes[0].to_dict()
@@ -2016,11 +2077,16 @@ class ControlPlaneService:
                     sorted({sc.owner_name or sc.holder or "unknown" for sc in scopes})
                 )
                 d["lease_expires_at"] = max(sc.expires_at for sc in scopes)
+                has_excl = any(sc.device_scope is None for sc in scopes)
+                d["lock_state"] = "exclusive" if has_excl else "scoped"
+                d["lock_holder"] = d["lease_holder"]
                 active_run_id = scopes[0].run_id
             else:
                 d["active_lease"] = None
                 d["lease_holder"] = ""
                 d["lease_expires_at"] = ""
+                d["lock_state"] = "idle"
+                d["lock_holder"] = ""
                 active_run_id = ""
             plan_targets = self.repo.list_plan_targets(node_id=n.node_id)
             d["plan_reservations"] = plan_targets
@@ -2035,6 +2101,26 @@ class ControlPlaneService:
                 )
             else:
                 d["telemetry_summary"] = None
+            topo_rec = topo_by_node.get(n.node_id)
+            if topo_rec and topo_rec.get("snapshot"):
+                freshness, age_sec = _freshness_state(str(topo_rec.get("received_at") or ""), n.status.value)
+            else:
+                freshness, age_sec = "missing", None
+            d["freshness"] = freshness
+            d["age_sec"] = age_sec
+            hbm_peak = None
+            if isinstance(d["telemetry_summary"], dict):
+                raw_hbm = d["telemetry_summary"].get("hbm_peak_pct")
+                if isinstance(raw_hbm, (int, float)) and not isinstance(raw_hbm, bool):
+                    hbm_peak = float(raw_hbm)
+            if str(n.status.value).lower() != "online":
+                d["health"] = "offline"
+            elif freshness in ("stale", "missing") or (hbm_peak is not None and hbm_peak >= 92.0):
+                d["health"] = "degraded"
+            elif freshness == "aging" or (hbm_peak is not None and hbm_peak >= 85.0):
+                d["health"] = "warn"
+            else:
+                d["health"] = "healthy"
             out.append(d)
         return out
 
@@ -2554,11 +2640,19 @@ class ControlPlaneService:
                 plan_model = plan.stages[0].model if (plan and plan.stages) else ""
                 item["latest_run_id"] = latest_run.run_id
                 item["model"] = str(summary.get("model") or plan_model or "")
-                item["overall_verdict"] = str(summary.get("overall_verdict") or "")
+                overall_verdict = str(summary.get("overall_verdict") or "")
+                stages_raw = summary.get("stages") if isinstance(summary.get("stages"), list) else []
+                has_stage_fail = any(
+                    isinstance(st, dict) and str(st.get("gate_verdict") or "").upper() == "FAIL"
+                    for st in stages_raw
+                )
+                ignore_criteria = bool(summary.get("ignore_acceptance_criteria"))
+                if has_stage_fail and not ignore_criteria and overall_verdict.upper() != "ABORTED":
+                    overall_verdict = "FAIL"
+                item["overall_verdict"] = overall_verdict
                 item["finished_at"] = str(
                     getattr(latest_run, "ended_at", "") or getattr(exp, "finished_at", "") or getattr(exp, "created_at", "") or ""
                 )
-                stages_raw = summary.get("stages") if isinstance(summary.get("stages"), list) else []
                 stage_names: list[str] = []
                 metrics_preview: dict[str, float] = {}
                 for st in stages_raw:

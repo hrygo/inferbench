@@ -106,19 +106,26 @@ function renderTopoSummary() {
   const clusterSub = hiddenNoise > 0
     ? ("已过滤 " + hiddenNoise + " 项非推理")
     : ((s.router_count || 0) + " 网关");
+  const staleCount = Number(s.stale_node_count || 0);
+  const agingCount = Number(s.aging_node_count || 0);
+  const nodeTotal = Number(s.node_count || 0);
+  const freshKpiLabel = staleCount > 0 ? "过期 / 未探测" : (agingCount > 0 ? "老化节点" : "过期 / 未探测");
+  const freshKpiVal = staleCount > 0 ? staleCount : agingCount;
+  const freshKpiSub = staleCount > 0
+    ? (agingCount > 0 ? ("另有 " + agingCount + " 老化") : "建议重探")
+    : (agingCount > 0 ? "建议刷新" : "全部新鲜");
   const cells = [
     ["推理集群", valid.length, clusterSub],
     ["推理实例", validInstCount || s.instance_count || 0, "P " + (s.prefill_count || 0) + " · D " + (s.decode_count || 0)],
     ["K8s 容器", s.container_count || 0, (s.node_count || 0) + " 节点"],
     ["推荐发压入口", s.recommended_loadgen_count || 0, "北向直达"],
     ["Metrics 端点", s.metrics_endpoint_count || 0, (s.exporter_count || 0) + " Exporter"],
-    ["过期 / 未探测", s.stale_node_count || 0, s.stale_node_count ? "建议重探" : "全部新鲜"]
+    [freshKpiLabel, freshKpiVal, freshKpiSub]
   ];
-  const staleCount = Number(s.stale_node_count || 0);
-  const nodeTotal = Number(s.node_count || 0);
   ui.topoSummary.innerHTML = cells.map(([label, val, sub]) => {
     let kpiCls = "";
-    if (label.includes("过期") && staleCount > 0) kpiCls = (nodeTotal > 0 && staleCount >= Math.ceil(nodeTotal / 2)) ? " is-danger" : " is-warn";
+    if (staleCount > 0 && label === "过期 / 未探测") kpiCls = (nodeTotal > 0 && staleCount >= Math.ceil(nodeTotal / 2)) ? " is-danger" : " is-warn";
+    else if (agingCount > 0 && label === "老化节点") kpiCls = " is-warn";
     return '<div class="topo-kpi' + kpiCls + '"><span>' + esc(label) + '</span><strong class="tabular">' + esc(val) + '</strong><small>' + esc(sub) + '</small></div>';
   }).join("");
 }

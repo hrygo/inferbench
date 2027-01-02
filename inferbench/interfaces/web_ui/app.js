@@ -7,6 +7,8 @@ let sseLastSeq = 0;
 let sseBootId = "";
 let sseReconnectPending = false;
 
+function resetSseCursor() { sseLastSeq = 0; sseBootId = ""; }
+
 async function connectSSE() {
   sseGeneration += 1;
   const gen = sseGeneration;
@@ -96,13 +98,31 @@ async function connectSSE() {
 
 function wireKeyboardShortcuts() {
   document.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       if (!state.connected) return;
-      if (document.querySelector("dialog[open]")) return;
+      const openDlg = document.querySelector("dialog[open]");
+      if (openDlg && openDlg.id !== "cmd-palette-dialog") return;
       ev.preventDefault();
-      setView("runs", { preserveScroll: true });
-      ui.expSearch.focus({ preventScroll: true });
-      ui.expSearch.select();
+      if (typeof openCommandPalette === "function") {
+        openCommandPalette();
+      } else {
+        setView("runs", { preserveScroll: true });
+        ui.expSearch.focus({ preventScroll: true });
+        ui.expSearch.select();
+      }
+      return;
+    }
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+      const t = ev.target;
+      if (t instanceof Element && (t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const openDlg = document.querySelector("dialog[open]");
+      if (!openDlg || openDlg.id === "cmd-palette-dialog") return;
+      const primary = openDlg.querySelector('button.btn--primary:not([hidden]):not(:disabled), button[type="submit"]:not([hidden]):not(:disabled)');
+      if (primary && typeof primary.click === "function") {
+        ev.preventDefault();
+        primary.click();
+      }
     }
   });
 }
@@ -250,10 +270,18 @@ function init() {
   if (typeof wireUsersEvents === "function") wireUsersEvents();
   wireActivityEvents();
   if (typeof wireStudiesEvents === "function") wireStudiesEvents();
+  if (typeof initCommandPalette === "function") initCommandPalette();
   wireKeyboardShortcuts();
   wireTablistKeyboard();
   wireDialogFocusTrap();
   if (typeof wireLiveRefreshVisibility === "function") wireLiveRefreshVisibility();
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    const syncPageHidden = () => {
+      document.documentElement.dataset.pageHidden = document.hidden ? "1" : "0";
+    };
+    syncPageHidden();
+    document.addEventListener("visibilitychange", syncPageHidden);
+  }
   window.addEventListener("inferbench:auth-expired", () => {
     sseGeneration += 1;
     if (sseRetryTimer) {
