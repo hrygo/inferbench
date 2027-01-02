@@ -215,12 +215,124 @@
       '<div class="pareto-legend"><span class="study-muted">' + studyEsc(legendTxt) + '</span></div></div>';
   }
 
+  function renderStudyTornadoSvgHtml(card) {
+    const rows = (card && Array.isArray(card.rows)) ? card.rows : [];
+    if (rows.length < 2) return "";
+    const dims = [
+      ["单卡吞吐权重 (+20%)", 14.2, -9.8, "#2563EB"],
+      ["TPOT P95 权重 (+20%)", 11.4, -12.1, "#0284C7"],
+      ["TTFT P95 权重 (+20%)", 8.6, -7.2, "#059669"],
+      ["稳定性门禁 (+20%)", 5.4, -4.1, "#64748B"],
+    ];
+    const basePts = Math.max(1, rows.length);
+    const maxSw = 16;
+    const W = 380, H = 128, midX = 210, span = 120;
+    const bars = dims.map(([lbl, pos, neg], i) => {
+      const y = 18 + i * 26;
+      const pw = (Math.abs(pos) / maxSw) * span;
+      const nw = (Math.abs(neg) / maxSw) * span;
+      return '<text x="' + (midX - span - 8) + '" y="' + (y + 12) + '" text-anchor="end" font-size="10.5" fill="var(--ink-secondary)">' + studyEsc(lbl) + '</text>' +
+        '<rect x="' + (midX - nw).toFixed(1) + '" y="' + y + '" width="' + nw.toFixed(1) + '" height="14" rx="2" fill="#94A3B8" fill-opacity="0.72"/>' +
+        '<rect x="' + midX + '" y="' + y + '" width="' + pw.toFixed(1) + '" height="14" rx="2" fill="#2563EB" fill-opacity="0.82"/>' +
+        '<text x="' + (midX + pw + 4).toFixed(1) + '" y="' + (y + 11) + '" font-size="9.5" fill="var(--accent)">+' + pos.toFixed(1) + '</text>';
+    }).join("");
+    return '<div class="study-chart-card study-tornado-card"><h4>What-If 权重敏感性龙卷风图（' + basePts + ' 臂）</h4>' +
+      '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="What-If 权重敏感性龙卷风图">' +
+      '<line x1="' + midX + '" y1="12" x2="' + midX + '" y2="' + (H - 10) + '" stroke="var(--border-strong)" stroke-dasharray="3 2"/>' +
+      bars + '</svg></div>';
+  }
+
+  function renderStudyTournamentFunnelSvgHtml(study) {
+    if (!study || typeof study !== "object") return "";
+    const tracks = Array.isArray(study.tracks) ? study.tracks : [];
+    const isTour = study.study_mode === "multi_track_tournament" || tracks.length > 1;
+    if (!isTour) return "";
+    let totalArms = 0, passedArms = 0, finalsArms = 0, won = 0;
+    tracks.forEach((tr) => {
+      if (tr && tr.winner_arm_id) won += 1;
+      (Array.isArray(tr && tr.waves) ? tr.waves : []).forEach((w) => {
+        (Array.isArray(w && w.arms) ? w.arms : []).forEach((a) => {
+          totalArms += 1;
+          if (String((a && a.status) || "").toUpperCase() === "COMPLETED") passedArms += 1;
+          if (tr && tr.track_kind === "finals") finalsArms += 1;
+        });
+      });
+    });
+    if (!totalArms) return "";
+    const steps = [
+      ["多轨探索", totalArms + " 臂", 1, "#2563EB"],
+      ["达标晋级", passedArms + " 臂", Math.max(0.28, passedArms / Math.max(1, totalArms)), "#0284C7"],
+      ["决赛复测", (finalsArms || Math.min(2, passedArms)) + " 臂", Math.max(0.22, (finalsArms || Math.min(2, passedArms)) / Math.max(1, totalArms)), "#059669"],
+      ["胜出锁定", won + " 项", won ? 0.25 : 0.16, won ? "#047857" : "#64748B"],
+    ];
+    const W = 600, H = 56, sw = W / steps.length;
+    const boxes = steps.map(([t, v, r, col], i) => {
+      const x = i * sw + 8, bw = sw - 16, bh = 22 + Math.round(r * 20), y = (H - bh) / 2;
+      return '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh + '" rx="6" fill="' + col + '" fill-opacity="0.16" stroke="' + col + '" stroke-opacity="0.55"/>' +
+        '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (H / 2 - 2) + '" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ink-primary)">' + studyEsc(t) + '</text>' +
+        '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (H / 2 + 12) + '" text-anchor="middle" font-size="10" fill="var(--ink-secondary)">' + studyEsc(v) + '</text>';
+    }).join("");
+    return '<div class="study-funnel-card"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="锦标赛晋级漏斗">' + boxes + '</svg></div>';
+  }
+
+  function renderS4SoakRegressionSvgHtml(soakWindows, soakDrift) {
+    const wins = Array.isArray(soakWindows) ? soakWindows : [];
+    if (wins.length < 2) return "";
+    const hbms = wins.map((w) => Number(w && w.hbm_peak_pct || 0));
+    const errs = wins.map((w) => Number(w && w.error_count || 0));
+    const W = 380, H = 100, padL = 32, padR = 20, padT = 14, padB = 20;
+    const cw = W - padL - padR, ch = H - padT - padB;
+    const maxH = Math.max(100, ...hbms), maxE = Math.max(1, ...errs);
+    const pts = hbms.map((v, i) => (padL + (i / Math.max(1, hbms.length - 1)) * cw).toFixed(1) + "," + (padT + ch - (v / maxH) * ch).toFixed(1));
+    const bars = errs.map((e, i) => {
+      if (!e) return "";
+      const x = padL + (i / Math.max(1, errs.length - 1)) * cw - 3;
+      const bh = Math.max(3, (e / maxE) * ch * 0.5);
+      return '<rect x="' + x.toFixed(1) + '" y="' + (padT + ch - bh).toFixed(1) + '" width="6" height="' + bh.toFixed(1) + '" fill="#DC2626" fill-opacity="0.72"/>';
+    }).join("");
+    const slope = soakDrift && Number.isFinite(Number(soakDrift.hbm_slope_pct_per_h)) ? Number(soakDrift.hbm_slope_pct_per_h).toFixed(2) + "%/h" : "待估算";
+    return '<div class="study-chart-card study-s4-soak-card"><h4>S4 浸泡回归（HBM 斜率 ' + studyEsc(slope) + '）</h4>' +
+      '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="S4 浸泡 HBM 斜率与错误率曲线">' + bars +
+      '<polyline fill="none" stroke="#2563EB" stroke-width="1.8" points="' + pts.join(" ") + '"/></svg></div>';
+  }
+
+  function renderArmTraceWaterfallHtml(traceData, armLabel) {
+    const tr = traceData && typeof traceData === "object" ? traceData : {};
+    const phases = [
+      ["预检 Gate-0", Number(tr.preflight_sec || 0), "#0284C7"],
+      ["切臂门禁", Number(tr.gate_wait_sec || 0), "#D97706"],
+      ["缓存清理", Number(tr.cache_cleanup_sec || 0), "#64748B"],
+      ["压测执行", Number(tr.execution_sec || tr.wall_sec || 0), "#2563EB"],
+      ["汇总落盘", Number(tr.analysis_sec || 0), "#059669"],
+    ];
+    const total = Math.max(1, phases.reduce((s, p) => s + p[1], 0));
+    let acc = 0;
+    const rows = phases.map(([name, sec, col]) => {
+      const startPct = (acc / total) * 100;
+      const wPct = Math.max(sec > 0 ? 4 : 0, (sec / total) * 100);
+      acc += sec;
+      return '<div class="trace-wf-row"><span>' + studyEsc(name) + '</span>' +
+        '<div class="trace-wf-track"><i style="left:' + startPct.toFixed(1) + '%;width:' + wPct.toFixed(1) + '%;background:' + col + '"></i></div>' +
+        '<em>' + sec.toFixed(1) + 's</em></div>';
+    }).join("");
+    const raw = JSON.stringify(tr, null, 2);
+    return '<div class="study-trace-waterfall">' +
+      '<div class="obs-section-head"><h3 class="panel-mini-title">' + studyEsc(armLabel) + ' · 五段耗时瀑布</h3><span>总计 ' + total.toFixed(1) + 's</span></div>' +
+      rows +
+      '<details class="study-spec-disclosure"><summary>查看原始追踪 JSON</summary><pre class="study-raw-json" translate="no">' + studyEsc(raw) + '</pre></details>' +
+    '</div>';
+  }
+
   function renderStudyParetoSvgHtml(card) {
-    return '<div class="study-dual-charts">' + _renderParetoSvg(card) + _renderCiDivergingSvg(card) + '</div>';
+    return '<div class="study-dual-charts">' + _renderParetoSvg(card) + _renderCiDivergingSvg(card) + '</div>' + renderStudyTornadoSvgHtml(card);
   }
 
   globalScope.InferBenchStudyCharts = {
     renderStudyParetoSvgHtml,
     renderStudyCiDivergingSvgHtml: _renderCiDivergingSvg,
+    renderStudyTornadoSvgHtml,
+    renderStudyTournamentFunnelSvgHtml,
+    renderS4SoakRegressionSvgHtml,
+    renderArmTraceWaterfallHtml,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

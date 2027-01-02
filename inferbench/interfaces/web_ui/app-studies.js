@@ -244,6 +244,18 @@ async function inspectArmTrace(arm) {
     const runRows = runs.map((rn) =>
       '<tr><td translate="no">' + studyEsc(rn.run_id) + '</td><td>' + studyEsc(rn.replicate_idx || 1) + '</td><td>' + studyEsc(runKindLabels[rn.run_kind] || rn.run_kind || "主测") + '</td><td>' + studyEsc(studyStatusMeta(rn.status).label) + '</td></tr>'
     ).join("");
+    const trDlg = $("study-trace-dialog");
+    const chartsApi = typeof InferBenchStudyCharts !== "undefined" ? InferBenchStudyCharts : null;
+    if (trDlg && $("study-trace-body")) {
+      if ($("study-trace-title")) $("study-trace-title").textContent = "方案臂诊断追踪 · " + (a.label || arm);
+      if ($("study-trace-meta")) $("study-trace-meta").innerHTML = '<span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span> · <span>' + studyEsc(svcLabel) + '</span>';
+      const wfHtml = (chartsApi && typeof chartsApi.renderArmTraceWaterfallHtml === "function") ? chartsApi.renderArmTraceWaterfallHtml(data, a.label || arm) : "";
+      $("study-trace-body").innerHTML = wfHtml + (pfHtml ? ('<h4 class="study-subhead">最近预检明细</h4>' + pfHtml) : "") + '<h4 class="study-subhead">运行记录 (' + runs.length + ')</h4><div class="study-table-wrap"><table class="study-table"><thead><tr><th>Run ID</th><th>轮次</th><th>类型</th><th>状态</th></tr></thead><tbody>' + (runRows || '<tr><td colspan="4">暂无运行记录</td></tr>') + '</tbody></table></div>';
+      const closeBtn = $("btn-close-study-trace");
+      if (closeBtn && !closeBtn.dataset.wired) { closeBtn.dataset.wired = "1"; closeBtn.addEventListener("click", () => trDlg.close()); }
+      if (!trDlg.open && trDlg.showModal) trDlg.showModal();
+      return;
+    }
     studyUi.pendingAction = null;
     if ($("study-action-title")) $("study-action-title").textContent = "方案臂诊断追踪 · " + (a.label || arm);
     if ($("study-action-desc")) $("study-action-desc").textContent = "结构化查看预检结果、关联压测实验与各轮重复运行记录。";

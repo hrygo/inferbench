@@ -390,6 +390,10 @@ function renderTelemetryCharts(series, fallback) {
   const annotations = Array.isArray(fb.annotations) ? fb.annotations : [];
   const padSec = Number(fb.padSec || 0);
 
+  if (fb.isStaticCompleted && rows.length < 2 && progRows.length < 2 && typeof renderCompletedRunStaticCurvesHtml === "function") {
+    const staticHtml = renderCompletedRunStaticCurvesHtml(stageList, soakWins);
+    if (staticHtml) return staticHtml;
+  }
   if (!rows.length && !progRows.length && soakWins.length < 2 && stageList.length < 2) {
     return '<div class="sparkline-placeholder">' + iconSvg("ic-chart", "ui-icon--sm") + '<span>暂无时序遥测采样点</span></div>';
   }

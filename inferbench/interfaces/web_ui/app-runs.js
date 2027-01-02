@@ -3,6 +3,7 @@
 
 let lastDetailData = null;
 let detailObserveMountKey = "";
+const expandedRunTracks = new Set();
 
 function initRunsUi() {
   ui.expSearch = $("exp-search");
@@ -10,6 +11,7 @@ function initRunsUi() {
   ui.expOriginFilters = $("exp-origin-filters");
   ui.exportStatus = $("export-status");
   ui.expsTbody = $("exps-tbody");
+  ui.ledgerBody = ui.expsTbody;
   ui.ledgerTable = document.querySelector(".ledger-table");
   ui.expEmpty = $("exp-empty");
   ui.ledgerCount = $("ledger-count");
@@ -118,35 +120,16 @@ function liveExperimentNoteText(liveEv) {
 }
 
 function renderExperimentRowHtml(exp) {
-  const expId = String(exp.experiment_id || "");
-  const name = String(exp.name || "未命名实验");
-  const status = String(exp.status || "UNKNOWN");
-  const up = status.toUpperCase();
+  const expId = String(exp.experiment_id || ""), status = String(exp.status || "UNKNOWN"), up = status.toUpperCase();
   const imported = typeof isImportedExperiment === "function" && isImportedExperiment(exp);
   const controllable = !imported && (typeof canControlExperiment === "function" ? canControlExperiment(exp) : true);
-  const actions = [];
-  if (up === "DRAFT" && controllable) {
-    actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
-    actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
-  } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
-    actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
-  } else if (imported || (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING")) {
-    actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
-  }
-  actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
   const liveEv = !imported && (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
-  const liveNoteText = liveExperimentNoteText(liveEv);
-  const liveNote = liveNoteText ? ('<span class="exp-live-note">' + esc(liveNoteText) + '</span>') : "";
-  const originTag = typeof originBadgeHtml === "function" ? originBadgeHtml(exp) : "";
-  const checked = (state.selectedExpIds instanceof Set && state.selectedExpIds.has(expId)) ? " checked" : "";
-  return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-origin="' + (imported ? "imported" : "local") + '" data-row-detail="' + esc(expId) + '">' +
-    '<td class="col-select"><label class="ledger-select-hit"><input type="checkbox" class="ledger-select-cb" data-select-exp="' + esc(expId) + '" aria-label="选择实验 ' + esc(name) + '"' + checked + ' /></label></td>' +
-    '<td><div class="exp-main"><span class="exp-name-row"><span class="exp-name">' + esc(name) + '</span>' + originTag + '</span>' +
-      '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.owner_name ? '<span>' + esc(exp.owner_name) + '</span>' : (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "")) + (Array.isArray(exp.target_nodes) && exp.target_nodes.length ? '<span>目标 ' + esc(exp.target_nodes.join(",")) + '</span>' : "") + liveNote + '</span></div></td>' +
-    '<td>' + expBadge(status) + '</td>' +
-    '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
-    '<td><div class="exp-actions">' + actions.join("") + '</div></td>' +
-  '</tr>';
+  const checked = (state.selectedExperiments instanceof Set && state.selectedExperiments.has(expId)) || (state.selectedExpIds instanceof Set && state.selectedExpIds.has(expId));
+  if (typeof renderRunsLedgerRowHtml === "function") {
+    return renderRunsLedgerRowHtml(exp, { imported, controllable, liveNoteText: liveExperimentNoteText(liveEv), checked, expanded: typeof expandedRunTracks !== "undefined" && expandedRunTracks.has(expId) });
+  }
+  const acts = [(imported || !["DRAFT", "CONFIRMED", "RUNNING"].includes(up)) ? '<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>' : "", '<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>'].join("");
+  return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '"><td class="col-select"><input type="checkbox" class="ledger-select-cb ledger-row-check" data-select-exp="' + esc(expId) + '" data-exp-id="' + esc(expId) + '"' + (checked ? " checked" : "") + ' /></td><td><strong>' + esc(exp.name || expId) + '</strong></td><td>' + expBadge(status) + '</td><td>—</td><td>—</td><td>—</td><td><div class="exp-actions">' + acts + '</div></td></tr>';
 }
 
 function findLedgerRow(expId) {
@@ -226,8 +209,15 @@ function renderLedger() {
 
   const filtered = sortExperiments(state.experiments).filter(experimentMatchesLedgerFilter);
   const visible = filtered.slice(0, state.visibleLimit);
-  ui.expsTbody.innerHTML = visible.map(renderExperimentRowHtml).join("");
+  ui.expsTbody.innerHTML = visible.map((exp) => renderExperimentRowHtml(exp) + (typeof expandedRunTracks !== "undefined" && expandedRunTracks.has(String(exp.experiment_id || "")) && typeof renderInlineFourTrackRowHtml === "function" ? renderInlineFourTrackRowHtml(exp) : "")).join("");
   if (typeof syncLedgerSelectionUi === "function") syncLedgerSelectionUi();
+  const bStudy = $("btn-batch-create-study");
+  if (bStudy && typeof syncRunsBulkBarHtml === "function") {
+    const bulkInfo = syncRunsBulkBarHtml(state.selectedExperiments || state.selectedExpIds, state.experiments);
+    bStudy.hidden = bulkInfo.count === 0;
+    bStudy.disabled = !bulkInfo.canCreateStudy;
+    bStudy.title = bulkInfo.canCreateStudy ? "基于所选已完成实验发起 A/B/N 对照" : "需至少勾选 2 个已完成实验发起对比";
+  }
 
   const total = state.experiments.length;
   const empty = filtered.length === 0;
@@ -433,7 +423,8 @@ function renderDetail(data) {
       : "已启用本次自定义验收阈值";
     lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' class="is-warn"' : "") + '>' + esc(critText) + '</strong></div>';
   }
-  renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error, planStages)) : "");
+  const triageHtml = typeof renderRunFailureTriageHtml === "function" ? renderRunFailureTriageHtml(data) : "";
+  renderDetailSlot(ui.detailInsights, triageHtml + (latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error, planStages)) : ""));
   if (ui.detailEnv) {
     const envHtml = typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "";
     ui.detailEnv.hidden = !envHtml;
@@ -728,7 +719,9 @@ function wireRunsEvents() {
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
   ui.expsTbody.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
-    if (!el || el.closest(".col-select, [data-select-exp]")) return;
+    if (!el || el.closest(".col-select, [data-select-exp], .ledger-row-check")) return;
+    const tkBtn = el.closest("[data-run-toggle-tracks]");
+    if (tkBtn) { const id = tkBtn.getAttribute("data-run-toggle-tracks"); if (expandedRunTracks.has(id)) expandedRunTracks.delete(id); else expandedRunTracks.add(id); renderLedger(); return; }
     const cBtn = el.closest("[data-confirm]");
     if (cBtn) { await runActionTrigger(cBtn, "confirm", cBtn.getAttribute("data-confirm")); return; }
     const aBtn = el.closest("[data-abort]");
@@ -750,6 +743,20 @@ function wireRunsEvents() {
   ui.detailMeta.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-copy-id]") : null;
     if (btn) copyTextWithToast(btn.getAttribute("data-copy-id"), "实验 ID");
+  });
+  ui.detailInsights.addEventListener("click", (ev) => {
+    const dBtn = ev.target instanceof Element ? ev.target.closest("[data-drawer-clone-derate]") : null;
+    if (dBtn && lastDetailData) cloneExperimentToCompose(lastDetailData, { maxConcurrencyCap: Number(dBtn.getAttribute("data-drawer-clone-derate") || 1) });
+  });
+  const bCreateStudy = $("btn-batch-create-study");
+  if (bCreateStudy) bCreateStudy.addEventListener("click", () => {
+    const d = $("create-study-dialog");
+    if (typeof setView === "function") setView("studies");
+    if (d && typeof d.showModal === "function") {
+      if (!d.open) d.showModal();
+      const aggTab = $("study-create-tab-aggregate");
+      if (aggTab) aggTab.click();
+    }
   });
   ui.detailActions.addEventListener("click", (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;

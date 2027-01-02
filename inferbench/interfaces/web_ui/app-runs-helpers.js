@@ -206,7 +206,7 @@ function renderCacheCleanupBar(rec, opts) {
   const badgeText = (coldSt ? (flushSt.toUpperCase() + " / " + coldSt.toUpperCase()) : rawSt.toUpperCase()) + " · " + formatDuration(rec.total_duration_sec);
   const keyAttr = options.stageKey ? (' data-stage-key="' + esc(options.stageKey) + '"') : "";
   return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '"' + keyAttr + '>' +
-    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(headline) + beforeStageHtml + '</strong>' +
+    '<div class="cleanup-bar-head"><strong>' + (typeof iconSvg === "function" ? iconSvg("ic-bolt-clean", "ui-icon--xs") : "") + ' 臂间/阶段间缓存清理 · ' + esc(headline) + beforeStageHtml + '</strong>' +
     '<span class="badge badge--' + esc(tone) + '">' + esc(badgeText) + '</span></div>' +
     '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : ((rec.reason || rec.trigger || "") + reasonBit)) + cd) + '</div>' +
   '</div>';
