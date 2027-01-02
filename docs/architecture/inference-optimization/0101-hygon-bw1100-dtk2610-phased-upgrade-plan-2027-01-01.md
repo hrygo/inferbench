@@ -302,4 +302,4 @@ PY
    - 海光 S0 驱动/固件/`/dev/mkfd` 只读探针与入库审计闭环（`hrygo/inferbench#278`：`inferbench/adapters/collectors/hygon_driver_probe.py`、`inferbench/adapters/analysis/s0_auditor.py`）；
    - [海光 BW1100 部署 `Qwen4-35B-A3B` 最佳投产方案](./0101-qwen4-35b-a3b-bw1100-144gb-best-practice-plan-2027-01-01.md)；
    - [海光 BW1100 部署 `Muse-Glimmer-1.5-30B`（多模态 + DFlash-2）双 DTK 方案与离线包](./0101-muse-glimmer-1.5-30b-bw1100-tp2-multimodal-plan-2027-01-01.md)（`hrygo/inferbench#272`）；
-   - [`DeepSeek-V4.1-Flash-1214` 海光 8×BW1100 部署方案](./1223-deepseek-v4.1-flash-1214-bw1100-deployment-plan-2026-12-23.md)。
+   - [海光 BW1100 部署 `DeepSeek-V4-Flash` 与 `V4.1-Flash` 最佳投产方案与理论性能目标 (`0102`)](./0102-deepseek-v4-and-v4.1-flash-bw1100-best-practice-plan-2027-01-02.md)（含历史基线 [`1223` 部署方案](./1223-deepseek-v4.1-flash-1214-bw1100-deployment-plan-2026-12-23.md)）。

@@ -2300,16 +2300,16 @@
           <div>
             <div class="ev-vcard-top">
               <div>
-                <div class="ev-vcard-title">② DeepSeek-V4.1-Flash 审计与拦截</div>
-                <div class="ev-vcard-sub">718.41GiB 分片核验 &amp; P0-04/P1-09 压测</div>
+                <div class="ev-vcard-title">② DeepSeek-V4.1-Flash 审计与重构</div>
+                <div class="ev-vcard-sub">762.75B / 718.41GiB 分片核验 &amp; P0-04 根因还原</div>
               </div>
-              <span class="tier-badge tier-C">v1拦截 → 重构放行</span>
+              <span class="tier-badge tier-A">B1 主推 / B3 上限</span>
             </div>
           </div>
           <div class="ev-kpi-row">
-            <div class="ev-kpi-cell"><div class="ev-kpi-k">每Token KV</div><div class="ev-kpi-v" style="color:var(--accent-emerald);">~890 B (省4×)</div></div>
-            <div class="ev-kpi-cell"><div class="ev-kpi-k">v1 EP8 HBM峰</div><div class="ev-kpi-v" style="color:var(--accent-rose);">97.15% (越线)</div></div>
-            <div class="ev-kpi-cell"><div class="ev-kpi-k">重构目标 HBM</div><div class="ev-kpi-v" style="color:var(--brand-primary);">≤89%–91%</div></div>
+            <div class="ev-kpi-cell"><div class="ev-kpi-k">CSA2 双口径 KV</div><div class="ev-kpi-v" style="color:var(--accent-emerald);">~890B / 2.25–3.6KiB</div></div>
+            <div class="ev-kpi-cell"><div class="ev-kpi-k">B1 单卡物理权重</div><div class="ev-kpi-v" style="color:var(--brand-primary);">44.35 GiB/卡</div></div>
+            <div class="ev-kpi-cell"><div class="ev-kpi-k">C=64 纯解码稳态</div><div class="ev-kpi-v">1,632 tok/s</div></div>
           </div>
         </div>
 
@@ -2495,10 +2495,10 @@
               <span class="tier-badge tier-A">AA 40.0 全场第一</span>
             </div>
             <ul class="ev-list">
-              <li class="good"><b>分片级几何核验（4× 更省 KV）：</b>本机解包核实 <code>1017-FP8</code> 共 <b>48 个分片、96,087 个张量、<code>718.41 GiB</code></b>：其中 40 层 MoE 主干约 <code>552B</code>，第 <code>00047/00048</code> 分片存放 <code>layers.1.engram.*</code> 与 <code>layers.14.engram.*</code>（FP8 约 <code>196.6 GB</code>），外加 3 层非对称 MTP（<code>compress_ratios</code> 共 43 项）。关键突破在于<b>仅 4 层（<code>kv_source_layer_ids=[2,8,14,20]</code>）写入共享 Latent KV</b>，单 Token KV 仅 <b><code>~890 Bytes</code></b>（仅为 V4-Flash <code>~3,560 B/tok</code> 的 <b>1/4</b>）！</li>
-              <li class="danger"><b>实机 P0-04 拦截记录（整机 FP8/DeepEP EP8 陷阱）：</b>在 8×144GB 压测机上首版 <code>v1 (--deepep-config + TP8/DP8/EP8)</code> 实测单卡 HBM 冲上 <b><code>97.15%</code>（突破 92% P0 红线）</b>，且在 <code>04_prefix_r25..07_prefix_r90</code> 混批场景下 <code>TPOT p95</code> 剧烈恶化 <b><code>+22.4% ~ +310.8%</code></b>（<code>r90</code> 从 <code>68.2ms</code> 劣化至 <b><code>280.0ms</code></b>，<code>c=32</code> 吞吐仅 <code>155.9 tok/s</code>），已被立即冻结拦截。</li>
-              <li class="good"><b>两条合规投产路线（P1-09 &amp; 1223 定案）：</b>① <b>W4A8 + Engram 主机内存卸载路线</b>：采用海光 <code>1214-Channel-INT4-w4a8-engram</code>（GPU 权重降至 ~380GB，~96GB INT4 Engram 经 <code>per_rank</code> + <b>2MiB THP 大页</b>卸载至 512–768Gi 主机内存，关 <code>AITER=0</code> 开 <code>W4A8_MASKED_HIPC=1</code>，海光实测 <code>HumanEval 99% / GSM8K 98%</code>）；② <b>双半机 NUMA 拆分路线</b>：在 8×144GB 上改配 <code>2 × (TP4+DP4+EP4)</code>（<code>chunk=32768, mem=0.80, mrr=16</code>），压低跨 Socket All-to-All，目标 <code>HBM ≤ 91%</code>、<code>r90 TPOT ≤ 70ms</code>、<code>c=32</code> 吞吐提升 <code>≥+40%</code>。</li>
-              <li class="warn"><b>上线必测缺陷护栏：</b>必须专项回归 <code>#34189</code>（DSPARK 并发单字符标识符篡改探针）与 <code>sglang-das#721</code>（强制具名 <code>tool_choice</code> 兼容性），并在网关层限制默认 <code>reasoning_effort</code>（防 AA Max 模式单任务 292K 输出拖垮并发）。</li>
+              <li class="good"><b>分片级精确几何核验（762.75B + CSA2 双口径 KV）：</b>本机解包 <code>var/20261223.zip</code> 核实 <code>1017-FP8</code> 共 <b>48 分片、96,087 张量、<code>718.41 GiB</code></b>：40 层非对称 CED MoE（<b><code>384 专家 Top-6</code></b>，第 2..19 层 Prefill <code>2×</code> 压缩 → <b>8.0B 预填充 / 16.0B 解码</b>）+ 2 层 <code>Engram</code>（<code>196.61B</code>，FP8 含标度 <code>~189.0 GiB</code> / INT4 含标度 <code>~95.3 GiB</code>）+ 3 层非对称 MTP（<b><code>128 专家 Top-3</code></b>，<code>13.59B</code>）+ <b>32 层原生 ViT</b>（<code>0.41B</code>，<code>max_image_tokens=1024</code>）。仅 4 层 <code>[2,8,14,20]</code> 写共享 Latent KV + 8 层 Indexer：上游 FP4 口径 <b><code>~890 B/tok</code></b>，海光 <code>sglang-das</code> 运行时（FP8 K-Cache + Indexer + 3L MTP）保守 <b><code>2.25–3.60 KiB/tok/Rank</code></b>（外加 <code>5%</code> <code>PAGED_MQA_LOGITS</code>）。</li>
+              <li class="danger"><b>实机 P0-04 四根因法医还原（非 HSW 互联缺陷）：</b>原始 <code>v1</code> 启动命令证实，单卡 HBM 冲至 <b><code>97.15%</code></b> 与 <code>r90 TPOT P95</code> 恶化至 <b><code>280.0ms (+310.8%)</code></b>、<code>C=32</code> 仅 <code>155.9 tok/s</code> 源于四项配置错误：① 未卸载 <code>~189 GiB</code> FP8 Engram（GPU 权重 <code>98.60 GiB/卡</code>）；② 传入了 <b><code>--disable-radix-cache</code></b> 令 <code>r90</code> 命中率归零；③ <code>b=5</code> 撞上 <code>bs_decode=32</code>（单 Rank <code>≥6</code> 即退回 Eager）；④ <code>chunk=32768 (4096/rank)</code> 与 <code>DISPATCH=256</code> 失配。机内 <code>HSW 8×8 1-hop</code> 修复后整机 <code>TP8·DP8·EP8</code> 即全局最优。</li>
+              <li class="good"><b>三级分级路线（B1 主推 / B3 精度上限 / B2-Fixed 容灾）：</b>① <b>B1 主推</b>：<code>1×(TP8·DP8·EP8) + W4A8 + 2MiB THP</code>（唯一 GPU 权重 <code>284.99 GiB</code>，含 <code>attn_tp=1</code> 非路由复制 <code>9.97 GiB</code> → 单卡 <b><code>44.35 GiB/卡</code></b> + 主机 THP <code>~95.3 GiB</code>，净 KV <code>530–573 GiB</code>，<code>C=64</code> 纯解码稳态 <b><code>1,632 tok/s</code></b>）；② <b>B3 精度天花板</b>：<code>1214-FP8 + 2MiB THP</code>（单卡 <b><code>75.48 GiB/卡</code></b> + <code>~189 GiB</code> THP，需 <code>768 GiB RAM</code>，净 KV <code>~299 GiB</code> 且零反量化税）；③ <b>B2-Fixed 坏卡容灾</b>：4 卡单 NUMA 降级须锁 <b><code>chunk=8192 (2048/rank), DISPATCH=2048, mem=0.85, mrr=16, b=2</code></b>（废除必崩 DeepEP 且令 THP 翻倍的旧 <code>chunk=32768, mem=0.80</code> 写法）。</li>
+              <li class="warn"><b>6 合 1 Gate-0 必测护栏：</b>上线必过 8-Rank 接受率极差 <code>≤0.80</code>、<code>#34189</code> 并发标识符、<code>1080p</code> 两轮视觉 RadixCache、原生并行 <code>tool_calls ≥ 2</code> + 具名 <code>tool_choice (#721)</code> 与多轮 <code>reasoning_content</code> 回传；容器必挂 <code>/dev/mkfd</code>、禁挂 <code>/opt/dtk</code>、关 <code>AITER=0</code>。</li>
             </ul>
           </div>
         </div>
@@ -2700,16 +2700,16 @@ done
             </thead>
             <tbody>
               <tr>
-                <td><b>DeepSeek-V4-Flash</b><br/><span style="font-size:11px; color:var(--text-muted);">4×144GB 单 NUMA 编码主力</span></td>
+                <td><b>DeepSeek-V4-Flash</b><br/><span style="font-size:11px; color:var(--text-muted);">43L 256E Top-6 编码主力</span></td>
                 <td>旧脚本隐式 <code>DSPARK b=5, bs=16, mrr=100</code>：4K C=16 仅 <code>189.6 tok/s</code>，105K 热 TPOT P95 达 <code>874.8–882.8ms</code>，128K C=4 仅 <code>4.17 tok/s</code></td>
-                <td>低延迟池切 <code>TP4 + b=2, bs=64, mrr=16</code>；高并发大池切 <code>4×DP4 (b=3, chunk=32768, mrr=24)</code> + <code>sglang-router (cache_aware 0.55)</code></td>
-                <td>4K C=16 升至 <b><code>416.2 tok/s (+111.7%)</code></b>；105K TPOT P95 降至 <b><code>65.2ms (-92.5%)</code></b>；128K C=4 达 <b><code>85.89 tok/s (+1959%)</code></b>；DP4 池 KV 扩 <b>3.3× (13.51M)</b></td>
+                <td>现网低延迟池 <b>A1</b> <code>2×TP4 (b=2, bs=64, chunk=4096)</code>；大池 <b>A2</b> <code>2×(DP4+EP4)</code> + 离线加固 Router；<b>DTK 26.10 极限轨 A3</b> <code>1×(DP8+EP8)</code>（单卡权重降至 <code>38.75 GiB</code>）</td>
+                <td>A1 4K C=16 实测 <b><code>416.2 tok/s (+111.7%)</code></b>、105K P95 <b><code>65.2ms (-92.5%)</code></b>；A2 整机 KV <b><code>27.01M (3.33×)</code></b>；<b>A3 理论极限 KV <code>~57.0M (7.02×)</code>、C=64 稳态 <code>1,912 tok/s</code></b></td>
               </tr>
               <tr>
-                <td><b>DeepSeek-V4.1-Flash (1214)</b><br/><span style="font-size:11px; color:var(--text-muted);">8×144GB 准旗舰 Agent</span></td>
-                <td>首版 <code>v1 (DeepEP + TP8/DP8/EP8)</code> 单卡 HBM 飙至 <b><code>97.15%</code></b>，<code>r90</code> 混批 TPOT p95 恶化至 <code>280.0ms (+310.8%)</code>，c=32 吞吐 <code>155.9 tok/s</code></td>
-                <td>冻结 <code>v1</code>；采用海光 <code>INT4-w4a8-engram</code> (<code>per_rank</code> + 2MiB THP 卸载，<code>AITER=0</code>) 或拆分为双半机 <code>2×(TP4+DP4+EP4) (chunk=32768)</code></td>
-                <td>单卡 HBM 压回 <b><code>≤ 89%–91%</code></b> 安全线，混批 <code>r90 TPOT p95 ≤ 70ms</code>，<code>c=32</code> 吞吐提升 <b><code>≥ +40%</code></b>，保留 AA 40.0 与 890B/tok 超省 KV</td>
+                <td><b>DeepSeek-V4.1-Flash (1214)</b><br/><span style="font-size:11px; color:var(--text-muted);">8×144GB 762.75B 旗舰 Agent</span></td>
+                <td>首版 <code>v1</code> 未卸载 <code>189GiB</code> FP8 Engram + <code>--disable-radix-cache</code> + <code>b=5/bs=32</code> 退 Eager：HBM 飙至 <b><code>97.15%</code></b>，<code>r90</code> TPOT P95 <code>280.0ms</code>，<code>C=32</code> 仅 <code>155.9 tok/s</code></td>
+                <td><b>B1 主推</b> <code>1×(TP8·DP8·EP8) W4A8 + 2MiB THP</code>（<code>44.35 GiB/卡</code>, <code>AITER=0</code>, <code>chunk=8192, DISPATCH=2048</code>）；<b>B3 上限</b> <code>FP8+THP</code>（<code>75.48 GiB/卡</code>, <code>768GiB RAM</code>）；4 卡容灾 <b>B2-Fixed</b> 锁 <code>chunk=8192, mem=0.85</code></td>
+                <td>HBM 压回 <b><code>≤ 88%–91%</code></b>，B1 净 KV <b><code>530–573 GiB</code></b>（运行时保守 <code>154–266M tok</code>），<b><code>C=32</code> 纯解码稳态 <code>938.5 tok/s</code>（<code>5.1–6.0× v1</code>）、<code>C=64</code> 达 <code>1,631.8 tok/s</code></b></td>
               </tr>
               <tr>
                 <td><b>GLM-5.3-Flash</b><br/><span style="font-size:11px; color:var(--text-muted);">8×144GB 原生图文视频 MoE</span></td>
@@ -2898,13 +2898,17 @@ sglang serve \
             <button class="btn btn-sm" onclick="copyTextBlock('tplSglRouter')">复制脚本</button>
           </div>
           <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">单机 8 卡拆 2×TP4 或多卡 DP 时前置，将跨 Rank 长文缓存命中率从 ~74% 拉回 ≥90%（转发损耗 &lt;2ms）：</div>
-          <pre class="code-snippet" id="tplSglRouter"># 注意：--worker-urls 必须显式携带 http:// 协议头
-# 纯 TP 多实例去掉 --dp-aware；DP+EP 实例保留 --dp-aware
+          <pre class="code-snippet" id="tplSglRouter"># 注意：① 离线环境必须挂载本地权重并传 --model-path / --tokenizer-path + HF_HUB_OFFLINE=1 (根治 sglang#29764 120s /health 假死)
+# ② --worker-urls 必须显式携带 http:// 协议头；纯 TP 多实例去掉 --dp-aware，DP+EP 实例保留 --dp-aware
 docker run -d --name bw1100-sgl-router \
   --restart unless-stopped --network host \
   --cpus 4 --memory 8g \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  -e http_proxy="" -e https_proxy="" -e HTTP_PROXY="" -e HTTPS_PROXY="" \
+  -v /models_local/active_model:/models/active:ro \
   &lt;SGL_ROUTER_IMAGE&gt; \
   --host 0.0.0.0 --port 8000 \
+  --model-path /models/active --tokenizer-path /models/active \
   --worker-urls "http://127.0.0.1:8001" "http://127.0.0.1:8002" \
   --policy cache_aware \
   --cache-threshold 0.5 \
@@ -3027,23 +3031,23 @@ docker run -d --name bw1100-sgl-router \
         release: "2026-12",
         bwTier: "A",
         bwScore: 96,
-        totalParams: 552.0,
-        totalParamsLabel: "552B (+196.6B Engram)",
+        totalParams: 762.8,
+        totalParamsLabel: "763B (552B MoE + 196.6B Engram + 13.6B MTP + 0.4B ViT)",
         activeParams: 16.0,
         activeParamsLabel: "16.0B 解码 / 8.0B 预填充",
         archType: "MoE",
-        archDetail: "DeepseekV41 架构 (40层MoE 552B + 2层静态Engram表 196.6B + 3层非对称MTP；仅4层写共享Latent KV ~890B/tok)",
+        archDetail: "DeepseekV41 架构 (40层CED MoE 384专家Top-6 + 2层静态Engram 196.61B + 3层MTP 128专家Top-3 + 32层ViT；CSA2 4层KV+8层Indexer，FP4 ~890B / 运行时 2.25–3.60KiB/tok)",
         contextK: 1000,
         bwCtxK: 256,
         contextLabel: "原生 1M (8×144G 生产锁定 262K)",
         modalities: ["text", "image"],
-        paperVram: 380,
-        bwVram: 380,
-        bwWeightFormat: "hygon/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-engram (GPU权重~380GB + ~96GB INT4 Engram主机内存卸载)；另有 Channel-FP8 (~510GB)",
+        paperVram: 355,
+        bwVram: 355,
+        bwWeightFormat: "主推 B1: hygon/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-engram (唯一GPU权重 284.99GiB，DP8+EP8含attn_tp=1非路由复制占 44.35GiB/卡 + 主机2MiB THP ~95.3GiB)；精度天花板 B3: 1214-Channel-FP8 + THP (75.48GiB/卡 + ~189GiB THP，需768GiB RAM)",
         cards144: 8,
-        topo144: "8×144G 整机 TP8·DP8·EP8 + sglang-router (--policy cache_aware --dp-aware) + DSPARK + Engram per_rank 主机卸载",
-        engineStack: "sglang-das 0.5.18-dtk26041-sf_b075-dpskv4 专用镜像 (或 SGLang 1.0 PR #850)",
-        specDecode: "DSPARK (block_size=5→3/2 调优) + DeepEP/DeepGEMM 已验",
+        topo144: "主推 B1: 8×144G 整机 TP8·DP8·EP8 + W4A8 + 2MiB THP (530–573GiB 净KV，C=64稳态 1,632 tok/s) + 离线加固 sglang-router (--dp-aware)；精度上限 B3: FP8+THP；4卡容灾 B2-Fixed (chunk=8192, mem=0.85)",
+        engineStack: "sglang-das 0.5.18-dtk26041-sf_b075-dpskv4 专用镜像 (含 /dev/mkfd + NVMe JIT 缓存；或 SGLang 1.0 PR #850)",
+        specDecode: "DSPARK (3L 128E Top-3；显式锁 b=3/2，严禁回落默认5) + DeepEP/DeepGEMM 已验",
         license: "MIT (最宽松零限制)",
         strictOpen: true,
         aaIndex: 40.0,
@@ -3054,18 +3058,20 @@ docker run -d --name bw1100-sgl-router \
         nonHallucination: 36.0,
         tokenConciseness: 28,
         sourceUrl: "https://artificialanalysis.ai/models/deepseek-v4-1-flash",
-        sourceLabel: "AA v5.1 (40分) & 海光 1214-INT4-w4a8-engram 官方部署规范",
+        sourceLabel: "AA v5.1 (40分) & 0102 v2.0 第一性原理审计定案",
         localEvidence: {
           evTab: "dsv41",
-          badge: "本机 718GiB 分片核验 + v1 压测拦截",
-          metrics: ["FP8母包 718.41GiB (48分片)", "KV仅 ~890 B/tok (省4×)", "v1 EP8 HBM 97.15% 已拦截", "重构目标 HBM ≤89%–91%"],
-          summary: "本机解包核实仅 4 层 [2,8,14,20] 写共享 Latent KV (~890B/tok)；实机压测发现首版 v1 (--deepep-config + TP8/DP8/EP8) 导致 HBM 冲至 97.15% 且 r90 混批 TPOT 恶化 +310.8% (68.2→280ms)，已冻结 v1 并收敛为「INT4-w4a8-engram + 2MiB THP 主机卸载」或「双半机 2×(TP4+DP4+EP4) chunk=32768」两条合规路线。"
+          badge: "762.75B 分片核验 + P0-04 根因还原",
+          metrics: ["唯一GPU权重 284.99GiB (44.35GiB/卡)", "CSA2 KV ~890B / 运行时 2.25–3.6KiB", "v1 4缺陷还原 (非HSW瓶颈)", "B1 C=64 稳态 1,632 tok/s"],
+          summary: "本机解包证实 40L CED (384E Top-6) + 3L MTP (128E Top-3) + 32L ViT + 196.61B Engram；P0-04 原始命令证明 v1 HBM 97.15% 与 r90 TPOT 280ms 源于未卸载 189GiB Engram、--disable-radix-cache、b=5/bs=32 退 Eager 及 chunk/dispatch 失配，而非 HSW 8×8 1-hop 缺陷。定案主推 B1 (TP8·DP8·EP8 W4A8+THP) 与 B3 (FP8+THP 精度上限)，废除会崩 DeepEP 的旧 B2 chunk=32768。"
         },
-        highlight: "单台 8×144GB BW1100 服务器能跑通的最强开源大脑！AA 综合智能高达 40.0（超越全场所有模型），本机分片审计证实仅 4 层写共享 Latent 使每 Token KV 低至 ~890B（较 V4-Flash 再省 4 倍），1214 版原生并行 Tool Calling 让多步 Agent 耗时直降 40%–60%。",
-        pitfall: "本机实测五大红线：① 压测证实直上整机 DeepEP EP8 (v1) 会令 HBM 飙至 97.15% 越线且 r90 混批 TPOT 退化至 280ms，必须采用 INT4-w4a8-engram (THP 主机卸载) 或拆回双半机 2×(TP4+DP4+EP4, chunk=32768, mem=0.80)；② 必须用 sf_b075-dpskv4 专用镜像并关全部 AITER 开关、开 W4A8_MASKED/CONTIGUOUS_HIPC=1；③ Engram per_rank 卸载强依赖 2MiB THP、memlock=-1 与 ≥512–768Gi RAM；④ 必测 #34189 并发标识符探针与 #721 具名 tool_choice；⑤ 控制 reasoning_effort 并挂载企业 RAG。",
-        deployCmd: `# 路线A (推荐整机极限容量): 8×144GB W4A8 + Engram Host Table (2MiB THP) + DSPARK (b=3)
+        highlight: "单台 8×144GB BW1100 综合智能与并行 Agent 绝对榜首（AA 40.0）！剥离 196.61B 静态 Engram 至主机 2MiB THP（侧流异步预取残余延迟 <2ms）后，B1 单卡仅占 44.35GiB（含 attn_tp=1 非路由复制），净 KV 高达 530–573GiB，高并发 C=64 纯解码稳态目标 1,632 tok/s，原生并行 Tool Call 令多步 Agent 耗时直降 40%–60%。",
+        pitfall: "六项核心红线：① 严禁未卸载 Engram 直上 FP8 或开 --disable-radix-cache；② 必须用 sf_b075-dpskv4 专用镜像（挂 /dev/mkfd、禁挂 /opt/dtk、关全部 AITER=0、开 W4A8_MASKED/CONTIGUOUS_HIPC=1）；③ 废除原 2×(TP4+DP4+EP4) chunk=32768 mem=0.80（会致 78.72GiB/卡、双倍 190.6GiB THP OOM 及 8192>2048 DeepEP 崩溃），4 卡容灾 B2-Fixed 必锁 chunk=8192, DISPATCH=2048, mem=0.85；④ 离线 sglang-router 必传 --model-path / --tokenizer-path + HF_HUB_OFFLINE=1 防 #29764 120s 假死；⑤ 必过 6 合 1 Gate-0（#34189、1080p 视觉缓存、并行 Tool Call、#721）；⑥ 知识问答挂载 RAG 补齐 36% 无幻觉短板。",
+        deployCmd: `# 主推 B1: 8×144GiB 整机 TP8·DP8·EP8 + W4A8 + Engram 2MiB THP (单卡物理权重 44.35GiB，净KV 530–573GiB)
+# 容器必挂 --device=/dev/kfd --device=/dev/mkfd --device=/dev/dri，禁挂宿主机 /opt/dtk，挂载 NVMe JIT 缓存
+[[ -f /etc/profile.d/vendor.sh ]] && source /etc/profile.d/vendor.sh
 export PYTHONPATH="/home/sglang/sglang-das/python\${PYTHONPATH:+:\$PYTHONPATH}"
-export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True NCCL_IB_DISABLE=1
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTORCH_HIP_ALLOC_CONF=expandable_segments:True NCCL_IB_DISABLE=1
 export ROCSHMEM_DISABLE_HDP_FLUSH=1 ROCSHMEM_HEAP_SIZE=3173741824 ROCSHMEM_GDA_NUM_QPS_DEFAULT_CTX=288
 export SGLANG_DEEPEP_NUM_MAX_DISPATCH_TOKENS_PER_RANK=2048
 export SGLANG_USE_AITER=0 SGLANG_ROCM_USE_AITER_MOE=0 HSA_USERPTR_FOR_PAGED_MEM=0
@@ -3075,8 +3081,7 @@ export SGLANG_USE_LIGHTOP=1 SGLANG_USE_LIGHTOP_GROUP_FP8_QUANT=1 SGLANG_DSV4_SPL
 export SGLANG_OPT_FLASHMLA_SPARSE_PREFILL=1 LIGHTOP_PREFILL_SPARSE_PREP_FUSION=3
 export SGLANG_USE_W4A8_MASKED_HIPC=1 SGLANG_USE_W4A8_CONTIGUOUS_HIPC=1
 
-sglang serve --model-path /models/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-engram \\
-  --served-model-name deepseek-v4.1-flash-1214 \\
+sglang serve --model-path /models/dsv41 --served-model-name deepseek-v4.1-flash-1214 \\
   --tp-size 8 --dp-size 8 --ep-size 8 --enable-dp-attention --enable-dp-lm-head \\
   --port 8001 --trust-remote-code --context-length 262144 --chunked-prefill-size 8192 \\
   --mem-fraction-static 0.89 --max-running-requests 64 --cuda-graph-max-bs-decode 64 \\
@@ -3084,13 +3089,14 @@ sglang serve --model-path /models/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-eng
   --deepep-mode auto --speculative-algorithm DSPARK --speculative-dspark-block-size 3 \\
   --speculative-moe-a2a-backend deepep --speculative-moe-runner-backend deep_gemm \\
   --reasoning-parser auto --tool-call-parser auto --enable-metrics --enable-cache-report
-# 同机前置 sglang-router: --port 8000 --worker-urls "http://127.0.0.1:8001" --policy cache_aware --dp-aware
-# 路线B (防整机EP8尾延迟劣化重构): 双半机 NUMA 隔离 2×(TP4+DP4+EP4), --chunked-prefill-size 32768 --mem-fraction-static 0.80 --max-running-requests 16`
+# 离线加固 Router: HF_HUB_OFFLINE=1 --model-path /models/dsv41 --tokenizer-path /models/dsv41 --worker-urls "http://127.0.0.1:8001" --policy cache_aware --dp-aware
+# 精度上限 B3 (需768GiB RAM): 换 1214-Channel-FP8 (75.48GiB/卡 + ~189GiB THP), W4A8_HIPC=0, mem=0.85, b=2
+# 4卡坏卡容灾 B2-Fixed: TP4·DP4·EP4, --chunked-prefill-size 8192 (严禁32768!), DISPATCH=2048, mem=0.85, mrr=16, b=2`
       },
       {
         id: "deepseek-v4-flash",
         name: "DeepSeek-V4-Flash",
-        alias: "0731 现网主力 · 单 NUMA 4×144G 成熟编码基座",
+        alias: "0731 现网主力 · 43L 256E Top-6 成熟编码基座",
         vendor: "DeepSeek",
         release: "2026-07",
         bwTier: "A",
@@ -3098,19 +3104,19 @@ sglang serve --model-path /models/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-eng
         totalParams: 284.0,
         totalParamsLabel: "284B",
         activeParams: 13.0,
-        activeParamsLabel: "13.0B (4.6% · MLA ~3560B/tok)",
+        activeParamsLabel: "13.0B (4.6% · MLA ~3560B/tok · 实测 9.0KiB/Rank)",
         archType: "MoE",
-        archDetail: "DeepSeek-V4 MLA 高稀疏 MoE (284B 总参 / 13B 激活，内置同源 DSpark 草稿头，纯文本；1.6T V4-Pro 需双机16卡不纳入)",
+        archDetail: "DeepSeek-V4 43层 CSA+HCA+mHC 高稀疏 MoE (256路由专家Top-6 + 1共享专家，唯一权重 264.50GiB FP8，内置同源 DSpark 草稿头，纯文本)",
         contextK: 1000,
         bwCtxK: 256,
-        contextLabel: "原生 1M (现网 4×144G 锁定 262K)",
+        contextLabel: "原生 1M (现网 4×144G / 8×144G 锁定 262K)",
         modalities: ["text"],
-        paperVram: 284,
-        bwVram: 284,
-        bwWeightFormat: "hygon/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8 (~284GB FP8 W8A8，现网本地 NVMe 已预置)",
+        paperVram: 265,
+        bwVram: 265,
+        bwWeightFormat: "hygon/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8 (唯一GPU权重 264.50GiB = 258.00GiB 路由 + 6.50GiB 非路由；TP4占66.12 / DP4EP4占71.00 / DP8EP8仅占38.75GiB/卡)",
         cards144: 4,
-        topo144: "4×144G 单 NUMA (576G)：纯 TP4 (4.06M KV池，低并发 TPOT P50 ~19ms) 或 DP4+EP4 + sglang-router (13.51M 3.3×大KV池)；单机可并跑 2 实例",
-        engineStack: "sglang-das 0.5.18+dtk2604 (现网已投产) & vLLM 0.28.1-dtk2610 (Cookbook 已验)",
+        topo144: "A1 低延迟池: 2×纯TP4 (整机 8.12M KV)；A2 现网大池: 2×(DP4+EP4) + 离线 Router (整机 27.01M KV，3.33×)；A3 DTK 26.10 理论极限: 1×(DP8+EP8) (整机 ~57.0M KV，C=64稳态 1,912 tok/s)",
+        engineStack: "sglang-das 0.5.18+dtk2604 (A1/A2现网主力) & DTK 26.10 vLLM 0.28.1/0.33.0 DP8+EP8 (A3理论极限)",
         specDecode: "DSPARK (block_size=2/3，严禁省略回落默认5!) 已验",
         license: "MIT (最宽松零限制)",
         strictOpen: true,
@@ -3122,17 +3128,17 @@ sglang serve --model-path /models/DeepSeek-V4.1-Flash-1214-Channel-INT4-w4a8-eng
         nonHallucination: 64.0,
         tokenConciseness: 48,
         sourceUrl: "https://github.com/HYGON-AI/inference-cookbook-das/blob/main/docs/model-deployment/vllm/deepseek-v4.md",
-        sourceLabel: "HYGON-AI Cookbook & 现网 1221/1222 4×144G 实测基线 (AA IRT 308)",
+        sourceLabel: "HYGON-AI Cookbook & 0102 v2.0 + 现网 W51/W52 实测基线 (AA IRT 308)",
         localEvidence: {
           evTab: "dsv4",
-          badge: "本机 W51/W52 三臂实测 · 现网零回退",
-          metrics: ["4K C=16: 416.2 tok/s (+112%)", "105K TPOT P95: 65.2ms (-92.5%)", "128K C=4: 85.9 tok/s (+1959%)", "DP4+EP4 KV: 13.51M (3.3×)"],
-          summary: "本机 EXP-2026W51-011 与 W52-1221AB 完成纯 TP4 (b=2) vs DP4+EP4 (b=3) vs 旧基线 (b=5) 完整对照：修正隐式 b=5 与 bs=16 图回退后，105K C=8 热解码 TPOT P95 从 874.8ms 降至 65.2ms；现网单卡稳定产出 27.37 tok/s/card 且零回退，多实例切 Router 0.55 + chunk=32768 后汇总 TPOT <60ms。"
+          badge: "本机 W51/W52 三臂实测 · DTK 26.10 A3 极限",
+          metrics: ["4K C=16: 416.2 tok/s (+112%)", "105K TPOT P95: 65.2ms (-92.5%)", "A2 DP4+EP4: 27.01M KV (3.33×)", "A3 DP8+EP8: ~57.0M KV / 1,912 tok/s"],
+          summary: "本机 EXP-2026W51-011 与 W52-1221AB 完成 A1 纯 TP4 (b=2) vs A2 DP4+EP4 vs 旧基线 (b=5) 完整对照：修正隐式 b=5 与 bs=16 后 105K 热 TPOT P95 降至 65.2ms，4K C=16 达 416.2 tok/s；升级 DTK 26.10 后合并为整机 A3 1×(DP8+EP8) 可省 219GiB 重复权重，KV 翻倍至 ~57.0M 且 C=64 纯解码稳态冲上 1,912 tok/s。"
         },
-        highlight: "4×144GB 单 NUMA 档成熟度最高、历经本机 W51/W52 多轮压测锤炼的现网主力！纯 TP4 (b=2, bs=64) 在 4K C=16 实测达 416.2 tok/s、105K 热轮 TPOT P50/P95 仅 18.95/65.2ms；DP4+EP4 模式更将单实例 KV 池扩至 13.51M tokens（3.3×，105K 冷 TTFT 从 55.8s 缩至 23.7s）。",
-        pitfall: "本机压测验证四大铁律：① 必须显式传 --speculative-dspark-block-size 2（或 3）且 cuda_graph_max_bs=64，省略会回落默认 5 引发 DeepEP 150>128 越界与 Eager 退化（曾致 TPOT P95 飙至 882.8ms）；② QualityScorer v2.1 曾捕获候选臂 45 处 </think> 泄漏，务必锁 --reasoning-parser deepseek-v4；③ 纯 TP4 保留 SGLANG_RAGGED_VERIFY_MODE=static；④ DP4+EP4 生产推荐 chunk=32768, mrr=24 并前置 sglang-router (--cache-threshold 0.55 --dp-aware)。",
-        deployCmd: `# 路线A: 纯 TP4 低延迟稳态方案 (4×144GB 单 NUMA, L1 KV ~4.06M tok)
-export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True NCCL_IB_DISABLE=1
+        highlight: "43 层 256 专家 Top-6、历经本机 W51/W52 多轮压测锤炼的低幻觉（64.0%）编码基座！A1 纯 TP4 在 4K C=16 实测 416.2 tok/s、单流 56.8 tok/s；A2 DP4+EP4 整机提供 27.01M KV（3.33×）；升级 DTK 26.10 后切整机 A3 DP8+EP8 更将单卡权重压至 38.75GiB、释放 ~57.0M 超大 KV 池与 1,912 tok/s 稳态上限。",
+        pitfall: "四大铁律：① 必须显式传 --speculative-dspark-block-size 2（或 3）且 cuda_graph_max_bs=64，省略回落默认 5 必触发 DeepEP 150>128 越界与 Eager 退化；② 必锁 --reasoning-parser deepseek-v4（根除 45 处 </think> 泄漏）；③ 纯 TP4 保留 SGLANG_RAGGED_VERIFY_MODE=static；④ DP+EP 前置离线加固版 sglang-router (--model-path / --tokenizer-path + HF_HUB_OFFLINE=1 + --dp-aware --cache-threshold 0.55)。",
+        deployCmd: `# 方案 A1: 纯 TP4 低延迟稳态 (4×144GiB 单 NUMA, 单卡权重 66.12GiB, 净 KV 4.06M tok/实例)
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTORCH_HIP_ALLOC_CONF=expandable_segments:True NCCL_IB_DISABLE=1
 export SGLANG_DSV4_SPLIT_PREFILL_DECODE_MLA=1 SGLANG_RAGGED_VERIFY_MODE=static
 export SGLANG_DSPARK_CONFIDENCE_RELAY_LAG_STEPS=2 SGLANG_DSPARK_ENABLE_MULTI_STREAM=1
 export SGLANG_DSPARK_FAST_KERNEL=1 SGLANG_DSPARK_FAST_SAMPLING=1 SGLANG_DSPARK_OPT_MARKOV_W2_TP_SHARD=1
@@ -3145,7 +3151,8 @@ sglang serve --model-path /models_local/DeepSeek-V4-Flash-0731-Channel-FP8-w8a8 
   --reasoning-parser deepseek-v4 --tool-call-parser deepseekv4 \\
   --speculative-algorithm DSPARK --speculative-dspark-block-size 2 \\
   --enable-metrics --enable-cache-report --disable-flashinfer-autotune
-# (高并发大KV池可切换 DP4+EP4 mrr=32 bs=64 + 前置 sglang-router --policy cache_aware --dp-aware)`
+# 方案 A2 (现网大池): 2×(DP4+EP4) + 离线 Router (--dp-aware --model-path LOCAL) → 整机 27.01M KV
+# 方案 A3 (DTK 26.10 理论极限): vllm serve ... --data-parallel-size 8 --enable-expert-parallel --all2all-backend deepep_auto --moe-backend deep_gemm → 单卡权重 38.75GiB / ~57.0M KV / C=64 1,912 tok/s`
       },
       {
         id: "glm-53-flash",
@@ -5619,37 +5626,37 @@ vllm serve nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 \\
       const box = document.getElementById("evSvgDsv41");
       if (!box) return;
       box.innerHTML = `<svg viewBox="0 0 620 250" style="width:100%; height:auto; display:block;">
-        <text x="12" y="19" font-size="11.5" font-weight="700" fill="var(--text-primary)">左：718.41 GiB FP8 母包分片解剖 &amp; 890 B/tok 超省 KV ｜ 右：v1 (EP8) 混批 TPOT 越线拦截实测</text>
+        <text x="12" y="19" font-size="11.5" font-weight="700" fill="var(--text-primary)">左：762.75B 分片解剖 &amp; CSA2 双口径 KV ｜ 右：P0-04 四根因还原与 B1/B3/B2-Fixed 定案</text>
         <rect x="12" y="32" width="286" height="206" rx="10" fill="var(--bg-surface)" stroke="var(--border-subtle)"/>
-        <text x="26" y="54" font-size="12" font-weight="800" fill="var(--brand-primary)">48 分片 / 96,087 张量实测构成</text>
+        <text x="26" y="54" font-size="12" font-weight="800" fill="var(--brand-primary)">48 分片 / 96,087 张量 (718.41 GiB FP8)</text>
         <rect x="26" y="66" width="182" height="22" rx="4" fill="#2563EB"/>
         <rect x="210" y="66" width="68" height="22" rx="4" fill="#7C3AED"/>
-        <text x="32" y="81" font-size="10.5" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">40层 MoE ~522GiB</text>
-        <text x="214" y="81" font-size="10" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">Engram 196G</text>
-        <text x="26" y="106" font-size="11" fill="var(--text-secondary)">• INT4-w4a8 量化后：GPU ~380G + 主机 THP ~96G</text>
-        <text x="26" y="130" font-size="11.5" font-weight="700" fill="var(--text-primary)">每 Token KV 显存对比 (4层 vs 全层)：</text>
+        <text x="32" y="81" font-size="10.2" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">40L CED(384E)+3L MTP+ViT</text>
+        <text x="214" y="81" font-size="10" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">Engram 189G</text>
+        <text x="26" y="106" font-size="10.6" fill="var(--text-secondary)">• W4A8: 唯一GPU 285GiB (DP8占44.35GiB/卡) + THP 95.3GiB</text>
+        <text x="26" y="130" font-size="11.3" font-weight="700" fill="var(--text-primary)">每 Token KV 对比 (FP4理论 / 海光运行时)：</text>
         <text x="26" y="150" font-size="10.5" fill="var(--text-muted)" font-family="var(--font-mono)">DS-V4-Flash</text>
         <rect x="108" y="140" width="160" height="13" rx="3" fill="#94A3B8"/>
-        <text x="114" y="150" font-size="10" fill="#FFFFFF" font-family="var(--font-mono)">~3,560 B/tok</text>
+        <text x="114" y="150" font-size="10" fill="#FFFFFF" font-family="var(--font-mono)">~3,560B (实测 9.0KiB)</text>
         <text x="26" y="172" font-size="10.5" font-weight="700" fill="var(--accent-emerald)" font-family="var(--font-mono)">DS-V4.1-1214</text>
-        <rect x="108" y="162" width="40" height="13" rx="3" fill="#059669"/>
-        <text x="154" y="172" font-size="10.5" font-weight="700" fill="var(--accent-emerald)" font-family="var(--font-mono)">~890 B/tok (省 4.0×!)</text>
-        <text x="26" y="198" font-size="10.5" fill="var(--text-muted)">仅层 [2, 8, 14, 20] 写入共享 Latent KV 池</text>
+        <rect x="108" y="162" width="44" height="13" rx="3" fill="#059669"/>
+        <text x="157" y="172" font-size="10.2" font-weight="700" fill="var(--accent-emerald)" font-family="var(--font-mono)">~890B / 2.25–3.6KiB</text>
+        <text x="26" y="198" font-size="10.3" fill="var(--text-muted)">仅 4 层 [2,8,14,20] KV + 8 层 Indexer (18层2×压缩)</text>
         <text x="26" y="216" font-size="10.5" fill="var(--accent-emerald)" font-weight="700">海光 W4A8 实测: HumanEval 99% · GSM8K 98%</text>
 
         <rect x="312" y="32" width="296" height="206" rx="10" fill="var(--bg-surface)" stroke="var(--accent-rose-border)"/>
-        <text x="326" y="54" font-size="12" font-weight="800" fill="var(--accent-rose)">P0-04 拦截：v1 (整机 EP8) r90 混批劣化</text>
-        <text x="326" y="76" font-size="11" fill="var(--text-secondary)">HBM 峰值：<tspan font-weight="800" fill="var(--accent-rose)" font-family="var(--font-mono)">97.15%</tspan> (越过 92.0% P0 红线!)</text>
-        <text x="326" y="102" font-size="11" fill="var(--text-secondary)">07_prefix_r90 混批 TPOT P95 实测：</text>
-        <text x="326" y="123" font-size="10.5" fill="var(--text-muted)" font-family="var(--font-mono)">基线 / P1-09目标</text>
-        <rect x="424" y="113" width="44" height="14" rx="3" fill="#059669"/>
-        <text x="474" y="124" font-size="10.5" font-weight="700" fill="var(--accent-emerald)" font-family="var(--font-mono)">68.2ms (≤70ms)</text>
-        <text x="326" y="147" font-size="10.5" font-weight="700" fill="var(--accent-rose)" font-family="var(--font-mono)">v1 (DeepEP EP8)</text>
-        <rect x="424" y="137" width="170" height="14" rx="3" fill="#E11D48"/>
-        <text x="430" y="148" font-size="10" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">280.0 ms (+310.8% 阻断)</text>
-        <text x="326" y="178" font-size="11" font-weight="700" fill="var(--brand-primary)">✅ P1-09 重构定案：</text>
-        <text x="326" y="197" font-size="10.8" fill="var(--text-secondary)">拆回双半机 2×(TP4+DP4+EP4) + chunk=32768</text>
-        <text x="326" y="215" font-size="10.8" fill="var(--text-secondary)">或跑 W4A8 + per_rank 2MiB THP 主机内存卸载</text>
+        <text x="326" y="54" font-size="12" font-weight="800" fill="var(--accent-rose)">P0-04 根因还原：v1 四缺陷叠加 (非 HSW 瓶颈)</text>
+        <text x="326" y="74" font-size="10.5" fill="var(--text-secondary)">未卸189G Engram + --disable-radix-cache + b=5/bs=32</text>
+        <text x="326" y="96" font-size="11" fill="var(--text-secondary)">07_prefix_r90 混批 TPOT P95 与 HBM 对比：</text>
+        <text x="326" y="118" font-size="10.5" fill="var(--text-muted)" font-family="var(--font-mono)">B1/B3 修复目标</text>
+        <rect x="424" y="108" width="44" height="14" rx="3" fill="#059669"/>
+        <text x="474" y="119" font-size="10.5" font-weight="700" fill="var(--accent-emerald)" font-family="var(--font-mono)">≤45–70ms (HBM≤91%)</text>
+        <text x="326" y="142" font-size="10.5" font-weight="700" fill="var(--accent-rose)" font-family="var(--font-mono)">v1 (4缺陷旧版)</text>
+        <rect x="424" y="132" width="170" height="14" rx="3" fill="#E11D48"/>
+        <text x="430" y="143" font-size="10" font-weight="700" fill="#FFFFFF" font-family="var(--font-mono)">280.0ms / HBM 97.15%</text>
+        <text x="326" y="172" font-size="11" font-weight="700" fill="var(--brand-primary)">✅ 0102 v2.0 终局定案：</text>
+        <text x="326" y="191" font-size="10.6" fill="var(--text-secondary)">主推 B1 (TP8·DP8·EP8 W4A8+THP) / B3 (FP8+THP)</text>
+        <text x="326" y="210" font-size="10.6" fill="var(--text-secondary)">4卡容灾 B2-Fixed (chunk=8192, 禁旧32768!)</text>
       </svg>`;
     }
 
